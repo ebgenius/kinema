@@ -293,7 +293,9 @@ def load(folder: str | Path) -> Folder:
     """The catalog in ``folder``, read again only when one of its indexes changes.
 
     Entries keep the first index's where two share an id; the second is named in
-    the problems."""
+    the problems. So is an entry naming a file an earlier one names, with
+    another ``mesh_base``: a description's meshes are found from its file's
+    place alone (:func:`containing`), so one file has one ``mesh_base``."""
     path = Path(folder).absolute()
     if not str(folder).strip() or not path.is_dir():
         return Folder(path, problems=(f"{path}: not a folder",) if str(folder).strip() else ())
@@ -306,7 +308,7 @@ def load(folder: str | Path) -> Folder:
     if cached is not None and cached[0] == stamp:
         return cached[1]
 
-    entries, problems, seen = [], list(probed), {}
+    entries, problems, seen, bases = [], list(probed), {}, {}
     # An index that couldn't be read may be so only for the moment, and its time
     # and size don't change when it can be read again.
     unread = False
@@ -319,6 +321,15 @@ def load(folder: str | Path) -> Folder:
                 where = "earlier in it" if seen[entry.id] == index else f"in {seen[entry.id]}"
                 problems.append(
                     f"{index}: entry {entry.id} is {where} too; the first is used"
+                )
+                continue
+            file = (str(entry.root), _same(entry.entry))
+            base = None if entry.mesh_base is None else _same(entry.mesh_base)
+            first = bases.setdefault(file, (entry.id, base))
+            if first[1] != base:
+                problems.append(
+                    f"{index}: entry {entry.id} names {first[0]}'s file with another "
+                    "mesh_base; the first is used"
                 )
                 continue
             seen[entry.id] = index
@@ -337,7 +348,8 @@ def containing(path: str | Path) -> tuple[Path, FolderEntry | None] | None:
     """The catalog a description file is in: the directory of the nearest index
     above it, and the first entry naming the file there, or None for a file it
     doesn't name. None when no index is above it. Entries naming one file, the
-    UR arms say, differ in their arguments, not in their ``mesh_base``.
+    UR arms say, differ in their arguments, not in their ``mesh_base``:
+    :func:`load` leaves out one that differs.
 
     Found from the file's place alone, so the solver's later reload of a rig
     finds what its import found, whatever the preferences say by then. A

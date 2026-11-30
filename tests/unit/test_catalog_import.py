@@ -281,3 +281,25 @@ class TestMeshBase:
     def test_a_file_no_entry_names_has_none(self, clone):
         path = clone / "src/common_repo/fixture_common/urdf/common_materials.xacro"
         assert resolve.mesh_base(path) is None
+
+    @pytest.mark.parametrize("mesh_base, kept", [("src/tool_repo", True), ("", False)])
+    def test_an_entry_naming_a_listed_file_keeps_its_mesh_base(self, clone, mesh_base, kept):
+        """Meshes are found from the file's place, so one file has one mesh_base:
+        an entry naming it with another is left out and named. This one sorts
+        first, and would be the one found if it were listed."""
+        import json
+
+        index = clone / "catalog.json"
+        data = json.loads(index.read_text(encoding="utf-8"))
+        (tool,) = [record for record in data["entries"] if record["id"] == "fixture_tool"]
+        data["entries"].append(
+            dict(tool, id="another_tool", maker="Another", mesh_base=mesh_base)
+        )
+        index.write_text(json.dumps(data), encoding="utf-8")
+
+        found = folder.load(clone)
+        assert (found.get("another_tool") is not None) == kept
+        assert any("another_tool names fixture_tool's file" in p for p in found.problems) != kept
+        assert resolve.mesh_base(clone / "src/tool_repo/urdf/tool.urdf") == (
+            clone / "src/tool_repo"
+        ).resolve()
