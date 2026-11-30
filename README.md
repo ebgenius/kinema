@@ -1141,8 +1141,10 @@ files.
   from where the file is, not from the preferences.
 - **A submodule not yet cloned** can't be imported. kinema_catalog clones its submodules on
   demand, and Kinema doesn't download. The pick says so and puts the `git` command to clone
-  it on the clipboard. Run it, then press **Import** under the pick. In unpacked release
-  zips, which have no git, the pick names what is missing instead.
+  it on the clipboard. Run it, then press **Import** under the pick. A robot that uses a
+  package from another submodule, as TurtleBot 4 uses Create 3's, then names that one,
+  with the command to clone it. In unpacked release zips, which have no git, the pick names
+  what is missing instead.
 - **Paths an entry names** stay inside the catalog: one that is absolute, or climbs out
   with `..`, isn't followed, and the pick says so.
 - **Add to Asset Browser,** in the preferences, registers the folder as the Asset Library

@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .folder import SOURCES, FolderEntry, within
 
@@ -42,6 +42,9 @@ _PLAIN_NAME = re.compile(r"[A-Za-z0-9_.+-]+(/[A-Za-z0-9_.+-]+)*")
 #: PowerShell expands inside double quotes, or ``cmd`` anywhere, and no
 #: backslash, which ``bash`` reads as an escape there.
 _QUOTED_PATH = re.compile(r'[^"\u201c\u201d\u201e$`%!\\\x00-\x1f]+')
+#: A package a description names: ``$(find name)`` in xacro, or a
+#: ``package://name/`` path.
+_PACKAGE = re.compile(r"\$\(find\s+([\w.-]+)\s*\)|package://([\w.-]+)/")
 
 
 @dataclass(frozen=True)
@@ -83,31 +86,86 @@ def importable(entry: FolderEntry) -> Importable:
             entry.path, problem=f"{entry.name}: {submodule.as_posix()} can't be read: {error}"
         )
     if not cloned:
-        # kinema_catalog clones its submodules on demand; an unpacked zip has
-        # no git to clone them with.
-        is_clone = (entry.root / ".git").exists()
-        root = entry.root.as_posix()
-        plain = _PLAIN_NAME.fullmatch(entry.submodule) and _QUOTED_PATH.fullmatch(root)
-        return Importable(
-            entry.path,
-            problem=(
-                f"{entry.name}: {submodule.as_posix()} isn't cloned"
-                if is_clone
-                else f"{entry.name}: {submodule.as_posix()} isn't in {entry.root}"
-            ),
-            command=(
-                CLONE.format(root=root, submodule=submodule.as_posix())
-                if is_clone and plain
-                else ""
-            ),
-        )
+        return _not_there(entry, {entry.submodule: ()})
     try:
         present = entry.path.is_file()
     except OSError:
         present = False
     if not present:
         return Importable(entry.path, problem=f"{entry.name}: no {entry.relative_path}")
+    needed = _needed(entry)
+    if needed:
+        return _not_there(entry, needed)
     return Importable(entry.path, xacro_args=format_args(dict(entry.args)))
+
+
+def _not_there(entry: FolderEntry, submodules: dict[str, tuple[str, ...]]) -> Importable:
+    """``entry``, needing ``submodules`` that aren't there: each with the
+    packages it is needed for, or none where it is the entry's own."""
+    # kinema_catalog clones its submodules on demand; an unpacked zip has no git
+    # to clone them with.
+    is_clone = (entry.root / ".git").exists()
+    root = entry.root.as_posix()
+    paths = [Path(SOURCES, name).as_posix() for name in submodules]
+    what = " and ".join(
+        f"{path}, for {', '.join(packages)}," if packages else path
+        for path, packages in zip(paths, submodules.values(), strict=True)
+    )
+    verb = "aren't" if len(submodules) > 1 else "isn't"
+    plain = all(_PLAIN_NAME.fullmatch(name) for name in submodules) and _QUOTED_PATH.fullmatch(
+        root
+    )
+    return Importable(
+        entry.path,
+        problem=(
+            f"{entry.name}: {what} {verb} cloned"
+            if is_clone
+            else f"{entry.name}: {what} {verb} in {entry.root}"
+        ),
+        command=CLONE.format(root=root, submodule=" ".join(paths)) if is_clone and plain else "",
+    )
+
+
+def _needed(entry: FolderEntry) -> dict[str, tuple[str, ...]]:
+    """The catalog's other submodules that ``entry``'s file names a package
+    from and that aren't cloned, each with those packages: TurtleBot 4's
+    description includes Create 3's, from ``create3_sim``.
+
+    The index doesn't say which submodule holds a package, and one not cloned
+    can't be looked into, so a package is taken to be in the submodule of an
+    entry whose path goes through a directory of its name, as
+    ``irobot_create_description`` is in the Create 3 entry's. Only the file
+    itself is read: a package named only in a file it includes is left to the
+    import to report."""
+    from .folder import load
+
+    try:
+        text = entry.path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    names = {found or path for found, path in _PACKAGE.findall(text)}
+    holders: dict[str, set[str]] = {}
+    for other in load(entry.folder).entries:
+        if (
+            other.root != entry.root
+            or other.submodule == entry.submodule
+            or not within(other.entry)
+            or not within(Path(SOURCES, other.submodule).as_posix())
+        ):
+            continue
+        parts = PurePosixPath(other.entry.replace("\\", "/")).parts
+        for name in names.intersection(parts):
+            holders.setdefault(other.submodule, set()).add(name)
+    needed = {}
+    for submodule, packages in sorted(holders.items()):
+        try:
+            cloned = _has_files(entry.root / SOURCES / submodule)
+        except OSError:
+            # The import reads it, and says what it can't.
+            continue
+        if not cloned:
+            needed[submodule] = tuple(sorted(packages))
+    return needed
 
 
 def _has_files(directory: Path) -> bool:
