@@ -162,11 +162,12 @@ class TestUndo:
 
 class TestAssetLibrary:
     @pytest.fixture
-    def libraries(self, addon):
+    def libraries(self, preferences):
         """The profile's libraries, as they were after: one the tests add is
         removed, and one there before, a Kinema Catalog say, has its settings
-        back."""
+        back, as has the path Kinema registered its own at."""
         libraries = bpy.context.preferences.filepaths.asset_libraries
+        registered = preferences.catalog_library_path
         names = ("name", "path", "import_method")
         before = {
             library.as_pointer(): {name: getattr(library, name) for name in names}
@@ -180,26 +181,52 @@ class TestAssetLibrary:
             else:
                 for name, value in kept.items():
                     setattr(library, name, value)
+        preferences.catalog_library_path = registered
 
-    def _ours(self, libraries) -> list:
-        prefs = load_addon_module("prefs")
-        return [library for library in libraries if library.name == prefs.CATALOG_LIBRARY]
+    def _ours(self):
+        library = load_addon_module("prefs").catalog_library()
+        assert library is not None
+        return library
 
     def test_it_adds_the_folder_as_a_library(self, clone, libraries):
+        count = len(libraries)
         assert bpy.ops.kinema.add_catalog_library() == {"FINISHED"}
-        (library,) = self._ours(libraries)
+        assert len(libraries) == count + 1
+        library = self._ours()
+        assert library.name == load_addon_module("prefs").CATALOG_LIBRARY
         assert Path(library.path) == clone
         # Appended, so what is dropped is objects to pose, not an instance.
         assert library.import_method == "APPEND"
 
     def test_once_only_and_moved_with_the_folder(self, clone, preferences, libraries, tmp_path):
+        count = len(libraries)
         bpy.ops.kinema.add_catalog_library()
         moved = tmp_path / "moved"
         moved.mkdir()
         preferences.catalog_folder = str(moved)
         bpy.ops.kinema.add_catalog_library()
-        (library,) = self._ours(libraries)
-        assert Path(library.path) == moved
+        assert len(libraries) == count + 1
+        assert Path(self._ours().path) == moved
+
+    def test_a_library_of_the_users_with_its_name_is_left_alone(
+        self, clone, libraries, tmp_path
+    ):
+        """Kinema's is the one at the path it gave it: the user's keeps its
+        folder and its import method, and Kinema's is added beside it."""
+        prefs = load_addon_module("prefs")
+        theirs = tmp_path / "their_assets"
+        theirs.mkdir()
+        mine = libraries.new(name=prefs.CATALOG_LIBRARY, directory=str(theirs))
+        mine.import_method = "LINK"
+        pointer = mine.as_pointer()
+
+        bpy.ops.kinema.add_catalog_library()
+        (mine,) = [library for library in libraries if library.as_pointer() == pointer]
+        assert mine.name == prefs.CATALOG_LIBRARY
+        assert Path(mine.path) == theirs and mine.import_method == "LINK"
+        ours = self._ours()
+        assert ours.as_pointer() != pointer
+        assert Path(ours.path) == clone and ours.import_method == "APPEND"
 
     def test_the_preferences_say_it_is_added(self, clone, preferences, libraries):
         from .test_browse_catalog import _texts

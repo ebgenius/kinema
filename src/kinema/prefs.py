@@ -169,6 +169,10 @@ class KinemaPreferences(AddonPreferences):
         subtype="DIR_PATH",
         default="",
     )
+    #: Where Kinema last registered the Catalog Folder as an Asset Library. The
+    #: library is found by this, not by its name, so one the user made with that
+    #: name is left as it is.
+    catalog_library_path: StringProperty(default="", options={"HIDDEN"})
 
     # Graph Editor, in Joints (FK): see ops/graph_editor.py, whose DEFAULTS
     # repeat these defaults for when there are no preferences to read.
@@ -538,10 +542,19 @@ CATALOG_LIBRARY = "Kinema Catalog"
 
 
 def catalog_library(context: bpy.types.Context | None = None):
-    """The Asset Library the Catalog Folder was registered as, by its name;
-    None where there is none."""
-    libraries = (context or bpy.context).preferences.filepaths.asset_libraries
-    return next((library for library in libraries if library.name == CATALOG_LIBRARY), None)
+    """The Asset Library Kinema registered the Catalog Folder as, by the path it
+    gave it; None where there is none."""
+    context = context or bpy.context
+    preferences = get_prefs(context)
+    if preferences is None or not preferences.catalog_library_path:
+        return None
+    return next(
+        (
+            library for library in context.preferences.filepaths.asset_libraries
+            if _same_path(library.path, preferences.catalog_library_path)
+        ),
+        None,
+    )
 
 
 def _same_path(one, other) -> bool:
@@ -595,15 +608,18 @@ class KINEMA_OT_add_catalog_library(bpy.types.Operator):
         # library with it instead of adding a second.
         library = catalog_library(context)
         if library is None:
+            # Blender names it Kinema Catalog.001 where the user has a Kinema
+            # Catalog of their own.
             library = context.preferences.filepaths.asset_libraries.new(
                 name=CATALOG_LIBRARY, directory=path
             )
         else:
             library.path = path
         library.import_method = "APPEND"
+        get_prefs(context).catalog_library_path = path
         # So Blender saves it with the preferences.
         context.preferences.is_dirty = True
-        self.report({"INFO"}, f"{CATALOG_LIBRARY}: {path} is in the Asset Browser")
+        self.report({"INFO"}, f"{library.name}: {path} is in the Asset Browser")
         return {"FINISHED"}
 
 
