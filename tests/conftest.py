@@ -125,6 +125,54 @@ def fixture_dir() -> Path:
     return FIXTURE_DIR
 
 
+def catalog_clone(directory: Path, git: bool = True) -> Path:
+    """``fixtures/catalog_import`` copied into ``directory``, laid out as a clone
+    of kinema_catalog is: ``.git`` at its top and in each submodule, which git
+    won't keep in a repository, and the directory of a submodule not yet cloned,
+    empty. Without ``git``, as an unpacked release zip: neither."""
+    import shutil
+
+    root = directory / "kinema_catalog"
+    shutil.copytree(FIXTURE_DIR / "catalog_import", root)
+    if git:
+        (root / ".git").mkdir()
+        for submodule in (root / "src").iterdir():
+            (submodule / ".git").write_text(
+                f"gitdir: ../../.git/modules/{submodule.name}", encoding="utf-8"
+            )
+        (root / "src" / "absent_repo").mkdir()
+    return root
+
+
+def uncloned(root: Path, submodule: str) -> None:
+    """``src/<submodule>`` as a submodule not yet cloned: an empty directory."""
+    import shutil
+
+    shutil.rmtree(root / "src" / submodule)
+    (root / "src" / submodule).mkdir()
+
+
+def add_common_entry(root: Path, cloned: bool = False) -> None:
+    """An entry for a file in ``common_repo``, whose package fixture_arm uses,
+    as kinema_catalog has one for Create 3; and the submodule not cloned, unless
+    ``cloned``."""
+    import json
+
+    index = root / "catalog.json"
+    data = json.loads(index.read_text(encoding="utf-8"))
+    (arm,) = [record for record in data["entries"] if record["id"] == "fixture_arm"]
+    data["entries"].append(
+        dict(
+            arm, id="fixture_common", name="Fixture Common", submodule="common_repo",
+            entry="src/common_repo/fixture_common/urdf/common_materials.xacro",
+        )
+    )
+    data["generated_from"] += " and fixture_common"
+    index.write_text(json.dumps(data), encoding="utf-8")
+    if not cloned:
+        uncloned(root, "common_repo")
+
+
 # --------------------------------------------------------------------------
 # running a share of the suite, and timing it: tools/dev.py test -j, --record-durations
 # --------------------------------------------------------------------------
