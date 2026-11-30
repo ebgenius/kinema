@@ -8,7 +8,13 @@ from pathlib import Path
 
 import pytest
 
-from ..conftest import FIXTURE_DIR, catalog_clone, load_addon_module
+from ..conftest import (
+    FIXTURE_DIR,
+    add_common_entry,
+    catalog_clone,
+    load_addon_module,
+    uncloned,
+)
 
 folder = load_addon_module("catalog.folder")
 source = load_addon_module("catalog.source")
@@ -39,35 +45,6 @@ def _rewrite(root: Path, key: str, **fields) -> None:
     data["generated_from"] = data.get("generated_from", "") + " rewritten"
     index.write_text(json.dumps(data), encoding="utf-8")
     assert all(getattr(_entry(root, key), name) == value for name, value in fields.items())
-
-
-def _uncloned(root: Path, submodule: str) -> None:
-    """``src/<submodule>`` as a submodule not yet cloned: an empty directory."""
-    import shutil
-
-    shutil.rmtree(root / "src" / submodule)
-    (root / "src" / submodule).mkdir()
-
-
-def _add_common_entry(root: Path, cloned: bool = False) -> None:
-    """An entry for a file in ``common_repo``, whose package fixture_arm uses,
-    as kinema_catalog has one for Create 3; and the submodule not cloned, unless
-    ``cloned``."""
-    import json
-
-    index = root / "catalog.json"
-    data = json.loads(index.read_text(encoding="utf-8"))
-    (arm,) = [record for record in data["entries"] if record["id"] == "fixture_arm"]
-    data["entries"].append(
-        dict(
-            arm, id="fixture_common", name="Fixture Common", submodule="common_repo",
-            entry="src/common_repo/fixture_common/urdf/common_materials.xacro",
-        )
-    )
-    data["generated_from"] += " and fixture_common"
-    index.write_text(json.dumps(data), encoding="utf-8")
-    if not cloned:
-        _uncloned(root, "common_repo")
 
 
 class TestImportable:
@@ -102,35 +79,11 @@ class TestImportable:
         assert found.problem == f"Fixture Absent: src/absent_repo isn't in {root}"
         assert found.command == ""
 
-    def test_a_package_from_a_submodule_not_cloned_says_which(self, clone):
-        """TurtleBot 4 includes Create 3's description, from another submodule:
-        cloning its own isn't enough. The index names the package's submodule
-        through an entry whose path goes through it."""
-        _add_common_entry(clone)
-        found = source.importable(_entry(clone, "fixture_arm"))
-        assert found.problem == (
-            "Fixture Arm: src/common_repo, for fixture_common, isn't cloned"
-        )
-        assert found.command.endswith("submodule update --init -- src/common_repo")
-
-    def test_a_package_no_entry_places_is_left_to_the_import(self, clone):
-        """Nothing in the index says where fixture_common is: the import says
-        it can't be found."""
-        _uncloned(clone, "common_repo")
+    def test_a_package_from_another_submodule_isnt_asked_for_first(self, clone):
+        """Only the import knows what a description needs: the package may be
+        in the Package Search Paths, or named only where the render doesn't go."""
+        add_common_entry(clone)
         assert not source.importable(_entry(clone, "fixture_arm")).problem
-
-    def test_a_package_from_a_cloned_submodule_needs_nothing(self, clone):
-        _add_common_entry(clone, cloned=True)
-        assert not source.importable(_entry(clone, "fixture_arm")).problem
-
-    def test_in_an_unpacked_zip_it_names_what_is_missing(self, tmp_path):
-        root = catalog_clone(tmp_path, git=False)
-        _add_common_entry(root)
-        found = source.importable(_entry(root, "fixture_arm"))
-        assert found.problem == (
-            f"Fixture Arm: src/common_repo, for fixture_common, isn't in {root}"
-        )
-        assert found.command == ""
 
     def test_a_file_the_submodule_doesnt_have(self, clone):
         (clone / "src/tool_repo/urdf/tool.urdf").unlink()
@@ -232,6 +185,51 @@ class TestImportable:
         found = source.importable(_entry(clone, "fixture_tool"))
         assert found.problem.startswith("Fixture Tool: src/tool_repo can't be read: ")
         assert "Access is denied" in found.problem
+        assert found.command == ""
+
+
+class TestUnresolved:
+    """TurtleBot 4 includes Create 3's description, from another submodule:
+    cloning its own isn't enough. Once the import has failed for the package,
+    the index names its submodule through an entry whose path goes through it."""
+
+    @staticmethod
+    def _failed(root: Path):
+        """fixture_arm, and the error its import fails with."""
+        entry = _entry(root, "fixture_arm")
+        error = loader.load_file(entry.path).error
+        assert "fixture_common" in error
+        return entry, error
+
+    def test_names_the_submodule_and_the_command_to_clone_it(self, clone):
+        add_common_entry(clone)
+        found = source.unresolved(*self._failed(clone))
+        assert found.problem == (
+            "Fixture Arm: src/common_repo, for fixture_common, isn't cloned"
+        )
+        assert found.command.endswith("submodule update --init -- src/common_repo")
+
+    def test_a_package_no_entry_places_is_left_to_the_import(self, clone):
+        uncloned(clone, "common_repo")
+        assert source.unresolved(*self._failed(clone)) is None
+
+    def test_a_package_from_a_cloned_submodule_isnt_called_missing(self, clone):
+        add_common_entry(clone, cloned=True)
+        entry = _entry(clone, "fixture_arm")
+        assert source.unresolved(entry, "Package not found: fixture_common") is None
+
+    def test_another_failure_is_left_to_the_import(self, clone):
+        add_common_entry(clone)
+        entry = _entry(clone, "fixture_arm")
+        assert source.unresolved(entry, "Could not parse arm.urdf.xacro: no robot") is None
+
+    def test_in_an_unpacked_zip_it_names_what_is_missing(self, tmp_path):
+        root = catalog_clone(tmp_path, git=False)
+        add_common_entry(root)
+        found = source.unresolved(*self._failed(root))
+        assert found.problem == (
+            f"Fixture Arm: src/common_repo, for fixture_common, isn't in {root}"
+        )
         assert found.command == ""
 
 

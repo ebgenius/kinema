@@ -4,6 +4,7 @@ is a rig, and the folder can be added to the Asset Browser."""
 from __future__ import annotations
 
 import importlib
+import shutil
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,12 @@ pytest.importorskip("bpy")
 
 import bpy  # noqa: E402
 
-from ..conftest import catalog_clone, load_addon_module  # noqa: E402
+from ..conftest import (  # noqa: E402
+    FIXTURE_DIR,
+    add_common_entry,
+    catalog_clone,
+    load_addon_module,
+)
 
 builder = load_addon_module("rig.builder")
 import_robot = load_addon_module("ops.import_robot")
@@ -39,6 +45,16 @@ def preferences(addon, props):
     before = found.catalog_folder
     yield found
     found.catalog_folder = before
+
+
+@pytest.fixture
+def search_paths(preferences):
+    """The preferences' Package Search Paths, emptied of any added here."""
+    found = preferences.search_paths
+    before = len(found)
+    yield found
+    while len(found) > before:
+        found.remove(len(found) - 1)
 
 
 @pytest.fixture
@@ -106,6 +122,41 @@ class TestPick:
         assert not _rigs()
         # Still the pick, to import once cloned.
         assert import_robot.picked_entry(bpy.context).id == "fixture_absent"
+
+    def test_a_package_in_another_submodule_not_cloned_says_which(self, clone):
+        """As TurtleBot 4 needs create3_sim: the import fails, and the pick says
+        which submodule to clone, as for its own."""
+        add_common_entry(clone)
+        with pytest.raises(
+            RuntimeError,
+            match=(
+                "Fixture Arm: src/common_repo, for fixture_common, isn't cloned: "
+                "the command to clone it is on the clipboard"
+            ),
+        ):
+            bpy.ops.kinema.browse_catalog(robot_key="fixture_arm")
+        assert not _rigs()
+
+    def test_a_package_in_the_search_paths_needs_no_clone(
+        self, clone, search_paths, tmp_path
+    ):
+        add_common_entry(clone)
+        workspace = tmp_path / "workspace"
+        shutil.copytree(
+            FIXTURE_DIR / "catalog_import/src/common_repo", workspace
+        )
+        search_paths.add().path = str(workspace)
+        bpy.ops.kinema.browse_catalog(robot_key="fixture_arm")
+        assert len(_rigs()) == 1
+
+    def test_another_failure_is_reported_as_it_was(self, clone):
+        (clone / "src/robot_repo/fixture_robot/urdf/arm.urdf.xacro").write_text(
+            "<robot", encoding="utf-8"
+        )
+        with pytest.raises(RuntimeError) as raised:
+            bpy.ops.kinema.browse_catalog(robot_key="fixture_arm")
+        assert "clipboard" not in str(raised.value)
+        assert not _rigs()
 
     def test_import_imports_the_pick_again(self, clone):
         bpy.ops.kinema.browse_catalog(robot_key="fixture_tool")

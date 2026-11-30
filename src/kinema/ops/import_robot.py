@@ -298,23 +298,37 @@ def import_entry(operator, context: bpy.types.Context, entry) -> set[str]:
     Where it can't be, ``operator`` reports why; where a submodule only needs
     cloning, the command to clone it goes on the clipboard, as the bundled list's
     picks do."""
-    from ..catalog.source import importable
+    from ..catalog.source import importable, unresolved
 
     found = importable(entry)
     if found.problem:
-        if found.command:
-            context.window_manager.clipboard = found.command
-            operator.report(
-                {"ERROR"}, f"{found.problem}: the command to clone it is on the clipboard"
-            )
-        else:
-            operator.report({"ERROR"}, found.problem)
-        return {"CANCELLED"}
+        return _refuse(operator, context, found)
     values = setting_values(context.scene.kinema)
     # The index's arguments are this file's; the sidebar's are for whatever file
     # is imported by hand.
     values["xacro_args"] = found.xacro_args
-    return bpy.ops.kinema.build_robot(filepath=str(found.path), **values)
+    try:
+        return bpy.ops.kinema.build_robot(filepath=str(found.path), **values)
+    except RuntimeError as error:
+        # build_robot's error report, which an operator called from Python
+        # raises. A package in a submodule not cloned is the failure a command
+        # fixes; any other is left as it is.
+        missing = unresolved(entry, str(error))
+        if missing is None:
+            raise
+        return _refuse(operator, context, missing)
+
+
+def _refuse(operator, context: bpy.types.Context, found) -> set[str]:
+    """Report why ``found``, an entry as importable says, can't be imported,
+    with the command that would make it so on the clipboard, where there is
+    one."""
+    if found.command:
+        context.window_manager.clipboard = found.command
+        operator.report({"ERROR"}, f"{found.problem}: the command to clone it is on the clipboard")
+    else:
+        operator.report({"ERROR"}, found.problem)
+    return {"CANCELLED"}
 
 
 class KINEMA_OT_browse_catalog(Operator):

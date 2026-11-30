@@ -11,7 +11,9 @@ Packages aren't part of the answer. A description in a catalog is searched with
 every repository in the catalog's ``src/``, which ``io.resolve`` works out from
 the file's place (:func:`kinema.catalog.folder.containing`): one description
 reaches into another's repository, as TurtleBot 4 does into Create 3's, and the
-solver's later reload of the rig has to find the same packages.
+solver's later reload of the rig has to find the same packages. Where one of
+those repositories isn't cloned, :func:`unresolved` says so once the import has
+failed for it.
 
 Nothing here uses the network, and nothing here imports ``bpy``.
 """
@@ -42,9 +44,9 @@ _PLAIN_NAME = re.compile(r"[A-Za-z0-9_.+-]+(/[A-Za-z0-9_.+-]+)*")
 #: PowerShell expands inside double quotes, or ``cmd`` anywhere, and no
 #: backslash, which ``bash`` reads as an escape there.
 _QUOTED_PATH = re.compile(r'[^"\u201c\u201d\u201e$`%!\\\x00-\x1f]+')
-#: A package a description names: ``$(find name)`` in xacro, or a
-#: ``package://name/`` path.
-_PACKAGE = re.compile(r"\$\(find\s+([\w.-]+)\s*\)|package://([\w.-]+)/")
+#: How xacrodoc says it can't find a package, in whichever file of the
+#: description named it.
+_NOT_FOUND = re.compile(r"Package not found: ([\w.-]+)")
 
 
 @dataclass(frozen=True)
@@ -93,10 +95,50 @@ def importable(entry: FolderEntry) -> Importable:
         present = False
     if not present:
         return Importable(entry.path, problem=f"{entry.name}: no {entry.relative_path}")
-    needed = _needed(entry)
-    if needed:
-        return _not_there(entry, needed)
     return Importable(entry.path, xacro_args=format_args(dict(entry.args)))
+
+
+def unresolved(entry: FolderEntry, error: str) -> Importable | None:
+    """Why ``entry``'s import failed with ``error``, where that is a package in
+    another of the catalog's submodules, not cloned: TurtleBot 4's description
+    includes Create 3's, from ``create3_sim``. None for any other failure.
+
+    Asked once the import has failed, as only the render knows what a
+    description needs: a package named in a comment, or in a branch its
+    arguments leave out, isn't needed, and one in the Package Search Paths is
+    found there.
+
+    The index doesn't say which submodule holds a package, and one not cloned
+    can't be looked into, so the package is taken to be in the submodule of an
+    entry whose path goes through a directory of its name, as
+    ``irobot_create_description`` is in the Create 3 entry's."""
+    from .folder import load
+
+    found = _NOT_FOUND.search(error)
+    if found is None:
+        return None
+    package = found.group(1)
+    holders = set()
+    for other in load(entry.folder).entries:
+        if (
+            other.root != entry.root
+            or other.submodule == entry.submodule
+            or not within(other.entry)
+            or not within(Path(SOURCES, other.submodule).as_posix())
+        ):
+            continue
+        if package in PurePosixPath(other.entry.replace("\\", "/")).parts:
+            holders.add(other.submodule)
+    needed = {}
+    for submodule in sorted(holders):
+        try:
+            cloned = _has_files(entry.root / SOURCES / submodule)
+        except OSError:
+            # The import's own message stands.
+            continue
+        if not cloned:
+            needed[submodule] = (package,)
+    return _not_there(entry, needed) if needed else None
 
 
 def _not_there(entry: FolderEntry, submodules: dict[str, tuple[str, ...]]) -> Importable:
@@ -124,48 +166,6 @@ def _not_there(entry: FolderEntry, submodules: dict[str, tuple[str, ...]]) -> Im
         ),
         command=CLONE.format(root=root, submodule=" ".join(paths)) if is_clone and plain else "",
     )
-
-
-def _needed(entry: FolderEntry) -> dict[str, tuple[str, ...]]:
-    """The catalog's other submodules that ``entry``'s file names a package
-    from and that aren't cloned, each with those packages: TurtleBot 4's
-    description includes Create 3's, from ``create3_sim``.
-
-    The index doesn't say which submodule holds a package, and one not cloned
-    can't be looked into, so a package is taken to be in the submodule of an
-    entry whose path goes through a directory of its name, as
-    ``irobot_create_description`` is in the Create 3 entry's. Only the file
-    itself is read: a package named only in a file it includes is left to the
-    import to report."""
-    from .folder import load
-
-    try:
-        text = entry.path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return {}
-    names = {found or path for found, path in _PACKAGE.findall(text)}
-    holders: dict[str, set[str]] = {}
-    for other in load(entry.folder).entries:
-        if (
-            other.root != entry.root
-            or other.submodule == entry.submodule
-            or not within(other.entry)
-            or not within(Path(SOURCES, other.submodule).as_posix())
-        ):
-            continue
-        parts = PurePosixPath(other.entry.replace("\\", "/")).parts
-        for name in names.intersection(parts):
-            holders.setdefault(other.submodule, set()).add(name)
-    needed = {}
-    for submodule, packages in sorted(holders.items()):
-        try:
-            cloned = _has_files(entry.root / SOURCES / submodule)
-        except OSError:
-            # The import reads it, and says what it can't.
-            continue
-        if not cloned:
-            needed[submodule] = tuple(sorted(packages))
-    return needed
 
 
 def _has_files(directory: Path) -> bool:

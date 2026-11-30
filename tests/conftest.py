@@ -144,6 +144,35 @@ def catalog_clone(directory: Path, git: bool = True) -> Path:
     return root
 
 
+def uncloned(root: Path, submodule: str) -> None:
+    """``src/<submodule>`` as a submodule not yet cloned: an empty directory."""
+    import shutil
+
+    shutil.rmtree(root / "src" / submodule)
+    (root / "src" / submodule).mkdir()
+
+
+def add_common_entry(root: Path, cloned: bool = False) -> None:
+    """An entry for a file in ``common_repo``, whose package fixture_arm uses,
+    as kinema_catalog has one for Create 3; and the submodule not cloned, unless
+    ``cloned``."""
+    import json
+
+    index = root / "catalog.json"
+    data = json.loads(index.read_text(encoding="utf-8"))
+    (arm,) = [record for record in data["entries"] if record["id"] == "fixture_arm"]
+    data["entries"].append(
+        dict(
+            arm, id="fixture_common", name="Fixture Common", submodule="common_repo",
+            entry="src/common_repo/fixture_common/urdf/common_materials.xacro",
+        )
+    )
+    data["generated_from"] += " and fixture_common"
+    index.write_text(json.dumps(data), encoding="utf-8")
+    if not cloned:
+        uncloned(root, "common_repo")
+
+
 # --------------------------------------------------------------------------
 # running a share of the suite, and timing it: tools/dev.py test -j, --record-durations
 # --------------------------------------------------------------------------
