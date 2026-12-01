@@ -454,6 +454,18 @@ class TestTheNamesFilesGive:
         assert given == {"Paint.001": materials.UNSURE}
         assert materials.given_names({"Material_1.001"}, {"Paint"}) == {}
 
+    def test_an_unsure_name_is_never_merged(self, materials, clean_scene):
+        import bpy
+
+        objects = []
+        for _ in range(2):
+            mesh = bpy.data.meshes.new("tri")
+            mesh.materials.append(bpy.data.materials.new("Paint"))
+            objects.append(bpy.data.objects.new("tri", mesh))
+        second = objects[1].material_slots[0].material.name
+        assert materials.share_materials(objects, {second: materials.UNSURE}) == 0
+        assert materials.share_materials(objects, {}) == 1, "alike, so merged unless unsure"
+
     def test_a_file_that_names_none_gives_none(self, meshes, tmp_path):
         _two_material_gltf(tmp_path / "none.gltf", (None, None))
         assert meshes.material_names(tmp_path / "none.gltf") is None
