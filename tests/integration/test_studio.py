@@ -178,10 +178,22 @@ class TestTheLook:
     def test_the_button_switches_them(self, studio, scene, monkeypatch):
         import bpy
 
-        calls = []
-        monkeypatch.setattr(studio, "show_rendered", calls.append)
+        seen, switch = [], studio.show_rendered
+        monkeypatch.setattr(
+            studio, "show_rendered", lambda context: seen.append(context.scene) or switch(context)
+        )
         bpy.ops.kinema.studio_look()
-        assert len(calls) == 1
+        assert seen == [scene], "called once, with the scene it lit"
+
+    def test_no_window_on_the_scene_switches_none(self, studio):
+        """The context's screen is a window's on another scene: left as it is."""
+        elsewhere = _window(object())
+        context = SimpleNamespace(
+            scene=object(), screen=elsewhere.screen,
+            window_manager=SimpleNamespace(windows=[elsewhere]),
+        )
+        assert studio.show_rendered(context) == 0
+        assert _shading(elsewhere) == "SOLID"
 
 
 def _window(scene):
@@ -416,6 +428,28 @@ class TestScenes:
             assert floor.name in scene.objects
         finally:
             bpy.data.collections.remove(shared)
+
+    def test_a_floor_material_two_scenes_share_is_split(self, studio, scene, other):
+        """Given one material, a floor rebuilt for a bigger robot gets its own,
+        and the other floor's fade is left fitted to it."""
+        _in(scene)
+        _in(other)
+        (floor,), (theirs,) = _floors(scene), _floors(other)
+        shared = floor.data.materials[0]
+        shared.diffuse_color = (1.0, 0.0, 0.0, 1.0)
+        theirs.data.materials[0] = shared
+        fitted = shared.node_tree.nodes["Fade"].inputs["From Max"].default_value
+        rig = next(obj for obj in other.objects if obj.type == "ARMATURE")
+        rig.scale = (3.0, 3.0, 3.0)
+        other.view_layers[0].update()
+        _in(other)
+        own = theirs.data.materials[0]
+        assert own != shared
+        assert tuple(own.diffuse_color) == (1.0, 0.0, 0.0, 1.0), "the colour carried over"
+        assert shared.node_tree.nodes["Fade"].inputs["From Max"].default_value == fitted
+        assert own.node_tree.nodes["Fade"].inputs["From Max"].default_value > fitted
+        (coordinates,) = [n for n in own.node_tree.nodes if n.type == "TEX_COORD"]
+        assert coordinates.object == theirs
 
     def test_a_world_another_scene_overrides_with_is_left(self, scene, other):
         """Another scene's view layer can show a world in place of its scene's."""

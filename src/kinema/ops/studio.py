@@ -279,6 +279,14 @@ NO_FADE = (
 )
 
 
+def _measure_from(material, floor) -> None:
+    """Point the material's fade at ``floor``: it fades with the distance from
+    a floor's centre, and a copy still measures from the floor it came from."""
+    for node in material.node_tree.nodes if material.node_tree else ():
+        if node.type == "TEX_COORD" and (node.object is None or node.object.get(TAG)):
+            node.object = floor
+
+
 def build_floor(scene, bounds) -> str | None:
     """A round floor under ``bounds``, made or moved there; it fades out to its edge.
 
@@ -317,6 +325,11 @@ def build_floor(scene, bounds) -> str | None:
         if old.users == 0:
             bpy.data.meshes.remove(old)
             mesh.name = FLOOR_NAME
+    if material.users - material.use_fake_user > 0:
+        # Used elsewhere too, as by another scene's floor: fitting its fade
+        # here would refit theirs. This floor gets its own, colour and all.
+        material = material.copy()
+    _measure_from(material, floor)
     mesh.materials.append(material)
     if floor.name not in scene.objects:
         scene.collection.objects.link(floor)
@@ -363,7 +376,9 @@ def show_rendered(context) -> int:
         for window in (manager.windows if manager else ())
         if window.scene == context.scene
     ]
-    if not screens and getattr(context, "screen", None) is not None:
+    # Only with no window at all: the context's screen can be a window's that
+    # shows another scene.
+    if not (manager and manager.windows) and getattr(context, "screen", None) is not None:
         screens = [context.screen]
     count = 0
     for screen in screens:
