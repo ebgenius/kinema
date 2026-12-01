@@ -286,6 +286,32 @@ class TestTheFloor:
         bpy.ops.kinema.studio_look(floor=False)
         assert not _floors(scene)
 
+    def test_turned_off_it_stays_in_a_collection_no_scene_shows(self, scene):
+        """As one saved as an asset: only the scene's collections let it go."""
+        import bpy
+
+        bpy.ops.kinema.studio_look()
+        (floor,) = _floors(scene)
+        kept = bpy.data.collections.new("Kept")
+        kept.objects.link(floor)
+        try:
+            bpy.ops.kinema.studio_look(floor=False)
+            assert floor.name not in scene.objects
+            assert floor.name in kept.objects
+        finally:
+            bpy.data.collections.remove(kept)
+
+    def test_its_own_coordinates_alone_measure_from_it(self, scene):
+        """A Texture Coordinate the user added to the floor's material is left."""
+        import bpy
+
+        bpy.ops.kinema.studio_look()
+        (floor,) = _floors()
+        theirs = floor.data.materials[0].node_tree.nodes.new("ShaderNodeTexCoord")
+        assert theirs.object is None
+        bpy.ops.kinema.studio_look()
+        assert theirs.object is None
+
     def test_turned_back_on_it_keeps_its_colour(self, scene):
         import bpy
 

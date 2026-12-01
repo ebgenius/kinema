@@ -281,10 +281,20 @@ NO_FADE = (
 
 def _measure_from(material, floor) -> None:
     """Point the material's fade at ``floor``: it fades with the distance from
-    a floor's centre, and a copy still measures from the floor it came from."""
-    for node in material.node_tree.nodes if material.node_tree else ():
-        if node.type == "TEX_COORD" and (node.object is None or node.object.get(TAG)):
-            node.object = floor
+    a floor's centre, and a copy still measures from the floor it came from.
+
+    Only the coordinates the fade measures by, through its distance node, are
+    changed; any other in the material is the user's.
+    """
+    fade = _fade(material)
+    for link in fade.inputs["Value"].links if fade else ():
+        distance = link.from_node
+        if distance.type != "VECT_MATH" or distance.operation != "LENGTH":
+            continue
+        for coordinate in distance.inputs[0].links:
+            node = coordinate.from_node
+            if node.type == "TEX_COORD" and (node.object is None or node.object.get(TAG)):
+                node.object = floor
 
 
 def build_floor(scene, bounds) -> str | None:
@@ -354,9 +364,11 @@ def remove_floor(scene) -> str | None:
     if _shown_elsewhere(floor, scene):
         return SHARED
     _keep(scene, floor)
-    # Only this scene shows it, so every collection it is in is this scene's or none's.
+    # Only from this scene's collections: one in no scene, as an asset's, keeps it.
+    here = {scene.collection, *scene.collection.children_recursive}
     for collection in list(floor.users_collection):
-        collection.objects.unlink(floor)
+        if collection in here:
+            collection.objects.unlink(floor)
     return None
 
 
