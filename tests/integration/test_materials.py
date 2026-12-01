@@ -445,26 +445,35 @@ class TestTheNamesFilesGive:
         names = sorted(m.name for m in _used(result))
         assert names == ["Paint", "Paint.001"], "two, and Blender renamed the second"
 
-    def test_names_are_claimed_once(self, materials):
-        given = materials.given_names({"Paint", "Paint.001"}, {"Paint", "Paint.100"})
-        assert given == {"Paint": "Paint", "Paint.001": "Paint.100"}
+    def test_a_file_on_two_links_with_a_bare_and_a_numbered_name(
+        self, kin, builder, tmp_path, clean_scene
+    ):
+        """One file's "Paint" and "Paint.100", alike, on two links: each is one
+        material across the links, and the two stay two."""
+        _two_material_gltf(tmp_path / "two.gltf", ("Paint", "Paint.100"), (BLUE, BLUE))
+        result = _build(kin, builder, tmp_path, {"base": ["two.gltf"], "tool": ["two.gltf"]})
+        slots = [[s.material for s in obj.material_slots] for obj in result.mesh_objects]
+        assert len(slots) == 2 and slots[0] == slots[1], "the copies merged"
+        assert slots[0][0] != slots[0][1], "Paint and Paint.100 stay two"
+        assert [m.name for m in slots[0]] == ["Paint", "Paint.100"]
 
-    def test_a_name_that_could_be_two_is_never_merged(self, materials):
-        given = materials.given_names({"Paint.001"}, {"Paint.100", "Paint.200"})
-        assert given == {"Paint.001": materials.UNSURE}
-        assert materials.given_names({"Material_1.001"}, {"Paint"}) == {}
-
-    def test_an_unsure_name_is_never_merged(self, materials, clean_scene):
+    def test_a_name_blender_would_give_another_isnt_confused(
+        self, kin, builder, tmp_path, clean_scene
+    ):
+        """With a "Paint" in the file already, a file's "Paint" would arrive as
+        "Paint.001" and its own "Paint.001" as "Paint.002"; another file's
+        "Paint" is still one finish with the first's "Paint", not its "Paint.001"."""
         import bpy
 
-        objects = []
-        for _ in range(2):
-            mesh = bpy.data.meshes.new("tri")
-            mesh.materials.append(bpy.data.materials.new("Paint"))
-            objects.append(bpy.data.objects.new("tri", mesh))
-        second = objects[1].material_slots[0].material.name
-        assert materials.share_materials(objects, {second: materials.UNSURE}) == 0
-        assert materials.share_materials(objects, {}) == 1, "alike, so merged unless unsure"
+        theirs = bpy.data.materials.new("Paint")
+        theirs.use_fake_user = True
+        _two_material_gltf(tmp_path / "two.gltf", ("Paint", "Paint.001"), (BLUE, BLUE))
+        _two_material_gltf(tmp_path / "one.gltf", ("Paint", "Other"), (BLUE, RED))
+        result = _build(kin, builder, tmp_path, {"base": ["two.gltf"], "tool": ["one.gltf"]})
+        two, one = ([s.material for s in obj.material_slots] for obj in result.mesh_objects)
+        assert two[0] == one[0], "the two files' Paint are one"
+        assert two[1] not in (two[0], one[0]), "the first file's Paint.001 is another"
+        assert theirs.name == "Paint", "the file's own material keeps its name"
 
     def test_a_file_that_names_none_gives_none(self, meshes, tmp_path):
         _two_material_gltf(tmp_path / "none.gltf", (None, None))
@@ -481,11 +490,11 @@ class TestTheNamesFilesGive:
         )
         assert meshes.material_names(tmp_path / "t.obj") == {"Paint", "Rubber"}
 
-    def test_a_file_is_read_once_and_only_for_new_materials(
+    def test_a_file_is_read_once_and_only_if_it_names_materials(
         self, kin, builder, meshes, tmp_path, clean_scene, monkeypatch
     ):
-        """One ``.dae`` on two links is read once; an ``.stl``, which brings no
-        material, isn't read."""
+        """One ``.dae`` on two links is read once; an ``.stl``, whose format
+        names no material, isn't read."""
         from pathlib import Path
 
         _painted_dae(tmp_path / "p.dae", "Paint", BLUE)

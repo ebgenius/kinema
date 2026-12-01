@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from functools import partial
+from pathlib import Path
 
 import bpy
 import numpy as np
@@ -38,7 +40,7 @@ from mathutils import Matrix, Vector
 from ..io import meshes as mesh_io
 from . import widgets
 from .kinematics import JointSpec, RobotModel, mount_frames
-from .materials import given_names, share_materials
+from .materials import load_given_names, share_materials
 
 #: Bone collection names, nested under a single "Kinema" parent.
 COLLECTION_ROOT = "Kinema"
@@ -672,8 +674,7 @@ def _attach_visuals_iter(
     material_cache: dict[tuple, bpy.types.Material] = {}
     #: Each imported material's name -> the name its mesh file gave it.
     given: dict[str, str] = {}
-    #: The names each mesh file gives, read once per file, and only once one of
-    #: its imports makes a material.
+    #: The material names each mesh file gives, read once per file.
     names_in: dict[str, frozenset[str] | None] = {}
     total = sum(
         len(_geometry_of(link, kind))
@@ -698,22 +699,18 @@ def _attach_visuals_iter(
                 done += 1
                 try:
                     if visual.mesh_path:
-                        known = set(bpy.data.materials.keys())
-                        objects = mesh_io.load_mesh(
-                            visual.mesh_path, collection=collection, name=label
+                        path = str(visual.mesh_path)
+                        if path not in names_in:
+                            names_in[path] = (
+                                mesh_io.material_names(path)
+                                if Path(path).suffix.lower() in mesh_io.NAMING_SUFFIXES
+                                else None
+                            )
+                        objects, named_as = load_given_names(
+                            partial(mesh_io.load_mesh, path, collection=collection, name=label),
+                            names_in[path],
                         )
-                        fresh = {
-                            slot.material.name
-                            for obj in objects
-                            for slot in obj.material_slots
-                            if slot.material is not None and slot.material.name not in known
-                        }
-                        if fresh:
-                            path = str(visual.mesh_path)
-                            if path not in names_in:
-                                names_in[path] = mesh_io.material_names(path)
-                            if names_in[path] is not None:
-                                given.update(given_names(fresh, names_in[path]))
+                        given.update(named_as)
                     else:
                         shape, params = visual.primitive
                         objects = mesh_io.make_primitive(

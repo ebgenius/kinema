@@ -312,6 +312,10 @@ def _obj_names(path: Path) -> set[str]:
     return names
 
 
+#: Formats whose files name their materials, as ``material_names`` reads them.
+NAMING_SUFFIXES = frozenset({".dae", ".glb", ".gltf", ".obj"})
+
+
 def material_names(filepath: str | Path) -> frozenset[str] | None:
     """The material names a mesh file gives, as written in it, or None if it
     names none, can't be read, or its format names no materials.
