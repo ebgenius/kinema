@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib
 
+import numpy as np
 import pytest
 
 from ..conftest import requires_bpy
@@ -25,6 +26,23 @@ def kin(addon):
 @pytest.fixture
 def builder(addon):
     return importlib.import_module(f"{addon.__name__}.rig.builder")
+
+
+@pytest.fixture
+def materials(addon):
+    return importlib.import_module(f"{addon.__name__}.rig.materials")
+
+
+@pytest.fixture
+def images():
+    """Images a test makes are removed after it."""
+    import bpy
+
+    before = set(bpy.data.images)
+    yield
+    for image in list(bpy.data.images):
+        if image not in before:
+            bpy.data.images.remove(image)
 
 
 def _painted_dae(path, material, rgba, shininess=32.0):
@@ -172,3 +190,124 @@ class TestOneMaterialPerFinish:
         second = {m.name for m in _used(again)}
         assert len(first) == len(second) == 3
         assert not first & second
+
+    def test_the_same_name_and_colour_in_another_shine_stays_apart(
+        self, kin, builder, tmp_path, clean_scene
+    ):
+        _painted_dae(tmp_path / "glossy.dae", "Paint", BLUE, shininess=128.0)
+        _painted_dae(tmp_path / "matt.dae", "Paint", BLUE, shininess=4.0)
+        result = _build(kin, builder, tmp_path, {"base": ["glossy.dae"], "tool": ["matt.dae"]})
+        assert sorted(round(m.roughness, 3) for m in _used(result)) == [0.0, 0.969]
+
+    def test_a_number_the_file_gave_a_name_is_kept(self, kin, builder, tmp_path, clean_scene):
+        """``Paint.100`` and ``Paint.200`` are two names, not one with Blender's suffix."""
+        _painted_dae(tmp_path / "a.dae", "Paint.100", BLUE)
+        _painted_dae(tmp_path / "b.dae", "Paint.200", BLUE)
+        result = _build(kin, builder, tmp_path, {"base": ["a.dae"], "tool": ["b.dae"]})
+        assert sorted(m.name for m in _used(result)) == ["Paint.100", "Paint.200"]
+
+
+def _textured_glb(path):
+    """A triangle whose material "Skin" shows a 4x4 picture, written as a
+    ``.glb``, which embeds the picture, then removed."""
+    import bpy
+
+    picture = bpy.data.images.new("tex", 4, 4)
+    picture.pixels.foreach_set(np.tile([0.2, 0.6, 0.9, 1.0], 16).astype(np.float32))
+    picture.filepath_raw = str(path.with_suffix(".png"))
+    picture.file_format = "PNG"
+    picture.save()
+    material = bpy.data.materials.new("Skin")
+    tree = material.node_tree
+    node = tree.nodes.new("ShaderNodeTexImage")
+    node.image = picture
+    tree.links.new(node.outputs["Color"], tree.nodes["Principled BSDF"].inputs["Base Color"])
+    mesh = bpy.data.meshes.new("skin")
+    mesh.from_pydata([(0, 0, 0), (0.1, 0, 0), (0, 0.1, 0)], [], [(0, 1, 2)])
+    mesh.uv_layers.new()
+    mesh.materials.append(material)
+    obj = bpy.data.objects.new("skin", mesh)
+    scene = bpy.context.scene
+    scene.collection.objects.link(obj)
+    for other in scene.objects:
+        other.select_set(other == obj)
+    bpy.ops.export_scene.gltf(filepath=str(path), export_format="GLB", use_selection=True)
+    bpy.data.objects.remove(obj)
+    bpy.data.meshes.remove(mesh)
+    bpy.data.materials.remove(material)
+    bpy.data.images.remove(picture)
+
+
+class TestPictures:
+    def test_an_embedded_picture_is_one_material_across_files(
+        self, kin, builder, tmp_path, clean_scene, images
+    ):
+        """Each import of a ``.glb`` unpacks its picture again, as another image
+        with no file and a numbered name."""
+        import bpy
+
+        _textured_glb(tmp_path / "skin.glb")
+        result = _build(kin, builder, tmp_path, {"base": ["skin.glb"], "tool": ["skin.glb"]})
+        pictures = [image for image in bpy.data.images if image.packed_file is not None]
+        assert len(pictures) == 2, "precondition: one picture per import"
+        assert not any(image.filepath for image in pictures), "precondition: in no file"
+        (skin,) = _used(result)
+        assert skin.users == 2
+
+    def test_a_picture_edited_in_memory_is_another(self, materials, tmp_path, clean_scene,
+                                                   images):
+        """Two images of one file are the same picture until one is edited."""
+        import bpy
+
+        picture = bpy.data.images.new("pic", 4, 4)
+        picture.filepath_raw = str(tmp_path / "pic.png")
+        picture.file_format = "PNG"
+        picture.save()
+        first, second = (
+            _showing(bpy.data.images.load(str(tmp_path / "pic.png"), check_existing=False))
+            for _ in range(2)
+        )
+        assert materials.fingerprint(first) == materials.fingerprint(second)
+        edited = second.node_tree.nodes["Image Texture"].image
+        edited.pixels.foreach_set(np.ones(len(edited.pixels), dtype=np.float32))
+        assert edited.filepath == first.node_tree.nodes["Image Texture"].image.filepath
+        assert materials.fingerprint(first) != materials.fingerprint(second)
+
+
+def _showing(image):
+    import bpy
+
+    material = bpy.data.materials.new("Pic")
+    tree = material.node_tree
+    node = tree.nodes.new("ShaderNodeTexImage")
+    node.image = image
+    tree.links.new(node.outputs["Color"], tree.nodes["Principled BSDF"].inputs["Base Color"])
+    return material
+
+
+class TestEverySettingCounts:
+    @pytest.fixture
+    def pair(self, clean_scene):
+        import bpy
+
+        return bpy.data.materials.new("Paint"), bpy.data.materials.new("Paint")
+
+    def test_a_setting_outside_the_nodes(self, materials, pair):
+        first, second = pair
+        assert materials.fingerprint(first) == materials.fingerprint(second)
+        second.use_transparent_shadow = not first.use_transparent_shadow
+        assert materials.fingerprint(first) != materials.fingerprint(second)
+
+    def test_a_stop_on_a_colour_ramp(self, materials, pair):
+        """A setting inside a node's settings: the ramp's stops."""
+        for material in pair:
+            material.node_tree.nodes.new("ShaderNodeValToRGB")
+        first, second = pair
+        assert materials.fingerprint(first) == materials.fingerprint(second)
+        second.node_tree.nodes["Color Ramp"].color_ramp.elements[1].position = 0.7
+        assert materials.fingerprint(first) != materials.fingerprint(second)
+
+    def test_a_muted_node(self, materials, pair):
+        first, second = pair
+        second.node_tree.nodes["Principled BSDF"].mute = True
+        assert materials.fingerprint(first) != materials.fingerprint(second)

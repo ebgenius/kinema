@@ -214,9 +214,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **One material per finish** (#106). Each mesh file brings its own copy of its materials,
-  so a UR5e arrived with 20 materials for its 4 finishes. Materials with the same name and
-  the same settings are now one material across a robot's links, so recolouring one
-  recolours the robot. Two robots imported into one file keep their own.
+  so a UR5e arrived with 20 materials for its 4 finishes. Materials are now one material
+  across a robot's links when their names match once Blender's numeric suffix is taken off
+  (`URBlue.003` is `URBlue`), and their settings, nodes and pictures match, so recolouring
+  one recolours the robot. A number the file gave a name is kept: `Paint.100` and
+  `Paint.200` stay two. Two robots imported into one file keep their own.
 - **The TCP bone is the Tool bone** (#103). A robot imported now has a bone, and a bone
   collection, called Tool, and the sidebar and messages say tool where they said TCP:
   Edit Tool…, Create Tool, Move Tool to Active Bone. A rig saved before keeps its TCP
