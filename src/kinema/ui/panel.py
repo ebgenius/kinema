@@ -358,6 +358,7 @@ class KINEMA_PT_main(KinemaPanelBase, Panel):
             if rig.kinema_meshes_at_file_origin:
                 # Warned loudly: the meshes no longer move with the rig.
                 layout.label(text="Meshes are off the rig", icon="ERROR")
+        layout.operator("kinema.studio_look", icon="SHADING_RENDERED")
         from ..ops import locate
 
         if locate.description_missing(rig):

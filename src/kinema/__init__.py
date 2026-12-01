@@ -27,6 +27,7 @@ from .ops import (
     locate,
     optimize,
     pose,
+    studio,
     tcp,
     trace,
     velocity,
@@ -45,7 +46,7 @@ from .ui import axis_preview, collision_overlay, overlay, panel, tcp_preview
 # trace adds one and its list.
 _MODULES = (
     prefs, panel, import_dae, import_robot, locate, pose, tcp, ik, attach, collision, waypoints,
-    velocity, external_axes, graph_editor, optimize, trace,
+    velocity, external_axes, graph_editor, optimize, trace, studio,
 )
 
 
