@@ -7,14 +7,17 @@ merged: this keeps the first and points every slot at it.
 
 Two materials are one finish when
 
-- **their names match once Blender's numeric suffix is taken off**, and only a
-  suffix Blender could have added is: ``Paint.001`` is ``Paint`` when there is a
-  ``Paint`` for it to have been kept apart from. ``Paint.100`` and ``Paint.200``
-  with no ``Paint`` are names the file gave, and stay two;
+- **their files gave them the same name.** Blender renames a material whose
+  name is taken, so ``Paint`` from a second file arrives as ``Paint.001``; the
+  name each mesh file gives is read from the file, and a name it gave that
+  ends in digits, as ``Paint.100``, is kept. A material no file named, as a
+  URDF colour, falls back to its name without the suffix, when a material of
+  that bare name exists;
 - **every setting matches**: the material's own, as Blender lists them, and
   its nodes' and their links. Images match when they hold the same picture:
   an image packed in the file by its bytes, an image on disk by its path, and
-  one made or edited in memory by its pixels.
+  one made or edited in memory by its pixels. Node groups match when what
+  they hold does, whatever they are called.
 
 Only the materials on the meshes passed in are compared, so a second robot
 imported into the same file keeps its own.
@@ -57,11 +60,28 @@ _DEPTH = 4
 
 
 def _base_name(material: bpy.types.Material) -> str:
-    """The name without a suffix Blender added to keep it apart from another."""
+    """For a material no file named: the name without a suffix Blender could
+    have added, when a material of the bare name exists for it to be kept
+    apart from."""
     base = _SUFFIX.sub("", material.name)
     if base != material.name and bpy.data.materials.get(base) is None:
         return material.name
     return base
+
+
+def given_name(name: str, named) -> str:
+    """The name a file gave the material Blender called ``name``, from the
+    names the file gives: ``name`` itself if the file has it, else the one
+    Blender renamed it from, else ``name``."""
+    if name in named:
+        return name
+    base = _SUFFIX.sub("", name)
+    if base in named:
+        return base
+    # Blender numbers a taken name that ends in digits from its base:
+    # a second "Paint.100" is "Paint.001".
+    renamed = [given for given in named if _SUFFIX.sub("", given) == base]
+    return renamed[0] if len(renamed) == 1 else name
 
 
 def _image(image: bpy.types.Image) -> tuple:
@@ -104,6 +124,8 @@ def _value(value, depth=0):
         return value
     if isinstance(value, bpy.types.Image):
         return _image(value)
+    if isinstance(value, bpy.types.NodeTree):
+        return ("tree", _tree(value))
     if isinstance(value, bpy.types.ID):
         return ("id", type(value).__name__, value.name)
     if isinstance(value, (set, frozenset)):
@@ -127,12 +149,8 @@ def _node(node) -> tuple:
     return (node.name, node.bl_idname, _settings(node, _NODE_SKIP), inputs)
 
 
-def fingerprint(material: bpy.types.Material) -> tuple:
-    """What a material looks like: its settings, nodes and links, not its name."""
-    settings = _settings(material, _MATERIAL_SKIP)
-    tree = material.node_tree
-    if tree is None:
-        return (settings, None)
+def _tree(tree) -> tuple:
+    """A node tree's nodes and links: a material's, or a group's it uses."""
     nodes = tuple(sorted(_node(node) for node in tree.nodes))
     links = tuple(
         sorted(
@@ -146,14 +164,24 @@ def fingerprint(material: bpy.types.Material) -> tuple:
             for link in tree.links
         )
     )
-    return (settings, nodes, links)
+    return (nodes, links)
 
 
-def share_materials(objects) -> int:
+def fingerprint(material: bpy.types.Material) -> tuple:
+    """What a material looks like: its settings, nodes and links, not its name."""
+    settings = _settings(material, _MATERIAL_SKIP)
+    tree = material.node_tree
+    return (settings, None if tree is None else _tree(tree))
+
+
+def share_materials(objects, given: dict[str, str] | None = None) -> int:
     """Point every slot at one material per finish. Returns how many were merged away.
 
-    A material left with no users after that is removed.
+    ``given`` maps a material's name to the name its file gave it; one not in
+    it is named by ``_base_name``. A material left with no users after that is
+    removed.
     """
+    given = given or {}
     kept: dict[tuple, bpy.types.Material] = {}
     replaced: dict[bpy.types.Material, bpy.types.Material] = {}
     seen: set[bpy.types.Material] = set()
@@ -163,7 +191,8 @@ def share_materials(objects) -> int:
             if material is None or material in replaced or material in seen:
                 continue
             seen.add(material)
-            key = (_base_name(material), fingerprint(material))
+            name = given.get(material.name) or _base_name(material)
+            key = (name, fingerprint(material))
             first = kept.setdefault(key, material)
             # Compared, not ``is``: bpy hands out a new wrapper per access.
             if first != material:

@@ -18,6 +18,9 @@ the same mesh as ``.stl`` does.
 
 from __future__ import annotations
 
+import json
+import struct
+import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 import bpy
@@ -255,6 +258,76 @@ def load_mesh(
             if obj.data is not None:
                 obj.data.name = obj.name
     return objects
+
+
+def _local(tag: str) -> str:
+    return tag.rpartition("}")[2]
+
+
+def _dae_names(path: Path) -> set[str]:
+    # Kinema's importer names a material by its id, else its name, else the
+    # symbol a primitive binds; all three are names the file gives.
+    names = set()
+    for _event, element in ElementTree.iterparse(path):
+        tag = _local(element.tag)
+        if tag == "material":
+            names.update(v for v in (element.get("id"), element.get("name")) if v)
+        elif tag in ("triangles", "polylist", "polygons", "lines", "tristrips", "trifans"):
+            if element.get("material"):
+                names.add(element.get("material"))
+        element.clear()
+    return names
+
+
+def _gltf_json(path: Path) -> dict:
+    data = path.read_bytes()
+    if path.suffix.lower() == ".gltf":
+        return json.loads(data.decode("utf-8"))
+    # A .glb: a 12-byte header, then chunks of (length, type, data); JSON first.
+    length, kind = struct.unpack_from("<II", data, 12)
+    if kind != 0x4E4F534A:
+        raise ValueError("no JSON chunk")
+    return json.loads(data[20:20 + length].decode("utf-8"))
+
+
+def _obj_names(path: Path) -> set[str]:
+    names = set()
+    with path.open(encoding="utf-8", errors="replace") as obj:
+        libraries = [
+            line.split(None, 1)[1].strip() for line in obj if line.startswith("mtllib ")
+        ]
+    for library in libraries:
+        mtl = path.parent / library
+        if mtl.is_file():
+            with mtl.open(encoding="utf-8", errors="replace") as lines:
+                names.update(
+                    line.split(None, 1)[1].strip()
+                    for line in lines
+                    if line.startswith("newmtl ") and len(line.split(None, 1)) == 2
+                )
+    return names
+
+
+def material_names(filepath: str | Path) -> frozenset[str] | None:
+    """The material names a mesh file gives, as written in it, or None if it
+    can't be read or its format names no materials.
+
+    Blender renames a material whose name is taken, so ``Paint`` from a second
+    file arrives as ``Paint.001``; these are what the file meant.
+    """
+    path = Path(filepath)
+    suffix = path.suffix.lower()
+    try:
+        if suffix == ".dae":
+            return frozenset(_dae_names(path))
+        if suffix in (".glb", ".gltf"):
+            materials = _gltf_json(path).get("materials", [])
+            return frozenset(m["name"] for m in materials if m.get("name"))
+        if suffix == ".obj":
+            return frozenset(_obj_names(path))
+    except (OSError, ValueError, KeyError, TypeError, struct.error, ElementTree.ParseError):
+        return None
+    return None
 
 
 def make_primitive(

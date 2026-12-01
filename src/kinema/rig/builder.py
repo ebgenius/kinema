@@ -38,7 +38,7 @@ from mathutils import Matrix, Vector
 from ..io import meshes as mesh_io
 from . import widgets
 from .kinematics import JointSpec, RobotModel, mount_frames
-from .materials import share_materials
+from .materials import given_name, share_materials
 
 #: Bone collection names, nested under a single "Kinema" parent.
 COLLECTION_ROOT = "Kinema"
@@ -670,6 +670,8 @@ def _attach_visuals_iter(
     #: and drained by the two-pass parent-then-place block at the end.
     pending: list[tuple[bpy.types.Object, Matrix, str, str]] = []
     material_cache: dict[tuple, bpy.types.Material] = {}
+    #: Each imported material's name -> the name its mesh file gave it.
+    given: dict[str, str] = {}
     total = sum(
         len(_geometry_of(link, kind))
         for link in model.links.values()
@@ -693,9 +695,17 @@ def _attach_visuals_iter(
                 done += 1
                 try:
                     if visual.mesh_path:
+                        known = set(bpy.data.materials.keys())
                         objects = mesh_io.load_mesh(
                             visual.mesh_path, collection=collection, name=label
                         )
+                        named = mesh_io.material_names(visual.mesh_path)
+                        if named is not None:
+                            for obj in objects:
+                                for slot in obj.material_slots:
+                                    material = slot.material
+                                    if material is not None and material.name not in known:
+                                        given[material.name] = given_name(material.name, named)
                     else:
                         shape, params = visual.primitive
                         objects = mesh_io.make_primitive(
@@ -736,7 +746,7 @@ def _attach_visuals_iter(
                     result.mesh_objects.append(obj)
                 yield done, total
 
-    share_materials(result.mesh_objects)
+    share_materials(result.mesh_objects, given)
 
     # Placed against each bone's *rest* matrix, not by assigning matrix_world.
     #

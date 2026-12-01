@@ -206,10 +206,33 @@ class TestOneMaterialPerFinish:
         result = _build(kin, builder, tmp_path, {"base": ["a.dae"], "tool": ["b.dae"]})
         assert sorted(m.name for m in _used(result)) == ["Paint.100", "Paint.200"]
 
+    def test_a_number_is_kept_next_to_the_bare_name(self, kin, builder, tmp_path, clean_scene):
+        """One file's ``Paint`` and another's ``Paint.005`` are two names."""
+        _painted_dae(tmp_path / "a.dae", "Paint", BLUE)
+        _painted_dae(tmp_path / "b.dae", "Paint.005", BLUE)
+        result = _build(kin, builder, tmp_path, {"base": ["a.dae"], "tool": ["b.dae"]})
+        assert sorted(m.name for m in _used(result)) == ["Paint", "Paint.005"]
 
-def _textured_glb(path):
-    """A triangle whose material "Skin" shows a 4x4 picture, written as a
-    ``.glb``, which embeds the picture, then removed."""
+    def test_a_number_is_kept_after_another_robots_bare_name(
+        self, kin, builder, tmp_path, clean_scene
+    ):
+        """A first robot's ``Paint`` doesn't make a second's ``Paint.100`` its ``Paint``."""
+        first, second = tmp_path / "first", tmp_path / "second"
+        first.mkdir()
+        second.mkdir()
+        _painted_dae(first / "p.dae", "Paint", BLUE)
+        _build(kin, builder, first, {"base": ["p.dae"]})
+        _painted_dae(second / "a.dae", "Paint.100", BLUE)
+        _painted_dae(second / "b.dae", "Paint", BLUE)
+        result = _build(kin, builder, second, {"base": ["a.dae"], "tool": ["b.dae"]})
+        used = _used(result)
+        assert len(used) == 2, sorted(m.name for m in used)
+        assert "Paint.100" in {m.name for m in used}
+
+
+def _textured_glb(path, material_name="Skin"):
+    """A triangle whose material, "Skin" unless named, shows a 4x4 picture,
+    written as a ``.glb``, which embeds the picture, then removed."""
     import bpy
 
     picture = bpy.data.images.new("tex", 4, 4)
@@ -217,7 +240,7 @@ def _textured_glb(path):
     picture.filepath_raw = str(path.with_suffix(".png"))
     picture.file_format = "PNG"
     picture.save()
-    material = bpy.data.materials.new("Skin")
+    material = bpy.data.materials.new(material_name)
     tree = material.node_tree
     node = tree.nodes.new("ShaderNodeTexImage")
     node.image = picture
@@ -253,6 +276,19 @@ class TestPictures:
         assert not any(image.filepath for image in pictures), "precondition: in no file"
         (skin,) = _used(result)
         assert skin.users == 2
+
+    def test_a_glb_name_ending_in_digits_is_one_material_across_files(
+        self, kin, builder, tmp_path, clean_scene, images
+    ):
+        """The second import's "Coat.100" arrives as "Coat.001": the file says
+        what it was."""
+        import bpy
+
+        _textured_glb(tmp_path / "coat.glb", "Coat.100")
+        result = _build(kin, builder, tmp_path, {"base": ["coat.glb"], "tool": ["coat.glb"]})
+        (coat,) = _used(result)
+        assert coat.name == "Coat.100" and coat.users == 2
+        assert "Coat.001" not in bpy.data.materials, "the copy is removed"
 
     def test_a_picture_edited_in_memory_is_another(self, materials, tmp_path, clean_scene,
                                                    images):
@@ -306,6 +342,26 @@ class TestEverySettingCounts:
         assert materials.fingerprint(first) == materials.fingerprint(second)
         second.node_tree.nodes["Color Ramp"].color_ramp.elements[1].position = 0.7
         assert materials.fingerprint(first) != materials.fingerprint(second)
+
+    def test_a_node_group_by_what_it_holds(self, materials, pair):
+        """Two imports' copies of one group, ``Group`` and ``Group.001``, are one."""
+        import bpy
+
+        groups = []
+        for material in pair:
+            group = bpy.data.node_groups.new("Group", "ShaderNodeTree")
+            group.nodes.new("ShaderNodeValue").outputs[0].default_value = 0.5
+            material.node_tree.nodes.new("ShaderNodeGroup").node_tree = group
+            groups.append(group)
+        first, second = pair
+        try:
+            assert groups[0].name != groups[1].name, "precondition: two names"
+            assert materials.fingerprint(first) == materials.fingerprint(second)
+            groups[1].nodes["Value"].outputs[0].default_value = 0.8
+            assert materials.fingerprint(first) != materials.fingerprint(second)
+        finally:
+            for group in groups:
+                bpy.data.node_groups.remove(group)
 
     def test_a_muted_node(self, materials, pair):
         first, second = pair
