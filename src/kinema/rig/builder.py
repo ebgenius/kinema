@@ -38,6 +38,7 @@ from mathutils import Matrix, Vector
 from ..io import meshes as mesh_io
 from . import widgets
 from .kinematics import JointSpec, RobotModel, mount_frames
+from .materials import share_materials
 
 #: Bone collection names, nested under a single "Kinema" parent.
 COLLECTION_ROOT = "Kinema"
@@ -735,6 +736,8 @@ def _attach_visuals_iter(
                     result.mesh_objects.append(obj)
                 yield done, total
 
+    share_materials(result.mesh_objects)
+
     # Placed against each bone's *rest* matrix, not by assigning matrix_world.
     #
     # That setter solves the local transform against the parent bone's
@@ -931,6 +934,9 @@ def _link_material(rgba, cache) -> bpy.types.Material:
         bsdf.inputs["Base Color"].default_value = key
         if key[3] < 1.0:
             bsdf.inputs["Alpha"].default_value = key[3]
+        material.roughness = bsdf.inputs["Roughness"].default_value
+    # Solid view draws this, not the nodes.
+    material.diffuse_color = key
     cache[key] = material
     return material
 

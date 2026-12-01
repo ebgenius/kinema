@@ -213,6 +213,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **One material per finish** (#106). Each mesh file brings its own copy of its materials,
+  so a UR5e arrived with 20 materials for its 4 finishes. Materials with the same name and
+  the same settings are now one material across a robot's links, so recolouring one
+  recolours the robot. Two robots imported into one file keep their own.
 - **The TCP bone is the Tool bone** (#103). A robot imported now has a bone, and a bone
   collection, called Tool, and the sidebar and messages say tool where they said TCP:
   Edit Tool…, Create Tool, Move Tool to Active Bone. A rig saved before keeps its TCP
@@ -265,6 +269,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **COLLADA and URDF colours were grey in Solid view** (#106). The materials Kinema makes
+  for a `.dae` file and for a URDF `<color>` set their node colour but not the viewport
+  colour, which is what Solid view draws. Both are now set, as the glTF and OBJ importers
+  already did.
 - **A linear move into a joint limit jumped a whole turn in playback** (#75). Live IK
   followed the line to the joint's stop, lost it, and then turned the joint a whole turn
   to the far side of its range in one frame. A move Generate Motion names as running into
