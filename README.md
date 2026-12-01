@@ -94,7 +94,7 @@ looking at and rendering a robot in one click:
 - **A round floor under the robots**, sized from them, that catches their shadows and
   fades out into the backdrop. It can't be selected in the viewport, so clicks go to the
   robot. **Floor** off leaves it out.
-- **The 3D viewports switched to Rendered.**
+- **The 3D viewports switched to Rendered**, in every window showing the scene.
 
 The world is a new one, Kinema Studio, so the scene's own world is left as it was. Another
 click rebuilds the same world and floor, keeping the floor's material. Each scene gets a

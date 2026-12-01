@@ -157,14 +157,45 @@ class TestTheLook:
         assert Path(image.filepath).name == "forest.exr"
 
     def test_the_viewports_switch_to_rendered(self, studio):
-        shading = SimpleNamespace(type="SOLID")
-        areas = [
-            SimpleNamespace(type="VIEW_3D", spaces=SimpleNamespace(active=SimpleNamespace(
-                shading=shading))),
-            SimpleNamespace(type="OUTLINER"),
-        ]
-        assert studio.show_rendered(SimpleNamespace(screen=SimpleNamespace(areas=areas))) == 1
-        assert shading.type == "RENDERED"
+        """In every window showing the scene; a background Blender has no
+        screen, so these are stand-ins."""
+        here, elsewhere = object(), object()
+        windows = [_window(here), _window(here), _window(elsewhere)]
+        context = SimpleNamespace(
+            scene=here, screen=windows[0].screen,
+            window_manager=SimpleNamespace(windows=windows),
+        )
+        assert studio.show_rendered(context) == 2
+        assert [_shading(w) for w in windows] == ["RENDERED", "RENDERED", "SOLID"]
+
+    def test_with_no_window_the_contexts_screen_switches(self, studio):
+        window = _window(None)
+        context = SimpleNamespace(scene=object(), screen=window.screen, window_manager=None)
+        assert studio.show_rendered(context) == 1
+        assert _shading(window) == "RENDERED"
+
+    def test_the_button_switches_them(self, studio, scene, monkeypatch):
+        import bpy
+
+        calls = []
+        monkeypatch.setattr(studio, "show_rendered", calls.append)
+        bpy.ops.kinema.studio_look()
+        assert len(calls) == 1
+
+
+def _window(scene):
+    """A stand-in window on ``scene``: a 3D viewport, Solid, and an outliner."""
+    viewport = SimpleNamespace(
+        type="VIEW_3D",
+        spaces=SimpleNamespace(active=SimpleNamespace(shading=SimpleNamespace(type="SOLID"))),
+    )
+    return SimpleNamespace(
+        scene=scene, screen=SimpleNamespace(areas=[viewport, SimpleNamespace(type="OUTLINER")])
+    )
+
+
+def _shading(window):
+    return window.screen.areas[0].spaces.active.shading.type
 
 
 class TestTheFloor:
@@ -203,6 +234,30 @@ class TestTheFloor:
         assert tuple(floor.location) == pytest.approx((0.0, 0.0, 0.0))
         radius = max(v.co.length for v in floor.data.vertices)
         assert radius == pytest.approx(studio.FLOOR_SPAN, rel=1e-3)
+
+    def test_its_fade_is_found_by_what_it_does(self, studio, scene):
+        """Renamed, the fade still follows the floor's size."""
+        import bpy
+
+        bpy.ops.kinema.studio_look()
+        (floor,) = _floors()
+        fade = floor.data.materials[0].node_tree.nodes["Fade"]
+        fade.name = "Edge"
+        rig = next(obj for obj in scene.objects if obj.type == "ARMATURE")
+        rig.scale = (3.0, 3.0, 3.0)
+        bpy.context.view_layer.update()
+        bpy.ops.kinema.studio_look()
+        radius = max(v.co.length for v in floor.data.vertices)
+        assert fade.inputs["From Max"].default_value == pytest.approx(radius)
+
+    def test_a_material_with_no_fade_is_reported(self, studio, scene):
+        import bpy
+
+        bpy.ops.kinema.studio_look()
+        (floor,) = _floors()
+        floor.data.materials[0] = bpy.data.materials.new("Plain")
+        assert studio.build_floor(scene, studio.robot_bounds(scene)) == studio.NO_FADE
+        assert studio.build_floor(scene, None) == studio.NO_FADE
 
     def test_none_is_made_when_unwanted(self, scene):
         import bpy
@@ -308,6 +363,42 @@ class TestScenes:
         _in(scene)
         _in(other, floor=False)
         assert _floors(scene)
+
+    def test_a_floor_turned_off_stays_its_scenes(self, scene, other):
+        _in(scene)
+        (floor,) = _floors(scene)
+        floor.data.materials[0].diffuse_color = (1.0, 0.0, 0.0, 1.0)
+        _in(scene, floor=False)
+        assert not _floors(scene), "precondition: out of the scene"
+        _in(other)
+        (theirs,) = _floors(other)
+        assert theirs != floor
+        _in(scene)
+        (again,) = _floors(scene)
+        assert again == floor
+        assert tuple(again.data.materials[0].diffuse_color) == (1.0, 0.0, 0.0, 1.0)
+
+    def test_a_floor_another_scene_shows_too_is_left(self, studio, scene, other):
+        """The user put it in a collection both scenes link."""
+        import bpy
+
+        _in(scene)
+        (floor,) = _floors(scene)
+        shared = bpy.data.collections.new("Shared")
+        scene.collection.children.link(shared)
+        other.collection.children.link(shared)
+        shared.objects.link(floor)
+        scene.collection.objects.unlink(floor)
+        where = tuple(floor.location)
+        try:
+            assert studio.remove_floor(other) == studio.SHARED
+            assert floor.name in scene.objects and floor.name in shared.objects
+            assert studio.build_floor(other, studio.robot_bounds(other)) == studio.SHARED
+            assert tuple(floor.location) == pytest.approx(where)
+            assert _in(other, floor=False) == {"FINISHED"}
+            assert floor.name in scene.objects
+        finally:
+            bpy.data.collections.remove(shared)
 
     def test_each_scene_gets_its_own_world(self, scene, other):
         _in(scene, backdrop=(0.1, 0.2, 0.3))

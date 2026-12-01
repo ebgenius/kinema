@@ -16,7 +16,7 @@ it takes settings a new user doesn't know. **Studio Look** sets them:
   towards its edge, so it meets the backdrop without a horizon. It is sized
   from the robots and can't be selected in the viewport, so a click goes to
   the robot.
-- **The 3D viewports switched to Rendered.**
+- **The 3D viewports switched to Rendered**, in every window showing the scene.
 
 **Again.** A second click rebuilds the same world and floor rather than
 adding more: both are found by a tag, not by name, so a world the user named
@@ -24,7 +24,9 @@ Kinema Studio is left alone. The floor keeps its material, so a colour given
 to it stays.
 
 **Scenes.** Each scene gets a world and a floor of its own: a click in one
-never relights or moves another's.
+never relights or moves another's. A scene keeps its floor while *Floor* is
+off, so turning it on again brings back the same one. A floor the user put in
+a collection another scene shows too is left as it is, with a warning.
 
 **An HDRI that won't load** leaves the scene as it was, with an error.
 
@@ -220,16 +222,55 @@ def _floor_material(floor) -> bpy.types.Material:
     return material
 
 
+#: On a scene: its floor, kept there while *Floor* is off, so no other scene takes it.
+FLOOR_KEY = "kinema_studio_floor"
+
+
 def _scene_floor(scene):
+    """The scene's floor: the one it keeps, or a tagged one among its objects."""
+    kept = scene.get(FLOOR_KEY)
+    if isinstance(kept, bpy.types.Object) and kept.get(TAG):
+        return kept
     return _tagged(scene.objects, "MESH")
 
 
-def build_floor(scene, bounds) -> bpy.types.Object:
+def _shown_elsewhere(obj, scene) -> bool:
+    """Whether another scene shows ``obj``, as through a collection both link."""
+    return any(other != scene and obj.name in other.objects for other in bpy.data.scenes)
+
+
+def _fade(material):
+    """The node that fades the floor out: the Map Range driving the BSDF's alpha."""
+    tree = material.node_tree if material is not None else None
+    for node in tree.nodes if tree else ():
+        if node.type == "BSDF_PRINCIPLED" and node.inputs["Alpha"].is_linked:
+            source = node.inputs["Alpha"].links[0].from_node
+            if source.type == "MAP_RANGE":
+                return source
+    return None
+
+
+#: Why ``build_floor`` or ``remove_floor`` left the floor as it was, or didn't fade it.
+SHARED = (
+    "The floor is in a collection another scene shows too, so it was left as it is"
+)
+NO_FADE = (
+    "The floor's material has no Map Range into its alpha, so its fade wasn't fitted "
+    "to the new size"
+)
+
+
+def build_floor(scene, bounds) -> str | None:
     """A round floor under ``bounds``, made or moved there; it fades out to its edge.
 
-    The scene's own floor is rebuilt, or one *Floor* off left in no scene;
-    another scene's is left where it is.
+    The scene's own floor is rebuilt, also one *Floor* off left out; another
+    scene's is never taken. Returns why it fell short, or None: ``SHARED`` when
+    another scene shows the floor too, which is then left as it is, and
+    ``NO_FADE`` when its material has no fade to fit.
     """
+    floor = _scene_floor(scene)
+    if floor is not None and _shown_elsewhere(floor, scene):
+        return SHARED
     if bounds is None:
         # Nothing to sit under: a floor for a robot a metre across, at the origin.
         low = high = Vector((0.0, 0.0, 0.0))
@@ -245,11 +286,6 @@ def build_floor(scene, bounds) -> bpy.types.Object:
     shape.to_mesh(mesh)
     shape.free()
 
-    floor = _scene_floor(scene) or next(
-        (obj for obj in bpy.data.objects
-         if obj.get(TAG) and obj.type == "MESH" and not obj.users_collection),
-        None,
-    )
     if floor is None:
         floor = bpy.data.objects.new(FLOOR_NAME, mesh)
         floor[TAG] = True
@@ -265,23 +301,31 @@ def build_floor(scene, bounds) -> bpy.types.Object:
     mesh.materials.append(material)
     if floor.name not in scene.objects:
         scene.collection.objects.link(floor)
+    scene[FLOOR_KEY] = floor
     floor.location = ((low.x + high.x) / 2, (low.y + high.y) / 2, low.z)
-    fade = material.node_tree.nodes.get("Fade") if material.node_tree else None
-    if fade is not None:
-        fade.inputs["From Min"].default_value = FADE_FROM * radius
-        fade.inputs["From Max"].default_value = radius
-    return floor
+    fade = _fade(material)
+    if fade is None:
+        return NO_FADE
+    fade.inputs["From Min"].default_value = FADE_FROM * radius
+    fade.inputs["From Max"].default_value = radius
+    return None
 
 
-def remove_floor(scene) -> None:
-    """Take the scene's floor out of it; another scene's is left."""
+def remove_floor(scene) -> str | None:
+    """Take the scene's floor out of it, kept by the scene for *Floor* on again.
+
+    Returns ``SHARED``, and leaves the floor, when another scene shows it too.
+    """
     floor = _scene_floor(scene)
     if floor is None:
-        return
-    here = {scene.collection, *scene.collection.children_recursive}
+        return None
+    if _shown_elsewhere(floor, scene):
+        return SHARED
+    scene[FLOOR_KEY] = floor
+    # Only this scene shows it, so every collection it is in is this scene's or none's.
     for collection in list(floor.users_collection):
-        if collection in here:
-            collection.objects.unlink(floor)
+        collection.objects.unlink(floor)
+    return None
 
 
 def set_engine(scene) -> None:
@@ -292,13 +336,22 @@ def set_engine(scene) -> None:
 
 
 def show_rendered(context) -> int:
-    """Switch the window's 3D viewports to Rendered. Returns how many."""
-    screen = getattr(context, "screen", None)
+    """Switch the 3D viewports of every window showing the scene to Rendered,
+    or of the context's screen if there is no window. Returns how many."""
+    manager = getattr(context, "window_manager", None)
+    screens = [
+        window.screen
+        for window in (manager.windows if manager else ())
+        if window.scene == context.scene
+    ]
+    if not screens and getattr(context, "screen", None) is not None:
+        screens = [context.screen]
     count = 0
-    for area in screen.areas if screen else ():
-        if area.type == "VIEW_3D":
-            area.spaces.active.shading.type = "RENDERED"
-            count += 1
+    for screen in screens:
+        for area in screen.areas:
+            if area.type == "VIEW_3D":
+                area.spaces.active.shading.type = "RENDERED"
+                count += 1
     return count
 
 
@@ -346,10 +399,9 @@ class KINEMA_OT_studio_look(Operator):
                 return {"CANCELLED"}
         build_world(scene, image, self.strength, tuple(self.backdrop), self.show_environment)
         set_engine(scene)
-        if self.floor:
-            build_floor(scene, robot_bounds(scene))
-        else:
-            remove_floor(scene)
+        problem = build_floor(scene, robot_bounds(scene)) if self.floor else remove_floor(scene)
+        if problem:
+            self.report({"WARNING"}, problem)
         show_rendered(context)
         return {"FINISHED"}
 
