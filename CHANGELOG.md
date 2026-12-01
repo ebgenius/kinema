@@ -12,8 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Studio Look** (#107), in Robot Settings and optional on the quick bar. One click lights the
   scene with an HDRI that ships with Blender, ray traces it in EEVEE, puts a floor under
   the robots that catches their shadows and fades into a plain backdrop, and switches the
-  viewports to Rendered. The scene's own world is left as it was, and one Ctrl+Z undoes
-  it.
+  viewports to Rendered. The HDRI is packed into the .blend. The scene's own world is left
+  as it was, each scene gets a world and a floor of its own, and one Ctrl+Z undoes it.
 - **Catalog Folder** (#105), in the preferences: a clone of kinema_catalog, or its release
   zips unpacked side by side. **Search Catalog…** lists its `catalog.json` in place of the
   bundled list, with each entry's kind, tags and licence. The pick is imported from the

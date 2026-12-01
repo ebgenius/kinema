@@ -24,16 +24,17 @@ def bare(addon, clean_scene):
     and scenes made while it is up are removed after."""
     import bpy
 
-    worlds, scenes = set(bpy.data.worlds), set(bpy.data.scenes)
+    # By name: an undo reloads the data, and with it every data-block's identity.
+    worlds, scenes = set(bpy.data.worlds.keys()), set(bpy.data.scenes.keys())
     world = bpy.data.worlds.new("Mine")
     world.color = (0.2, 0.1, 0.0)
     clean_scene.world = world
     clean_scene.render.engine = "BLENDER_WORKBENCH"
     yield clean_scene
-    for made in [scene for scene in bpy.data.scenes if scene not in scenes]:
-        bpy.data.scenes.remove(made)
-    for made in [world for world in bpy.data.worlds if world not in worlds]:
-        bpy.data.worlds.remove(made)
+    for name in set(bpy.data.scenes.keys()) - scenes:
+        bpy.data.scenes.remove(bpy.data.scenes[name])
+    for name in set(bpy.data.worlds.keys()) - worlds:
+        bpy.data.worlds.remove(bpy.data.worlds[name])
 
 
 @pytest.fixture
