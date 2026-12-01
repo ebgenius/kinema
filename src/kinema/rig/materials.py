@@ -69,20 +69,31 @@ def _base_name(material: bpy.types.Material) -> str:
     return base
 
 
-def given_name(name: str, named) -> str | None:
-    """The name a file gave the material Blender called ``name``, from the
-    names the file gives: ``name`` itself if the file has it, else the one
-    Blender renamed it from, else None, as for a material the file left
-    unnamed, which is then named as one no file named."""
-    if name in named:
-        return name
-    base = _SUFFIX.sub("", name)
-    if base in named:
-        return base
-    # Blender numbers a taken name that ends in digits from its base:
-    # a second "Paint.100" is "Paint.001".
-    renamed = [given for given in named if _SUFFIX.sub("", given) == base]
-    return renamed[0] if len(renamed) == 1 else None
+#: In ``given``: a material whose file name can't be told, never merged by name.
+UNSURE = ""
+
+
+def given_names(fresh, named) -> dict[str, str]:
+    """The names a file gave the materials one load of it made, from the names
+    the file gives: ``fresh`` are their Blender names.
+
+    Each name the file gives is one material's. A material that kept its name
+    claims it first; one Blender renamed, as a second "Paint.100" that
+    arrives as "Paint.001", takes the one unclaimed name it could have been.
+    With more than one, it is ``UNSURE``; with none, as one the file left
+    unnamed, it is left out, and named as a material no file named.
+    """
+    given = {name: name for name in fresh if name in named}
+    claimed = set(given.values())
+    for name in sorted(set(fresh) - set(given)):
+        base = _SUFFIX.sub("", name)
+        free = [n for n in named if n not in claimed and _SUFFIX.sub("", n) == base]
+        if len(free) == 1:
+            given[name] = free[0]
+            claimed.add(free[0])
+        elif free:
+            given[name] = UNSURE
+    return given
 
 
 def _image(image: bpy.types.Image) -> tuple:
@@ -184,9 +195,9 @@ def fingerprint(material: bpy.types.Material) -> tuple:
 def share_materials(objects, given: dict[str, str] | None = None) -> int:
     """Point every slot at one material per finish. Returns how many were merged away.
 
-    ``given`` maps a material's name to the name its file gave it; one not in
-    it is named by ``_base_name``. A material left with no users after that is
-    removed.
+    ``given`` maps a material's name to the name its file gave it, or to
+    ``UNSURE``, which is never merged; one not in it is named by ``_base_name``.
+    A material left with no users after that is removed.
     """
     given = given or {}
     kept: dict[tuple, bpy.types.Material] = {}
@@ -198,7 +209,10 @@ def share_materials(objects, given: dict[str, str] | None = None) -> int:
             if material is None or material in replaced or material in seen:
                 continue
             seen.add(material)
-            name = given.get(material.name) or _base_name(material)
+            name = given.get(material.name)
+            if name == UNSURE:
+                continue
+            name = name or _base_name(material)
             key = (name, fingerprint(material))
             first = kept.setdefault(key, material)
             # Compared, not ``is``: bpy hands out a new wrapper per access.

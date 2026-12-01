@@ -386,7 +386,7 @@ class TestEverySettingCounts:
         assert materials.fingerprint(first) != materials.fingerprint(second)
 
 
-def _two_material_gltf(path, names):
+def _two_material_gltf(path, names, colours=(BLUE, RED)):
     """A triangle drawn twice, once in each of two materials, as a ``.gltf``;
     a material whose name is None has none in the file."""
     positions = struct.pack("<9f", 0, 0, 0, 0.1, 0, 0, 0, 0.1, 0)
@@ -402,7 +402,7 @@ def _two_material_gltf(path, names):
         "materials": [
             {"pbrMetallicRoughness": {"baseColorFactor": list(rgba)}}
             | ({"name": name} if name else {})
-            for name, rgba in zip(names, (BLUE, RED), strict=True)
+            for name, rgba in zip(names, colours, strict=True)
         ],
         "accessors": [{
             "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
@@ -431,6 +431,28 @@ class TestTheNamesFilesGive:
         used = _used(result)
         assert len(used) == 2, sorted(m.name for m in used)
         assert all(m.users == 2 for m in used)
+
+    def test_a_name_another_material_kept_isnt_taken_again(
+        self, kin, builder, tmp_path, clean_scene
+    ):
+        """With a "Paint.100" in the file already, one file's "Paint" and
+        "Paint.100", alike, arrive as "Paint" and "Paint.001": two finishes."""
+        import bpy
+
+        bpy.data.materials.new("Paint.100").use_fake_user = True
+        _two_material_gltf(tmp_path / "two.gltf", ("Paint", "Paint.100"), (BLUE, BLUE))
+        result = _build(kin, builder, tmp_path, {"base": ["two.gltf"]})
+        names = sorted(m.name for m in _used(result))
+        assert names == ["Paint", "Paint.001"], "two, and Blender renamed the second"
+
+    def test_names_are_claimed_once(self, materials):
+        given = materials.given_names({"Paint", "Paint.001"}, {"Paint", "Paint.100"})
+        assert given == {"Paint": "Paint", "Paint.001": "Paint.100"}
+
+    def test_a_name_that_could_be_two_is_never_merged(self, materials):
+        given = materials.given_names({"Paint.001"}, {"Paint.100", "Paint.200"})
+        assert given == {"Paint.001": materials.UNSURE}
+        assert materials.given_names({"Material_1.001"}, {"Paint"}) == {}
 
     def test_a_file_that_names_none_gives_none(self, meshes, tmp_path):
         _two_material_gltf(tmp_path / "none.gltf", (None, None))

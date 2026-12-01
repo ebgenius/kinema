@@ -38,7 +38,7 @@ from mathutils import Matrix, Vector
 from ..io import meshes as mesh_io
 from . import widgets
 from .kinematics import JointSpec, RobotModel, mount_frames
-from .materials import given_name, share_materials
+from .materials import given_names, share_materials
 
 #: Bone collection names, nested under a single "Kinema" parent.
 COLLECTION_ROOT = "Kinema"
@@ -712,10 +712,8 @@ def _attach_visuals_iter(
                             path = str(visual.mesh_path)
                             if path not in names_in:
                                 names_in[path] = mesh_io.material_names(path)
-                            named = names_in[path]
-                            for name in fresh if named is not None else ():
-                                if (source := given_name(name, named)) is not None:
-                                    given[name] = source
+                            if names_in[path] is not None:
+                                given.update(given_names(fresh, names_in[path]))
                     else:
                         shape, params = visual.primitive
                         objects = mesh_io.make_primitive(
