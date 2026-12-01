@@ -146,7 +146,13 @@ def _node(node) -> tuple:
         for socket in node.inputs
         if not socket.is_linked and hasattr(socket, "default_value")
     )
-    return (node.name, node.bl_idname, _settings(node, _NODE_SKIP), inputs)
+    # A Value or RGB node keeps what it gives on its output.
+    outputs = tuple(
+        (socket.identifier, _value(socket.default_value))
+        for socket in node.outputs
+        if hasattr(socket, "default_value")
+    )
+    return (node.name, node.bl_idname, _settings(node, _NODE_SKIP), inputs, outputs)
 
 
 def _tree(tree) -> tuple:

@@ -363,6 +363,15 @@ class TestEverySettingCounts:
             for group in groups:
                 bpy.data.node_groups.remove(group)
 
+    def test_a_value_node(self, materials, pair):
+        """It keeps its value on its output, not an input."""
+        for material in pair:
+            material.node_tree.nodes.new("ShaderNodeValue").outputs[0].default_value = 0.5
+        first, second = pair
+        assert materials.fingerprint(first) == materials.fingerprint(second)
+        second.node_tree.nodes["Value"].outputs[0].default_value = 0.8
+        assert materials.fingerprint(first) != materials.fingerprint(second)
+
     def test_a_muted_node(self, materials, pair):
         first, second = pair
         second.node_tree.nodes["Principled BSDF"].mute = True
