@@ -293,8 +293,12 @@ def _gltf_json(path: Path) -> dict:
 def _obj_names(path: Path) -> set[str]:
     names = set()
     with path.open(encoding="utf-8", errors="replace") as obj:
+        # One mtllib line can name several libraries.
         libraries = [
-            line.split(None, 1)[1].strip() for line in obj if line.startswith("mtllib ")
+            library
+            for line in obj
+            if line.startswith("mtllib ")
+            for library in line.split()[1:]
         ]
     for library in libraries:
         mtl = path.parent / library
@@ -310,7 +314,7 @@ def _obj_names(path: Path) -> set[str]:
 
 def material_names(filepath: str | Path) -> frozenset[str] | None:
     """The material names a mesh file gives, as written in it, or None if it
-    can't be read or its format names no materials.
+    names none, can't be read, or its format names no materials.
 
     Blender renames a material whose name is taken, so ``Paint`` from a second
     file arrives as ``Paint.001``; these are what the file meant.
@@ -319,15 +323,17 @@ def material_names(filepath: str | Path) -> frozenset[str] | None:
     suffix = path.suffix.lower()
     try:
         if suffix == ".dae":
-            return frozenset(_dae_names(path))
-        if suffix in (".glb", ".gltf"):
+            names = _dae_names(path)
+        elif suffix in (".glb", ".gltf"):
             materials = _gltf_json(path).get("materials", [])
-            return frozenset(m["name"] for m in materials if m.get("name"))
-        if suffix == ".obj":
-            return frozenset(_obj_names(path))
+            names = {m["name"] for m in materials if m.get("name")}
+        elif suffix == ".obj":
+            names = _obj_names(path)
+        else:
+            return None
     except (OSError, ValueError, KeyError, TypeError, struct.error, ElementTree.ParseError):
         return None
-    return None
+    return frozenset(names) or None
 
 
 def make_primitive(

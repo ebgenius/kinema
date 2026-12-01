@@ -672,6 +672,9 @@ def _attach_visuals_iter(
     material_cache: dict[tuple, bpy.types.Material] = {}
     #: Each imported material's name -> the name its mesh file gave it.
     given: dict[str, str] = {}
+    #: The names each mesh file gives, read once per file, and only once one of
+    #: its imports makes a material.
+    names_in: dict[str, frozenset[str] | None] = {}
     total = sum(
         len(_geometry_of(link, kind))
         for link in model.links.values()
@@ -699,13 +702,20 @@ def _attach_visuals_iter(
                         objects = mesh_io.load_mesh(
                             visual.mesh_path, collection=collection, name=label
                         )
-                        named = mesh_io.material_names(visual.mesh_path)
-                        if named is not None:
-                            for obj in objects:
-                                for slot in obj.material_slots:
-                                    material = slot.material
-                                    if material is not None and material.name not in known:
-                                        given[material.name] = given_name(material.name, named)
+                        fresh = {
+                            slot.material.name
+                            for obj in objects
+                            for slot in obj.material_slots
+                            if slot.material is not None and slot.material.name not in known
+                        }
+                        if fresh:
+                            path = str(visual.mesh_path)
+                            if path not in names_in:
+                                names_in[path] = mesh_io.material_names(path)
+                            named = names_in[path]
+                            for name in fresh if named is not None else ():
+                                if (source := given_name(name, named)) is not None:
+                                    given[name] = source
                     else:
                         shape, params = visual.primitive
                         objects = mesh_io.make_primitive(

@@ -5,7 +5,10 @@ Require a real ``bpy``; run via ``dev.py test``.
 
 from __future__ import annotations
 
+import base64
 import importlib
+import json
+import struct
 
 import numpy as np
 import pytest
@@ -26,6 +29,11 @@ def kin(addon):
 @pytest.fixture
 def builder(addon):
     return importlib.import_module(f"{addon.__name__}.rig.builder")
+
+
+@pytest.fixture
+def meshes(addon):
+    return importlib.import_module(f"{addon.__name__}.io.meshes")
 
 
 @pytest.fixture
@@ -376,3 +384,81 @@ class TestEverySettingCounts:
         first, second = pair
         second.node_tree.nodes["Principled BSDF"].mute = True
         assert materials.fingerprint(first) != materials.fingerprint(second)
+
+
+def _two_material_gltf(path, names):
+    """A triangle drawn twice, once in each of two materials, as a ``.gltf``;
+    a material whose name is None has none in the file."""
+    positions = struct.pack("<9f", 0, 0, 0, 0.1, 0, 0, 0, 0.1, 0)
+    uri = "data:application/octet-stream;base64," + base64.b64encode(positions).decode()
+    path.write_text(json.dumps({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [
+            {"attributes": {"POSITION": 0}, "material": index} for index in range(2)
+        ]}],
+        "materials": [
+            {"pbrMetallicRoughness": {"baseColorFactor": list(rgba)}}
+            | ({"name": name} if name else {})
+            for name, rgba in zip(names, (BLUE, RED), strict=True)
+        ],
+        "accessors": [{
+            "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+            "min": [0, 0, 0], "max": [0.1, 0.1, 0],
+        }],
+        "bufferViews": [{"buffer": 0, "byteLength": len(positions)}],
+        "buffers": [{"byteLength": len(positions), "uri": uri}],
+    }), encoding="utf-8")
+
+
+def _stl(path):
+    path.write_text(
+        "solid t\nfacet normal 0 0 1\nouter loop\n"
+        "vertex 0 0 0\nvertex 0.1 0 0\nvertex 0 0.1 0\n"
+        "endloop\nendfacet\nendsolid t\n",
+        encoding="utf-8",
+    )
+
+
+class TestTheNamesFilesGive:
+    def test_an_unnamed_material_is_one_across_files(self, kin, builder, tmp_path, clean_scene):
+        """A file that names one material and not the other: the other is
+        ``Material_1``, then ``Material_1.001``, and still one."""
+        _two_material_gltf(tmp_path / "two.gltf", ("Paint", None))
+        result = _build(kin, builder, tmp_path, {"base": ["two.gltf"], "tool": ["two.gltf"]})
+        used = _used(result)
+        assert len(used) == 2, sorted(m.name for m in used)
+        assert all(m.users == 2 for m in used)
+
+    def test_a_file_that_names_none_gives_none(self, meshes, tmp_path):
+        _two_material_gltf(tmp_path / "none.gltf", (None, None))
+        assert meshes.material_names(tmp_path / "none.gltf") is None
+        _two_material_gltf(tmp_path / "some.gltf", ("Paint", None))
+        assert meshes.material_names(tmp_path / "some.gltf") == {"Paint"}
+
+    def test_every_library_an_obj_line_names_is_read(self, meshes, tmp_path):
+        (tmp_path / "a.mtl").write_text("newmtl Paint\n", encoding="utf-8")
+        (tmp_path / "b.mtl").write_text("newmtl Rubber\n", encoding="utf-8")
+        (tmp_path / "t.obj").write_text(
+            "mtllib a.mtl b.mtl\nv 0 0 0\nv 0.1 0 0\nv 0 0.1 0\nf 1 2 3\n",
+            encoding="utf-8",
+        )
+        assert meshes.material_names(tmp_path / "t.obj") == {"Paint", "Rubber"}
+
+    def test_a_file_is_read_once_and_only_for_new_materials(
+        self, kin, builder, meshes, tmp_path, clean_scene, monkeypatch
+    ):
+        """One ``.dae`` on two links is read once; an ``.stl``, which brings no
+        material, isn't read."""
+        from pathlib import Path
+
+        _painted_dae(tmp_path / "p.dae", "Paint", BLUE)
+        _stl(tmp_path / "s.stl")
+        read = []
+        names = meshes.material_names
+        monkeypatch.setattr(meshes, "material_names", lambda path: read.append(path)
+                            or names(path))
+        _build(kin, builder, tmp_path, {"base": ["p.dae"], "mid": ["p.dae"], "tool": ["s.stl"]})
+        assert [Path(path).name for path in read] == ["p.dae"]

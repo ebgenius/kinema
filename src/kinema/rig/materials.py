@@ -69,10 +69,11 @@ def _base_name(material: bpy.types.Material) -> str:
     return base
 
 
-def given_name(name: str, named) -> str:
+def given_name(name: str, named) -> str | None:
     """The name a file gave the material Blender called ``name``, from the
     names the file gives: ``name`` itself if the file has it, else the one
-    Blender renamed it from, else ``name``."""
+    Blender renamed it from, else None, as for a material the file left
+    unnamed, which is then named as one no file named."""
     if name in named:
         return name
     base = _SUFFIX.sub("", name)
@@ -81,7 +82,7 @@ def given_name(name: str, named) -> str:
     # Blender numbers a taken name that ends in digits from its base:
     # a second "Paint.100" is "Paint.001".
     renamed = [given for given in named if _SUFFIX.sub("", given) == base]
-    return renamed[0] if len(renamed) == 1 else name
+    return renamed[0] if len(renamed) == 1 else None
 
 
 def _image(image: bpy.types.Image) -> tuple:
