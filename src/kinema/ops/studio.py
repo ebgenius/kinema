@@ -25,9 +25,11 @@ to it stays.
 
 **Scenes.** Each scene gets a world and a floor of its own: a click in one
 never relights or moves another's, nor a world another scene shows through a
-view layer's world override. A scene keeps its floor while *Floor* is
-off, so turning it on again brings back the same one. A floor the user put in
-a collection another scene shows too is left as it is, with a warning.
+view layer's world override. A view layer of its own that overrides the
+world is pointed at the Kinema Studio world, so the look shows there. A scene
+keeps its floor while *Floor* is off, so turning it on again brings back the
+same one. A floor the user put in a collection another scene shows too is
+left as it is, with a warning.
 
 **An HDRI that won't load** leaves the scene as it was, with an error.
 
@@ -140,14 +142,15 @@ def _shown(world, scenes) -> bool:
 
 def _studio_world(scene):
     """The Kinema Studio world to rebuild for ``scene``: its own, unless another
-    scene shows it too; else one no scene shows; else None."""
+    scene shows it too; else one no other scene shows, as one this scene's view
+    layer overrides with; else None."""
     others = [other for other in bpy.data.scenes if other != scene]
     own = scene.world
     if own is not None and own.get(TAG) and not _shown(own, others):
         return own
     return next(
         (world for world in bpy.data.worlds
-         if world.get(TAG) and not _shown(world, bpy.data.scenes)),
+         if world.get(TAG) and not _shown(world, others)),
         None,
     )
 
@@ -416,7 +419,14 @@ class KINEMA_OT_studio_look(Operator):
             except RuntimeError as error:
                 self.report({"ERROR"}, f"Could not load {self.environment}: {error}")
                 return {"CANCELLED"}
-        build_world(scene, image, self.strength, tuple(self.backdrop), self.show_environment)
+        world = build_world(
+            scene, image, self.strength, tuple(self.backdrop), self.show_environment
+        )
+        layer = context.view_layer
+        if layer is not None and layer.world_override is not None:
+            # The view layer shows its override, not the scene's world: point it
+            # at this one, so the look shows where it was asked for.
+            layer.world_override = world
         set_engine(scene)
         problem = build_floor(scene, robot_bounds(scene)) if self.floor else remove_floor(scene)
         if problem:

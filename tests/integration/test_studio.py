@@ -311,6 +311,22 @@ class TestAgain:
                           if n.type == "BACKGROUND" and n.inputs["Color"].is_linked)
         assert background.inputs["Strength"].default_value == pytest.approx(1.5)
 
+    def test_a_view_layer_that_overrides_the_world_shows_the_look(self, studio, scene):
+        """Its own view layer overrides the world: the look shows there, and a
+        second click reuses the same world."""
+        import bpy
+
+        theirs = bpy.data.worlds.new("Theirs")
+        layer = scene.view_layers[0]
+        layer.world_override = theirs
+        assert _in(scene) == {"FINISHED"}
+        assert layer.world_override == scene.world
+        assert scene.world.get("kinema_studio")
+        scene.world = theirs
+        _in(scene)
+        assert len([w for w in bpy.data.worlds if w.get("kinema_studio")]) == 1
+        assert layer.world_override == scene.world
+
     def test_a_world_of_that_name_not_made_here_is_left_alone(self, studio, scene):
         import bpy
 
