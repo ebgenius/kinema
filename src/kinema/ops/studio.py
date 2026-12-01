@@ -5,9 +5,10 @@ that ray traces it under an environment light. Blender can do the same, but
 it takes settings a new user doesn't know. **Studio Look** sets them:
 
 - **A world lit by an HDRI that ships with Blender**, so nothing is
-  downloaded. It is the world's light and reflections only: the camera sees a
-  plain backdrop, as a photo studio's paper sweep, unless *Show Environment*
-  is on. The HDRI's sun is drawn as a soft light, 20 degrees across, so
+  downloaded. It is packed into the .blend, so the file opens lit on a machine
+  whose Blender is somewhere else. It is the world's light and reflections
+  only: the camera sees a plain backdrop, as a photo studio's paper sweep,
+  unless *Show Environment* is on. The HDRI's sun is drawn as a soft light, 20 degrees across, so
   shadows fall off rather than cut out black, with four shadow rays so the
   softness isn't grainy.
 - **EEVEE with ray tracing.**
@@ -18,9 +19,14 @@ it takes settings a new user doesn't know. **Studio Look** sets them:
 - **The 3D viewports switched to Rendered.**
 
 **Again.** A second click rebuilds the same world and floor rather than
-adding more: the world called Kinema Studio, and the floor, keep their
-names and are found by a tag. The floor keeps its material, so a colour given
+adding more: both are found by a tag, not by name, so a world the user named
+Kinema Studio is left alone. The floor keeps its material, so a colour given
 to it stays.
+
+**Scenes.** Each scene gets a world and a floor of its own: a click in one
+never relights or moves another's.
+
+**An HDRI that won't load** leaves the scene as it was, with an error.
 
 **Undo.** One step. Ctrl+Z puts back the world, the render engine and the
 floor. Blender never undoes a viewport's shading, so the viewports stay
@@ -119,10 +125,37 @@ def robot_bounds(scene) -> tuple[Vector, Vector] | None:
     return low, high
 
 
-def build_world(scene, environment: str, strength: float, backdrop, show_environment: bool):
+def _shown(world, scenes) -> bool:
+    return any(scene.world == world for scene in scenes)
+
+
+def _studio_world(scene):
+    """The Kinema Studio world to rebuild for ``scene``: its own, unless another
+    scene shows it too; else one no scene shows; else None."""
+    others = [other for other in bpy.data.scenes if other != scene]
+    own = scene.world
+    if own is not None and own.get(TAG) and not _shown(own, others):
+        return own
+    return next(
+        (world for world in bpy.data.worlds
+         if world.get(TAG) and not _shown(world, bpy.data.scenes)),
+        None,
+    )
+
+
+def load_environment(path: str) -> bpy.types.Image:
+    """The HDRI at ``path``, packed into the .blend. Raises RuntimeError if it
+    can't be read."""
+    image = bpy.data.images.load(path, check_existing=True)
+    if image.packed_file is None:
+        image.pack()
+    return image
+
+
+def build_world(scene, image, strength: float, backdrop, show_environment: bool):
     """The Kinema Studio world, made or rebuilt, and made the scene's."""
-    world = bpy.data.worlds.get(WORLD_NAME)
-    if world is None or not world.get(TAG):
+    world = _studio_world(scene)
+    if world is None:
         world = bpy.data.worlds.new(WORLD_NAME)
         world[TAG] = True
     if world.node_tree is None and hasattr(world, "use_nodes"):
@@ -134,11 +167,11 @@ def build_world(scene, environment: str, strength: float, backdrop, show_environ
     light = tree.nodes.new("ShaderNodeBackground")
     light.location = (200, 100)
     light.inputs["Strength"].default_value = strength
-    if environment:
-        image = tree.nodes.new("ShaderNodeTexEnvironment")
-        image.location = (-150, 100)
-        image.image = bpy.data.images.load(environment, check_existing=True)
-        tree.links.new(image.outputs["Color"], light.inputs["Color"])
+    if image is not None:
+        texture = tree.nodes.new("ShaderNodeTexEnvironment")
+        texture.location = (-150, 100)
+        texture.image = image
+        tree.links.new(texture.outputs["Color"], light.inputs["Color"])
     if show_environment:
         tree.links.new(light.outputs["Background"], output.inputs["Surface"])
     else:
@@ -187,13 +220,24 @@ def _floor_material(floor) -> bpy.types.Material:
     return material
 
 
+def _scene_floor(scene):
+    return _tagged(scene.objects, "MESH")
+
+
 def build_floor(scene, bounds) -> bpy.types.Object:
-    """A round floor under ``bounds``, made or moved there; it fades out to its edge."""
-    low, high = bounds if bounds is not None else (Vector((-0.5,) * 3), Vector((0.5, 0.5, 0.5)))
-    size = max(high.x - low.x, high.y - low.y, high.z - low.z)
-    radius = max(FLOOR_SPAN * size, FLOOR_MIN_RADIUS)
+    """A round floor under ``bounds``, made or moved there; it fades out to its edge.
+
+    The scene's own floor is rebuilt, or one *Floor* off left in no scene;
+    another scene's is left where it is.
+    """
     if bounds is None:
-        low = Vector((0.0, 0.0, 0.0))
+        # Nothing to sit under: a floor for a robot a metre across, at the origin.
+        low = high = Vector((0.0, 0.0, 0.0))
+        size = 1.0
+    else:
+        low, high = bounds
+        size = max(high - low)
+    radius = max(FLOOR_SPAN * size, FLOOR_MIN_RADIUS)
 
     mesh = bpy.data.meshes.new(FLOOR_NAME)
     shape = bmesh.new()
@@ -201,7 +245,11 @@ def build_floor(scene, bounds) -> bpy.types.Object:
     shape.to_mesh(mesh)
     shape.free()
 
-    floor = _tagged(bpy.data.objects, "MESH")
+    floor = _scene_floor(scene) or next(
+        (obj for obj in bpy.data.objects
+         if obj.get(TAG) and obj.type == "MESH" and not obj.users_collection),
+        None,
+    )
     if floor is None:
         floor = bpy.data.objects.new(FLOOR_NAME, mesh)
         floor[TAG] = True
@@ -215,7 +263,7 @@ def build_floor(scene, bounds) -> bpy.types.Object:
             bpy.data.meshes.remove(old)
             mesh.name = FLOOR_NAME
     mesh.materials.append(material)
-    if not floor.users_collection:
+    if floor.name not in scene.objects:
         scene.collection.objects.link(floor)
     floor.location = ((low.x + high.x) / 2, (low.y + high.y) / 2, low.z)
     fade = material.node_tree.nodes.get("Fade") if material.node_tree else None
@@ -223,6 +271,17 @@ def build_floor(scene, bounds) -> bpy.types.Object:
         fade.inputs["From Min"].default_value = FADE_FROM * radius
         fade.inputs["From Max"].default_value = radius
     return floor
+
+
+def remove_floor(scene) -> None:
+    """Take the scene's floor out of it; another scene's is left."""
+    floor = _scene_floor(scene)
+    if floor is None:
+        return
+    here = {scene.collection, *scene.collection.children_recursive}
+    for collection in list(floor.users_collection):
+        if collection in here:
+            collection.objects.unlink(floor)
 
 
 def set_engine(scene) -> None:
@@ -277,16 +336,20 @@ class KINEMA_OT_studio_look(Operator):
 
     def execute(self, context):
         scene = context.scene
-        build_world(
-            scene, self.environment, self.strength, tuple(self.backdrop), self.show_environment
-        )
+        image = None
+        if self.environment:
+            # Before anything changes: an HDRI that won't load leaves the scene as it was.
+            try:
+                image = load_environment(self.environment)
+            except RuntimeError as error:
+                self.report({"ERROR"}, f"Could not load {self.environment}: {error}")
+                return {"CANCELLED"}
+        build_world(scene, image, self.strength, tuple(self.backdrop), self.show_environment)
         set_engine(scene)
-        floor = _tagged(bpy.data.objects, "MESH")
         if self.floor:
             build_floor(scene, robot_bounds(scene))
-        elif floor is not None:
-            for collection in floor.users_collection:
-                collection.objects.unlink(floor)
+        else:
+            remove_floor(scene)
         show_rendered(context)
         return {"FINISHED"}
 

@@ -86,9 +86,10 @@ Everything is in the 3D viewport's sidebar (N), on the **Kinema** tab:
 looking at and rendering a robot in one click:
 
 - **Light from an HDRI that ships with Blender**, Studio unless another is picked, or one
-  added in Blender's preferences. Nothing is downloaded. The camera sees a plain backdrop,
-  of a colour to pick, unless **Show Environment** is on. The HDRI's brightest light casts
-  a soft shadow.
+  added in Blender's preferences. Nothing is downloaded, and the HDRI is packed into the
+  .blend, so the file opens lit on another machine. The camera sees a plain backdrop, of a
+  colour to pick, unless **Show Environment** is on. The HDRI's brightest light casts a
+  soft shadow.
 - **EEVEE, with ray tracing.**
 - **A round floor under the robots**, sized from them, that catches their shadows and
   fades out into the backdrop. It can't be selected in the viewport, so clicks go to the
@@ -96,8 +97,9 @@ looking at and rendering a robot in one click:
 - **The 3D viewports switched to Rendered.**
 
 The world is a new one, Kinema Studio, so the scene's own world is left as it was. Another
-click rebuilds the same world and floor, keeping the floor's material. One Ctrl+Z puts
-back the world, the engine and the floor. The viewports stay Rendered, since Blender
+click rebuilds the same world and floor, keeping the floor's material. Each scene gets a
+world and a floor of its own, so a click in one leaves the others as they were. One Ctrl+Z
+puts back the world, the engine and the floor. The viewports stay Rendered, since Blender
 doesn't undo a viewport's shading.
 
 ## Dressing a rig, and where IK aims

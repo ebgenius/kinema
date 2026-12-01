@@ -19,25 +19,53 @@ def studio(addon):
 
 
 @pytest.fixture
-def scene(addon, fixture_dir, clean_scene):
-    """arm3 on a scene with a world of its own, rendered in Workbench; what
-    Studio Look makes is removed after."""
+def bare(addon, clean_scene):
+    """An empty scene with a world of its own, rendered in Workbench; the worlds
+    and scenes made while it is up are removed after."""
     import bpy
 
-    assert "FINISHED" in bpy.ops.kinema.build_robot(filepath=str(fixture_dir / "arm3.urdf"))
+    worlds, scenes = set(bpy.data.worlds), set(bpy.data.scenes)
     world = bpy.data.worlds.new("Mine")
     world.color = (0.2, 0.1, 0.0)
     clean_scene.world = world
     clean_scene.render.engine = "BLENDER_WORKBENCH"
     yield clean_scene
-    for world in list(bpy.data.worlds):
-        bpy.data.worlds.remove(world)
+    for made in [scene for scene in bpy.data.scenes if scene not in scenes]:
+        bpy.data.scenes.remove(made)
+    for made in [world for world in bpy.data.worlds if world not in worlds]:
+        bpy.data.worlds.remove(made)
 
 
-def _floors():
+@pytest.fixture
+def scene(bare, fixture_dir):
+    """arm3 on ``bare``."""
     import bpy
 
-    return [obj for obj in bpy.data.objects if obj.get("kinema_studio")]
+    assert "FINISHED" in bpy.ops.kinema.build_robot(filepath=str(fixture_dir / "arm3.urdf"))
+    return bare
+
+
+def _floors(scene=None):
+    """The floors in ``scene``, or in the file."""
+    import bpy
+
+    objects = bpy.data.objects if scene is None else scene.objects
+    return [obj for obj in objects if obj.get("kinema_studio")]
+
+
+def _in(scene, **settings):
+    """Studio Look run in ``scene``."""
+    import bpy
+
+    with bpy.context.temp_override(scene=scene, view_layer=scene.view_layers[0]):
+        assert bpy.context.scene == scene, "precondition: run in that scene"
+        return bpy.ops.kinema.studio_look(**settings)
+
+
+def _backdrop(world):
+    flat = next(n for n in world.node_tree.nodes
+                if n.type == "BACKGROUND" and not n.inputs["Color"].is_linked)
+    return tuple(flat.inputs["Color"].default_value)[:3]
 
 
 def _robot_meshes(scene):
@@ -94,6 +122,31 @@ class TestTheLook:
         assert background.type == "BACKGROUND"
         assert background.inputs["Color"].links[0].from_node.type == "TEX_ENVIRONMENT"
 
+    def test_the_hdri_is_packed_into_the_file(self, scene):
+        """So the file opens lit where Blender is installed somewhere else."""
+        import bpy
+
+        bpy.ops.kinema.studio_look()
+        (image,) = [n.image for n in scene.world.node_tree.nodes if n.type == "TEX_ENVIRONMENT"]
+        assert image.packed_file is not None
+
+    def test_an_hdri_that_wont_load_leaves_the_look_as_it_was(
+        self, studio, scene, tmp_path, monkeypatch
+    ):
+        """One Blender still lists, moved since."""
+        import bpy
+
+        bpy.ops.kinema.studio_look()
+        before = sorted(n.bl_idname for n in scene.world.node_tree.nodes)
+        moved = str(tmp_path / "moved.exr")
+        monkeypatch.setattr(studio, "environments", lambda context=None: [(moved, "moved")])
+        with pytest.raises(RuntimeError, match="Could not load"):
+            bpy.ops.kinema.studio_look(environment=moved)
+        assert scene.world.name == studio.WORLD_NAME
+        assert sorted(n.bl_idname for n in scene.world.node_tree.nodes) == before
+        (image,) = [n.image for n in scene.world.node_tree.nodes if n.type == "TEX_ENVIRONMENT"]
+        assert Path(image.filepath).name == "studio.exr"
+
     def test_another_hdri_can_be_picked(self, studio, scene):
         import bpy
 
@@ -141,11 +194,40 @@ class TestTheFloor:
         bsdf = material.node_tree.nodes["Principled BSDF"]
         assert bsdf.inputs["Alpha"].links[0].from_node == fade
 
+    def test_with_nothing_to_sit_under_it_is_at_the_origin(self, studio, bare):
+        import bpy
+
+        bpy.ops.kinema.studio_look()
+        (floor,) = _floors()
+        assert tuple(floor.location) == pytest.approx((0.0, 0.0, 0.0))
+        radius = max(v.co.length for v in floor.data.vertices)
+        assert radius == pytest.approx(studio.FLOOR_SPAN, rel=1e-3)
+
     def test_none_is_made_when_unwanted(self, scene):
         import bpy
 
         bpy.ops.kinema.studio_look(floor=False)
         assert not _floors()
+
+    def test_turned_off_it_leaves_the_scene(self, scene):
+        import bpy
+
+        bpy.ops.kinema.studio_look()
+        assert _floors(scene), "precondition: a floor"
+        bpy.ops.kinema.studio_look(floor=False)
+        assert not _floors(scene)
+
+    def test_turned_back_on_it_keeps_its_colour(self, scene):
+        import bpy
+
+        bpy.ops.kinema.studio_look()
+        (floor,) = _floors()
+        floor.data.materials[0].diffuse_color = (1.0, 0.0, 0.0, 1.0)
+        bpy.ops.kinema.studio_look(floor=False)
+        bpy.ops.kinema.studio_look()
+        (again,) = _floors()
+        assert again.name in scene.objects
+        assert tuple(again.data.materials[0].diffuse_color) == (1.0, 0.0, 0.0, 1.0)
 
 
 class TestAgain:
@@ -172,6 +254,18 @@ class TestAgain:
                           if n.type == "BACKGROUND" and n.inputs["Color"].is_linked)
         assert background.inputs["Strength"].default_value == pytest.approx(1.5)
 
+    def test_a_world_of_that_name_not_made_here_is_left_alone(self, studio, scene):
+        import bpy
+
+        theirs = bpy.data.worlds.new(studio.WORLD_NAME)
+        theirs.color = (0.0, 0.3, 0.0)
+        for _ in range(2):
+            bpy.ops.kinema.studio_look()
+        assert len([w for w in bpy.data.worlds if w.get("kinema_studio")]) == 1
+        assert theirs.name == studio.WORLD_NAME and not theirs.get("kinema_studio")
+        assert scene.world != theirs
+        assert tuple(theirs.color) == pytest.approx((0.0, 0.3, 0.0))
+
     def test_the_old_world_is_left_as_it_was(self, scene):
         import bpy
 
@@ -179,6 +273,48 @@ class TestAgain:
         bpy.ops.kinema.studio_look()
         assert scene.world != mine
         assert tuple(bpy.data.worlds["Mine"].color) == pytest.approx((0.2, 0.1, 0.0))
+
+
+class TestScenes:
+    @pytest.fixture
+    def other(self, scene):
+        """A second scene with a robot of its own, two metres along."""
+        import bpy
+
+        other = bpy.data.scenes.new("Other")
+        copies = {obj: obj.copy() for obj in scene.objects}
+        for original, copy in copies.items():
+            if original.parent is not None:
+                copy.parent = copies[original.parent]
+            other.collection.objects.link(copy)
+        for copy in copies.values():
+            if copy.parent is None:
+                copy.location.x += 2.0
+        other.view_layers[0].update()
+        return other
+
+    def test_each_scene_gets_its_own_floor(self, scene, other):
+        assert _in(scene) == {"FINISHED"}
+        (floor,) = _floors(scene)
+        where = tuple(floor.location)
+        assert _in(other) == {"FINISHED"}
+        (theirs,) = _floors(other)
+        assert theirs != floor
+        assert tuple(floor.location) == pytest.approx(where), "left where it was"
+        assert theirs.location.x == pytest.approx(where[0] + 2.0)
+
+    def test_floor_off_in_one_scene_leaves_the_others(self, scene, other):
+        _in(scene)
+        _in(other, floor=False)
+        assert _floors(scene)
+
+    def test_each_scene_gets_its_own_world(self, scene, other):
+        _in(scene, backdrop=(0.1, 0.2, 0.3))
+        _in(other, backdrop=(0.6, 0.5, 0.4))
+        assert scene.world != other.world
+        assert scene.world.get("kinema_studio") and other.world.get("kinema_studio")
+        assert _backdrop(scene.world) == pytest.approx((0.1, 0.2, 0.3))
+        assert _backdrop(other.world) == pytest.approx((0.6, 0.5, 0.4))
 
 
 class TestUndo:
