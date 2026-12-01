@@ -167,6 +167,7 @@ class TestTheLook:
         )
         assert studio.show_rendered(context) == 2
         assert [_shading(w) for w in windows] == ["RENDERED", "RENDERED", "SOLID"]
+        assert [_shading(w, "use_scene_world_render") for w in windows] == [True, True, False]
 
     def test_with_no_window_the_contexts_screen_switches(self, studio):
         window = _window(None)
@@ -185,17 +186,17 @@ class TestTheLook:
 
 def _window(scene):
     """A stand-in window on ``scene``: a 3D viewport, Solid, and an outliner."""
+    shading = SimpleNamespace(type="SOLID", use_scene_world_render=False)
     viewport = SimpleNamespace(
-        type="VIEW_3D",
-        spaces=SimpleNamespace(active=SimpleNamespace(shading=SimpleNamespace(type="SOLID"))),
+        type="VIEW_3D", spaces=SimpleNamespace(active=SimpleNamespace(shading=shading))
     )
     return SimpleNamespace(
         scene=scene, screen=SimpleNamespace(areas=[viewport, SimpleNamespace(type="OUTLINER")])
     )
 
 
-def _shading(window):
-    return window.screen.areas[0].spaces.active.shading.type
+def _shading(window, setting="type"):
+    return getattr(window.screen.areas[0].spaces.active.shading, setting)
 
 
 class TestTheFloor:
@@ -399,6 +400,37 @@ class TestScenes:
             assert floor.name in scene.objects
         finally:
             bpy.data.collections.remove(shared)
+
+    def test_a_world_another_scene_overrides_with_is_left(self, scene, other):
+        """Another scene's view layer can show a world in place of its scene's."""
+        _in(scene, backdrop=(0.1, 0.2, 0.3))
+        lit = scene.world
+        other.view_layers[0].world_override = lit
+        _in(scene, backdrop=(0.6, 0.5, 0.4))
+        assert scene.world != lit
+        assert _backdrop(lit) == pytest.approx((0.1, 0.2, 0.3))
+        assert _backdrop(scene.world) == pytest.approx((0.6, 0.5, 0.4))
+
+    def test_a_scene_made_by_copy_settings_gets_its_own_floor(self, studio, scene):
+        """Copy Settings copies the scene's settings, the floor it keeps among
+        them, but not its objects."""
+        import bpy
+
+        _in(scene)
+        (floor,) = _floors(scene)
+        where = tuple(floor.location)
+        names = set(bpy.data.scenes.keys())
+        assert bpy.ops.scene.new(type="EMPTY") == {"FINISHED"}
+        (copied,) = [bpy.data.scenes[n] for n in set(bpy.data.scenes.keys()) - names]
+        assert copied.get(studio.FLOOR_KEY) == floor, "precondition: the key copied"
+        assert _in(copied) == {"FINISHED"}
+        (theirs,) = _floors(copied)
+        assert theirs != floor
+        assert tuple(floor.location) == pytest.approx(where)
+        _in(scene, floor=False)
+        _in(copied, floor=False)
+        _in(copied)
+        assert _floors(copied) == [theirs], "its own back, not the original's"
 
     def test_each_scene_gets_its_own_world(self, scene, other):
         _in(scene, backdrop=(0.1, 0.2, 0.3))

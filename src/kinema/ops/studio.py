@@ -24,7 +24,8 @@ Kinema Studio is left alone. The floor keeps its material, so a colour given
 to it stays.
 
 **Scenes.** Each scene gets a world and a floor of its own: a click in one
-never relights or moves another's. A scene keeps its floor while *Floor* is
+never relights or moves another's, nor a world another scene shows through a
+view layer's world override. A scene keeps its floor while *Floor* is
 off, so turning it on again brings back the same one. A floor the user put in
 a collection another scene shows too is left as it is, with a warning.
 
@@ -128,7 +129,13 @@ def robot_bounds(scene) -> tuple[Vector, Vector] | None:
 
 
 def _shown(world, scenes) -> bool:
-    return any(scene.world == world for scene in scenes)
+    """Whether any of ``scenes`` shows ``world``: as its world, or through one
+    of its view layers' world override."""
+    return any(
+        scene.world == world
+        or any(layer.world_override == world for layer in scene.view_layers)
+        for scene in scenes
+    )
 
 
 def _studio_world(scene):
@@ -224,14 +231,23 @@ def _floor_material(floor) -> bpy.types.Material:
 
 #: On a scene: its floor, kept there while *Floor* is off, so no other scene takes it.
 FLOOR_KEY = "kinema_studio_floor"
+#: On a floor: the scene it is for. A scene made by Copy Settings copies the
+#: scene's FLOOR_KEY but not the floor, so the key alone doesn't say whose it is.
+OWNER_KEY = "kinema_studio_scene"
 
 
 def _scene_floor(scene):
-    """The scene's floor: the one it keeps, or a tagged one among its objects."""
+    """The scene's floor: the one it keeps, if it is that scene's, or a tagged
+    one among its objects."""
     kept = scene.get(FLOOR_KEY)
-    if isinstance(kept, bpy.types.Object) and kept.get(TAG):
+    if isinstance(kept, bpy.types.Object) and kept.get(TAG) and kept.get(OWNER_KEY) == scene:
         return kept
     return _tagged(scene.objects, "MESH")
+
+
+def _keep(scene, floor) -> None:
+    scene[FLOOR_KEY] = floor
+    floor[OWNER_KEY] = scene
 
 
 def _shown_elsewhere(obj, scene) -> bool:
@@ -301,7 +317,7 @@ def build_floor(scene, bounds) -> str | None:
     mesh.materials.append(material)
     if floor.name not in scene.objects:
         scene.collection.objects.link(floor)
-    scene[FLOOR_KEY] = floor
+    _keep(scene, floor)
     floor.location = ((low.x + high.x) / 2, (low.y + high.y) / 2, low.z)
     fade = _fade(material)
     if fade is None:
@@ -321,7 +337,7 @@ def remove_floor(scene) -> str | None:
         return None
     if _shown_elsewhere(floor, scene):
         return SHARED
-    scene[FLOOR_KEY] = floor
+    _keep(scene, floor)
     # Only this scene shows it, so every collection it is in is this scene's or none's.
     for collection in list(floor.users_collection):
         collection.objects.unlink(floor)
@@ -350,7 +366,10 @@ def show_rendered(context) -> int:
     for screen in screens:
         for area in screen.areas:
             if area.type == "VIEW_3D":
-                area.spaces.active.shading.type = "RENDERED"
+                shading = area.spaces.active.shading
+                shading.type = "RENDERED"
+                # Off, Rendered shows the viewport's own studio light, not this world.
+                shading.use_scene_world_render = True
                 count += 1
     return count
 
