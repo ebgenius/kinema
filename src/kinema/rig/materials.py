@@ -131,8 +131,7 @@ def load_given_names(load, named) -> tuple[list, dict[str, str | None]]:
     for material in fresh:
         if _SUFFIX.sub("", given_as[material]) in repeated:
             given[material.name] = APART
-        # Only names the file gives: one it left unnamed, as glTF's "Material_1",
-        # is named as a material no file named.
+        # Only names the file gives, or its importer gives one it left unnamed.
         elif given_as[material] in named:
             given[material.name] = given_as[material]
     return result, given
@@ -234,6 +233,26 @@ def fingerprint(material: bpy.types.Material) -> tuple:
     return (settings, None if tree is None else _tree(tree))
 
 
+#: Where Blender's glTF importer keeps, on a mesh, the materials of a file's
+#: KHR_materials_variants: each slot's default, and each variant's.
+_GLTF_VARIANTS = (
+    ("gltf2_variant_default_materials", "default_material"),
+    ("gltf2_variant_mesh_data", "material"),
+)
+
+
+def _repoint_gltf_variants(objects, replaced) -> None:
+    """Point the glTF importer's variant records on these meshes at the kept
+    materials, so its Reset to Original doesn't put a copy back. The records
+    exist only while the importer's variants are shown."""
+    meshes = {obj.data for obj in objects if obj.type == "MESH"}
+    for mesh in meshes:
+        for listing, pointer in _GLTF_VARIANTS:
+            for item in getattr(mesh, listing, ()):
+                if getattr(item, pointer) in replaced:
+                    setattr(item, pointer, replaced[getattr(item, pointer)])
+
+
 def share_materials(objects, given: dict[str, str | None] | None = None) -> int:
     """Point every slot at one material per finish. Returns how many were merged away.
 
@@ -265,6 +284,7 @@ def share_materials(objects, given: dict[str, str | None] | None = None) -> int:
         for slot in obj.material_slots:
             if slot.material in replaced:
                 slot.material = replaced[slot.material]
+    _repoint_gltf_variants(objects, replaced)
     for material in replaced:
         if material.users == 0:
             bpy.data.materials.remove(material)

@@ -554,11 +554,63 @@ class TestTheNamesFilesGive:
         result = _build(kin, builder, tmp_path, {"base": ["three.gltf"]})
         assert len(_used(result)) == 3
 
+    def test_gltf_variant_records_follow_the_merge(self, materials, clean_scene):
+        """The importer's record of a slot's default, and of a variant's, point
+        at the material kept, not the copy, which is then removed."""
+        import bpy
+
+        gltf = bpy.context.preferences.addons.get("io_scene_gltf2")
+        if gltf is None:
+            pytest.skip("the glTF importer isn't enabled")
+        shown = gltf.preferences.KHR_materials_variants_ui
+        # Its records exist while its Material Variants are shown.
+        gltf.preferences.KHR_materials_variants_ui = True
+        try:
+            self._variants_follow(materials)
+        finally:
+            gltf.preferences.KHR_materials_variants_ui = shown
+
+    @staticmethod
+    def _variants_follow(materials):
+        import bpy
+
+        objects = []
+        for _ in range(2):
+            mesh = bpy.data.meshes.new("tri")
+            paint = bpy.data.materials.new("Paint")
+            mesh.materials.append(paint)
+            mesh.gltf2_variant_default_materials.add().default_material = paint
+            mesh.gltf2_variant_mesh_data.add().material = paint
+            objects.append(bpy.data.objects.new("tri", mesh))
+        assert materials.share_materials(objects) == 1
+        (kept,) = {obj.material_slots[0].material for obj in objects}
+        for obj in objects:
+            assert obj.data.gltf2_variant_default_materials[0].default_material == kept
+            assert obj.data.gltf2_variant_mesh_data[0].material == kept
+        assert [m.name for m in bpy.data.materials] == ["Paint"], "the copy is removed"
+
     def test_a_file_that_names_none_gives_none(self, meshes, tmp_path):
-        _two_material_gltf(tmp_path / "none.gltf", (None, None))
+        (tmp_path / "none.gltf").write_text('{"asset": {"version": "2.0"}}', encoding="utf-8")
         assert meshes.material_names(tmp_path / "none.gltf") is None
+
+    def test_an_unnamed_gltf_material_has_the_importers_name(self, meshes, tmp_path):
+        _two_material_gltf(tmp_path / "unnamed.gltf", (None, None))
+        assert set(meshes.material_names(tmp_path / "unnamed.gltf")) == {
+            "Material_0", "Material_1"
+        }
         _two_material_gltf(tmp_path / "some.gltf", ("Paint", None))
-        assert set(meshes.material_names(tmp_path / "some.gltf")) == {"Paint"}
+        assert set(meshes.material_names(tmp_path / "some.gltf")) == {"Paint", "Material_1"}
+
+    def test_an_unnamed_material_named_as_another_is_never_merged_by(
+        self, kin, builder, tmp_path, clean_scene
+    ):
+        """An unnamed material is "Material_0" to the importer, and the file
+        names another so too: they are numbered among themselves; none merge."""
+        _two_material_gltf(
+            tmp_path / "three.gltf", (None, "Material_0", "Material_0.001"), (BLUE, BLUE, BLUE)
+        )
+        result = _build(kin, builder, tmp_path, {"base": ["three.gltf"]})
+        assert len(_used(result)) == 3
 
     def test_every_library_an_obj_line_names_is_read(self, meshes, tmp_path):
         (tmp_path / "a.mtl").write_text("newmtl Paint\n", encoding="utf-8")

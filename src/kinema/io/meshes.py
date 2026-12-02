@@ -318,16 +318,20 @@ def _gltf_json(path: Path) -> dict:
 
 
 def _gltf_names(path: Path) -> Counter:
-    # One material per entry, named as the entry is: a name can repeat.
+    # One material per entry, named as the entry is, or, if it has no name, as
+    # Blender's importer names it, "Material_<index>": a name can repeat, and
+    # the file's own names can match those.
     document = _gltf_json(path)
     if not isinstance(document, dict):
         raise UnreadableNames("its JSON is not an object")
     materials = document.get("materials", [])
     if not isinstance(materials, list) or not all(isinstance(m, dict) for m in materials):
         raise UnreadableNames("its materials are not a list of objects")
-    return Counter(
-        m["name"] for m in materials if isinstance(m.get("name"), str) and m["name"]
+    names = (
+        f"Material_{index}" if material.get("name") is None else material["name"]
+        for index, material in enumerate(materials)
     )
+    return Counter(name for name in names if isinstance(name, str) and name)
 
 
 def _mtl_libraries(path: Path, line: str) -> list[Path]:
