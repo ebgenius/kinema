@@ -585,6 +585,14 @@ class TestGltfMeshes:
         else:
             pytest.fail("no plain_glb object")
 
+    def test_its_materials_are_one_per_finish_across_files(self, gltf_rig):
+        """Each GLB brings its own "Paint" and "Rubber"; the robot keeps one of each."""
+        glbs = [o for o in gltf_rig.mesh_objects if "_glb" in o.name]
+        assert len({o.name.split("_glb")[0] for o in glbs}) == len(VARIANTS)
+        used = {slot.material for obj in glbs for slot in obj.material_slots}
+        names = sorted(m.name for m in used)
+        assert sorted(n.split(".")[0] for n in names) == ["Paint", "Rubber"], names
+
     def test_its_normals_arrive_as_written(self, gltf_rig):
         """Smooth round the cone's side, flat on its ends: each corner as it was written."""
         obj = next(o for o in gltf_rig.mesh_objects if o.name.startswith("plain_glb"))

@@ -29,7 +29,10 @@ see only controls.
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass, field
+from functools import partial
+from pathlib import Path
 
 import bpy
 import numpy as np
@@ -38,6 +41,7 @@ from mathutils import Matrix, Vector
 from ..io import meshes as mesh_io
 from . import widgets
 from .kinematics import JointSpec, RobotModel, mount_frames
+from .materials import load_given_names, share_materials
 
 #: Bone collection names, nested under a single "Kinema" parent.
 COLLECTION_ROOT = "Kinema"
@@ -669,6 +673,10 @@ def _attach_visuals_iter(
     #: and drained by the two-pass parent-then-place block at the end.
     pending: list[tuple[bpy.types.Object, Matrix, str, str]] = []
     material_cache: dict[tuple, bpy.types.Material] = {}
+    #: Each imported material's name -> the name its mesh file gave it.
+    given: dict[str, str | None] = {}
+    #: The material names each mesh file gives, read once per file.
+    names_in: dict[str, Counter | None] = {}
     total = sum(
         len(_geometry_of(link, kind))
         for link in model.links.values()
@@ -692,9 +700,27 @@ def _attach_visuals_iter(
                 done += 1
                 try:
                     if visual.mesh_path:
-                        objects = mesh_io.load_mesh(
-                            visual.mesh_path, collection=collection, name=label
+                        path = str(visual.mesh_path)
+                        unread = None
+                        if path not in names_in:
+                            names_in[path] = None
+                            if Path(path).suffix.lower() in mesh_io.NAMING_SUFFIXES:
+                                try:
+                                    names_in[path] = mesh_io.material_names(path)
+                                except mesh_io.UnreadableNames as exc:
+                                    unread = (
+                                        f"{Path(path).name}: its material names couldn't "
+                                        f"be read ({exc}), so its materials may not be "
+                                        "one per finish"
+                                    )
+                        objects, named_as = load_given_names(
+                            partial(mesh_io.load_mesh, path, collection=collection, name=label),
+                            names_in[path],
                         )
+                        given.update(named_as)
+                        # Said only of a file that loads: one that doesn't has its own.
+                        if unread:
+                            result.warnings.append(unread)
                     else:
                         shape, params = visual.primitive
                         objects = mesh_io.make_primitive(
@@ -734,6 +760,8 @@ def _attach_visuals_iter(
                     pending.append((obj, world, bone_name, link_name))
                     result.mesh_objects.append(obj)
                 yield done, total
+
+    share_materials(result.mesh_objects, given)
 
     # Placed against each bone's *rest* matrix, not by assigning matrix_world.
     #
@@ -931,6 +959,9 @@ def _link_material(rgba, cache) -> bpy.types.Material:
         bsdf.inputs["Base Color"].default_value = key
         if key[3] < 1.0:
             bsdf.inputs["Alpha"].default_value = key[3]
+        material.roughness = bsdf.inputs["Roughness"].default_value
+    # Solid view draws this, not the nodes.
+    material.diffuse_color = key
     cache[key] = material
     return material
 

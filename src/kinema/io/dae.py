@@ -158,6 +158,12 @@ def _material_for(primitive, cache: dict[str, bpy.types.Material]):
             bsdf.inputs["Roughness"].default_value = max(
                 0.0, min(1.0, 1.0 - min(shininess, 128.0) / 128.0)
             )
+    if bsdf is not None:
+        # Solid view draws the material's viewport settings, not its nodes;
+        # without these a coloured file shows grey there.
+        blender_material.diffuse_color = bsdf.inputs["Base Color"].default_value
+        blender_material.roughness = bsdf.inputs["Roughness"].default_value
+        blender_material.metallic = bsdf.inputs["Metallic"].default_value
 
     cache[name] = blender_material
     return blender_material

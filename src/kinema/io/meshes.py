@@ -18,6 +18,10 @@ the same mesh as ``.stl`` does.
 
 from __future__ import annotations
 
+import json
+import struct
+import xml.etree.ElementTree as ElementTree
+from collections import Counter
 from pathlib import Path
 
 import bpy
@@ -31,6 +35,10 @@ SUPPORTED_SUFFIXES = frozenset({".dae", ".stl", ".obj", ".ply", ".glb", ".gltf"}
 
 class MeshLoadError(RuntimeError):
     """A visual mesh could not be loaded."""
+
+
+class UnreadableNames(ValueError):
+    """A mesh file's material names could not be read; the file may still load."""
 
 
 def _new_objects_from(before: set, collection) -> list[bpy.types.Object]:
@@ -255,6 +263,175 @@ def load_mesh(
             if obj.data is not None:
                 obj.data.name = obj.name
     return objects
+
+
+def _local(tag: str) -> str:
+    return tag.rpartition("}")[2]
+
+
+_PRIMITIVES = ("triangles", "polylist", "polygons", "lines", "tristrips", "trifans")
+
+
+def _dae_names_in(elements) -> Counter:
+    names = set()
+    for element in elements:
+        if isinstance(element.tag, str):
+            tag = _local(element.tag)
+            if tag == "material":
+                names.update(v for v in (element.get("id"), element.get("name")) if v)
+            elif tag in _PRIMITIVES and element.get("material"):
+                names.add(element.get("material"))
+    return Counter(names)
+
+
+def _streamed(path: Path):
+    for _event, element in ElementTree.iterparse(path):
+        yield element
+        element.clear()
+
+
+def _dae_names(path: Path) -> Counter:
+    # Kinema's importer names a material by its id, else its name, else the
+    # symbol a primitive binds; all are names the file gives. It makes one
+    # material per name in a file, so none repeats.
+    try:
+        return _dae_names_in(_streamed(path))
+    except ElementTree.ParseError:
+        # What this parser refuses, pycollada can still read, as a zipped file:
+        # read the names from the tree it parses, as the importer does.
+        try:
+            document = dae._load_collada(path)
+        except dae.DaeImportError as exc:
+            raise UnreadableNames(str(exc)) from exc
+        return _dae_names_in(document.xmlnode.getroot().iter())
+
+
+def _gltf_json(path: Path) -> dict:
+    data = path.read_bytes()
+    if path.suffix.lower() == ".gltf":
+        return json.loads(data.decode("utf-8"))
+    # A .glb: a 12-byte header, then chunks of (length, type, data); JSON first.
+    length, kind = struct.unpack_from("<II", data, 12)
+    if kind != 0x4E4F534A:
+        raise ValueError("no JSON chunk")
+    return json.loads(data[20:20 + length].decode("utf-8"))
+
+
+def _objects(value, what: str) -> list[dict]:
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise UnreadableNames(f"its {what} are not a list of objects")
+    return value
+
+
+def _get(value, key):
+    return value.get(key) if isinstance(value, dict) else None
+
+
+def _gltf_names(path: Path) -> Counter:
+    # Each material Blender's importer makes, by the name it makes it under: an
+    # entry's own, or, if it has none, "Material_<index>". It makes an entry's
+    # material once for the primitives without vertex colours and once for
+    # those with, and, in a file whose root doesn't declare its material
+    # variants, once more for each variant a primitive names. A primitive with
+    # vertex colours and no material gets a "DefaultMaterial" per instance of
+    # its mesh. A name can repeat, and the file's own names can match those.
+    document = _gltf_json(path)
+    if not isinstance(document, dict):
+        raise UnreadableNames("its JSON is not an object")
+    materials = _objects(document.get("materials", []), "materials")
+    root = document.get("extensions")
+    declared = isinstance(root, dict) and "KHR_materials_variants" in root
+    nodes = _objects(document.get("nodes", []), "nodes")
+    made: dict[int, set] = {}
+    names = Counter()
+    for number, mesh in enumerate(_objects(document.get("meshes", []), "meshes")):
+        primitives = _objects(mesh.get("primitives", []), "mesh primitives")
+        defaults = False
+        for primitive in primitives:
+            attributes = primitive.get("attributes")
+            coloured = isinstance(attributes, dict) and "COLOR_0" in attributes
+            if primitive.get("material") is None:
+                defaults |= coloured
+            else:
+                made.setdefault(primitive["material"], set()).add(coloured)
+            mappings = _get(_get(primitive.get("extensions"), "KHR_materials_variants"), "mappings")
+            for mapping in mappings if isinstance(mappings, list) else ():
+                if _get(mapping, "material") is not None:
+                    key = coloured if declared else object()  # made anew each time
+                    made.setdefault(mapping["material"], set()).add(key)
+        if defaults:
+            # A mesh is made once unless its nodes skin or morph it differently:
+            # then at most once per node.
+            users = [node for node in nodes if node.get("mesh") == number]
+            varied = any("targets" in primitive for primitive in primitives) or any(
+                "skin" in node for node in users
+            )
+            names["DefaultMaterial"] += max(1, len(users)) if varied else 1
+    for index, material in enumerate(materials):
+        name = f"Material_{index}" if material.get("name") is None else material["name"]
+        if isinstance(name, str) and name:
+            names[name] += max(1, len(made.get(index, ())))
+    return names
+
+
+def _mtl_libraries(path: Path, line: str) -> list[Path]:
+    # Blender reads the rest of the line as one file, a pair of quotes taken
+    # off; a line can also name several, apart by spaces.
+    rest = line[len("mtllib"):].strip()
+    if len(rest) > 1 and rest[0] == rest[-1] == '"':
+        rest = rest[1:-1]
+    whole = path.parent / rest
+    return [whole] if whole.is_file() else [path.parent / name for name in rest.split()]
+
+
+def _obj_names(path: Path) -> Counter:
+    names = set()
+    with path.open(encoding="utf-8", errors="replace") as obj:
+        libraries = [
+            library
+            for line in obj
+            if line.startswith("mtllib ")
+            for library in _mtl_libraries(path, line)
+        ]
+    for mtl in libraries:
+        if mtl.is_file():
+            with mtl.open(encoding="utf-8", errors="replace") as lines:
+                names.update(
+                    line.split(None, 1)[1].strip()
+                    for line in lines
+                    if line.startswith("newmtl ") and len(line.split(None, 1)) == 2
+                )
+    return Counter(names)
+
+
+#: Formats whose files name their materials, as ``material_names`` reads them.
+NAMING_SUFFIXES = frozenset({".dae", ".glb", ".gltf", ".obj"})
+
+
+def material_names(filepath: str | Path) -> Counter | None:
+    """The material names a mesh file gives, as written in it, each with how
+    many of its materials have it; None if it names none or its format names
+    no materials. Raises UnreadableNames if the file can't be read for them.
+
+    Blender renames a material whose name is taken, so ``Paint`` from a second
+    file arrives as ``Paint.001``; these are what the file meant.
+    """
+    path = Path(filepath)
+    suffix = path.suffix.lower()
+    try:
+        if suffix == ".dae":
+            names = _dae_names(path)
+        elif suffix in (".glb", ".gltf"):
+            names = _gltf_names(path)
+        elif suffix == ".obj":
+            names = _obj_names(path)
+        else:
+            return None
+    except UnreadableNames:
+        raise
+    except (OSError, ValueError, struct.error, ElementTree.ParseError) as exc:
+        raise UnreadableNames(str(exc)) from exc
+    return names or None
 
 
 def make_primitive(
