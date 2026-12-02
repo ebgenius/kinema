@@ -73,12 +73,34 @@ Everything is in the 3D viewport's sidebar (N), on the **Kinema** tab:
   under them what the last Motion Check found and the robot's traces. It is there before any waypoint is recorded, for Bake and
   Graph Editor.
 - **Robot Settings** holds what is set once for the robot shown: Reset Meshes and Meshes
-  at File Origin, and as subpanels **Bones**, **Tool Centre Point**, **External Axes**,
+  at File Origin, Studio Look, and as subpanels **Bones**, **Tool Centre Point**, **External Axes**,
   **Motion Limits** and **Collision**. Its header names the robot.
 - **Kinema Settings**, last, holds what is Kinema's rather than a robot's: **Import** (with
   Find a Robot and Import Options), to bring in another robot, and **Solver**: which
   solver drives the robot shown, PyRoki or NumPy, and whether PyRoki is there, with
   Re-check.
+
+## Studio Look
+
+**Studio Look**, in Robot Settings and optional on the quick bar, sets the scene up for
+looking at and rendering a robot in one click:
+
+- **Light from an HDRI that ships with Blender**, Studio unless another is picked, or one
+  added in Blender's preferences. Nothing is downloaded, and the HDRI is packed into the
+  .blend, so the file opens lit on another machine. The camera sees a plain backdrop, of a
+  colour to pick, unless **Show Environment** is on. The HDRI's brightest light casts a
+  soft shadow.
+- **EEVEE, with ray tracing.**
+- **A round floor under the robots**, sized from them, that catches their shadows and
+  fades out into the backdrop. It can't be selected in the viewport, so clicks go to the
+  robot. **Floor** off leaves it out.
+- **The 3D viewports switched to Rendered**, in every window showing the scene.
+
+The world is a new one, Kinema Studio, so the scene's own world is left as it was. Another
+click rebuilds the same world and floor, keeping the floor's material. Each scene gets a
+world and a floor of its own, so a click in one leaves the others as they were. One Ctrl+Z
+puts back the world, the engine and the floor. The viewports stay Rendered, since Blender
+doesn't undo a viewport's shading.
 
 ## Dressing a rig, and where IK aims
 
