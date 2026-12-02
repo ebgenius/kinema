@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import struct
 import xml.etree.ElementTree as ElementTree
+from collections import Counter
 from pathlib import Path
 
 import bpy
@@ -34,6 +35,10 @@ SUPPORTED_SUFFIXES = frozenset({".dae", ".stl", ".obj", ".ply", ".glb", ".gltf"}
 
 class MeshLoadError(RuntimeError):
     """A visual mesh could not be loaded."""
+
+
+class UnreadableNames(ValueError):
+    """A mesh file's material names could not be read; the file may still load."""
 
 
 def _new_objects_from(before: set, collection) -> list[bpy.types.Object]:
@@ -264,19 +269,41 @@ def _local(tag: str) -> str:
     return tag.rpartition("}")[2]
 
 
-def _dae_names(path: Path) -> set[str]:
-    # Kinema's importer names a material by its id, else its name, else the
-    # symbol a primitive binds; all three are names the file gives.
+_PRIMITIVES = ("triangles", "polylist", "polygons", "lines", "tristrips", "trifans")
+
+
+def _dae_names_in(elements) -> Counter:
     names = set()
-    for _event, element in ElementTree.iterparse(path):
-        tag = _local(element.tag)
-        if tag == "material":
-            names.update(v for v in (element.get("id"), element.get("name")) if v)
-        elif tag in ("triangles", "polylist", "polygons", "lines", "tristrips", "trifans"):
-            if element.get("material"):
+    for element in elements:
+        if isinstance(element.tag, str):
+            tag = _local(element.tag)
+            if tag == "material":
+                names.update(v for v in (element.get("id"), element.get("name")) if v)
+            elif tag in _PRIMITIVES and element.get("material"):
                 names.add(element.get("material"))
+    return Counter(names)
+
+
+def _streamed(path: Path):
+    for _event, element in ElementTree.iterparse(path):
+        yield element
         element.clear()
-    return names
+
+
+def _dae_names(path: Path) -> Counter:
+    # Kinema's importer names a material by its id, else its name, else the
+    # symbol a primitive binds; all are names the file gives. It makes one
+    # material per name in a file, so none repeats.
+    try:
+        return _dae_names_in(_streamed(path))
+    except ElementTree.ParseError:
+        # What this parser refuses, pycollada can still read, as a zipped file:
+        # read the names from the tree it parses, as the importer does.
+        try:
+            document = dae._load_collada(path)
+        except dae.DaeImportError as exc:
+            raise UnreadableNames(str(exc)) from exc
+        return _dae_names_in(document.xmlnode.getroot().iter())
 
 
 def _gltf_json(path: Path) -> dict:
@@ -290,18 +317,39 @@ def _gltf_json(path: Path) -> dict:
     return json.loads(data[20:20 + length].decode("utf-8"))
 
 
-def _obj_names(path: Path) -> set[str]:
+def _gltf_names(path: Path) -> Counter:
+    # One material per entry, named as the entry is: a name can repeat.
+    document = _gltf_json(path)
+    if not isinstance(document, dict):
+        raise UnreadableNames("its JSON is not an object")
+    materials = document.get("materials", [])
+    if not isinstance(materials, list) or not all(isinstance(m, dict) for m in materials):
+        raise UnreadableNames("its materials are not a list of objects")
+    return Counter(
+        m["name"] for m in materials if isinstance(m.get("name"), str) and m["name"]
+    )
+
+
+def _mtl_libraries(path: Path, line: str) -> list[Path]:
+    # Blender reads the rest of the line as one file, a pair of quotes taken
+    # off; a line can also name several, apart by spaces.
+    rest = line[len("mtllib"):].strip()
+    if len(rest) > 1 and rest[0] == rest[-1] == '"':
+        rest = rest[1:-1]
+    whole = path.parent / rest
+    return [whole] if whole.is_file() else [path.parent / name for name in rest.split()]
+
+
+def _obj_names(path: Path) -> Counter:
     names = set()
     with path.open(encoding="utf-8", errors="replace") as obj:
-        # One mtllib line can name several libraries.
         libraries = [
             library
             for line in obj
             if line.startswith("mtllib ")
-            for library in line.split()[1:]
+            for library in _mtl_libraries(path, line)
         ]
-    for library in libraries:
-        mtl = path.parent / library
+    for mtl in libraries:
         if mtl.is_file():
             with mtl.open(encoding="utf-8", errors="replace") as lines:
                 names.update(
@@ -309,16 +357,17 @@ def _obj_names(path: Path) -> set[str]:
                     for line in lines
                     if line.startswith("newmtl ") and len(line.split(None, 1)) == 2
                 )
-    return names
+    return Counter(names)
 
 
 #: Formats whose files name their materials, as ``material_names`` reads them.
 NAMING_SUFFIXES = frozenset({".dae", ".glb", ".gltf", ".obj"})
 
 
-def material_names(filepath: str | Path) -> frozenset[str] | None:
-    """The material names a mesh file gives, as written in it, or None if it
-    names none, can't be read, or its format names no materials.
+def material_names(filepath: str | Path) -> Counter | None:
+    """The material names a mesh file gives, as written in it, each with how
+    many of its materials have it; None if it names none or its format names
+    no materials. Raises UnreadableNames if the file can't be read for them.
 
     Blender renames a material whose name is taken, so ``Paint`` from a second
     file arrives as ``Paint.001``; these are what the file meant.
@@ -329,15 +378,16 @@ def material_names(filepath: str | Path) -> frozenset[str] | None:
         if suffix == ".dae":
             names = _dae_names(path)
         elif suffix in (".glb", ".gltf"):
-            materials = _gltf_json(path).get("materials", [])
-            names = {m["name"] for m in materials if m.get("name")}
+            names = _gltf_names(path)
         elif suffix == ".obj":
             names = _obj_names(path)
         else:
             return None
-    except (OSError, ValueError, KeyError, TypeError, struct.error, ElementTree.ParseError):
-        return None
-    return frozenset(names) or None
+    except UnreadableNames:
+        raise
+    except (OSError, ValueError, struct.error, ElementTree.ParseError) as exc:
+        raise UnreadableNames(str(exc)) from exc
+    return names or None
 
 
 def make_primitive(

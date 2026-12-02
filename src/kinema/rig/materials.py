@@ -71,49 +71,71 @@ def _base_name(material: bpy.types.Material) -> str:
     return base
 
 
-#: The name a material holding one a mesh file uses is parked under while
-#: the file loads; numbered, so each is unique.
-_PARKED = "kinema~parked~{}"
+#: In ``given``: a material never merged by name, as one of several a file
+#: gave one name, whose names Blender's numbering leaves untellable apart.
+APART = None
 
 
-def load_given_names(load, named) -> tuple[list, dict[str, str]]:
+def _free_names(taken: set):
+    """Names to park materials under, none of them in ``taken``."""
+    index = 0
+    while True:
+        index += 1
+        name = f"kinema~parked~{index}"
+        if name not in taken:
+            taken.add(name)
+            yield name
+
+
+def load_given_names(load, named) -> tuple[list, dict[str, str | None]]:
     """Run ``load``, a mesh file's import, so that each material it makes is
     created under the name the file gives it. Returns what ``load`` returns,
-    and each new material's name mapped to that.
+    and each new material's name mapped to that, or to ``APART``.
 
     Blender renames a material whose name is taken, so ``Paint`` from a second
     file would arrive as ``Paint.001``, and so would a second ``Paint.100``;
     from the name alone, which the file gave can't be told. So while the file
-    loads, the materials already holding one of the names it uses, ``named``,
-    are renamed aside, and given their names back after: the new materials
-    are then renamed as Blender would have, and the names the file gave them
-    recorded.
+    loads, the materials already holding one of the names it uses, ``named``
+    (a name to how many of its materials have it), are renamed aside, and
+    given their names back after: the new materials are then renamed as
+    Blender would have, and the names the file gave them recorded.
+
+    A file that gives one name to several materials still has them numbered,
+    among themselves: those whose name shares a base with it are ``APART``.
     """
     if not named:
         return load(), {}
-    parked = {}
-    for name in named:
-        for material in bpy.data.materials:
-            if material.name == name and material.library is None:
-                parked[material] = name
-                material.name = _PARKED.format(len(parked))
+    parked = {
+        material: material.name
+        for material in bpy.data.materials
+        if material.name in named and material.library is None
+    }
+    free = _free_names(set(bpy.data.materials.keys()) | set(named))
+    for material in parked:
+        material.name = next(free)
     before = set(bpy.data.materials)
     try:
         result = load()
     finally:
         fresh = [material for material in bpy.data.materials if material not in before]
         given_as = {material: material.name for material in fresh}
-        for index, material in enumerate(fresh):
-            material.name = _PARKED.format(f"new{index}")
+        free = _free_names(set(bpy.data.materials.keys()) | set(named))
+        for material in fresh:
+            material.name = next(free)
         for material, name in parked.items():
             material.name = name
         for material in fresh:
             material.name = given_as[material]
-    # Only names the file gives: one it left unnamed, as glTF's "Material_1", is
-    # named as a material no file named.
-    return result, {
-        material.name: given_as[material] for material in fresh if given_as[material] in named
-    }
+    repeated = {_SUFFIX.sub("", name) for name, count in named.items() if count > 1}
+    given = {}
+    for material in fresh:
+        if _SUFFIX.sub("", given_as[material]) in repeated:
+            given[material.name] = APART
+        # Only names the file gives: one it left unnamed, as glTF's "Material_1",
+        # is named as a material no file named.
+        elif given_as[material] in named:
+            given[material.name] = given_as[material]
+    return result, given
 
 
 def _image(image: bpy.types.Image) -> tuple:
@@ -212,12 +234,12 @@ def fingerprint(material: bpy.types.Material) -> tuple:
     return (settings, None if tree is None else _tree(tree))
 
 
-def share_materials(objects, given: dict[str, str] | None = None) -> int:
+def share_materials(objects, given: dict[str, str | None] | None = None) -> int:
     """Point every slot at one material per finish. Returns how many were merged away.
 
-    ``given`` maps a material's name to the name its file gave it; one not in
-    it is named by ``_base_name``. A material left with no users after that is
-    removed.
+    ``given`` maps a material's name to the name its file gave it, or to
+    ``APART``, never merged; one not in it is named by ``_base_name``. A
+    material left with no users after that is removed.
     """
     given = given or {}
     kept: dict[tuple, bpy.types.Material] = {}
@@ -229,6 +251,8 @@ def share_materials(objects, given: dict[str, str] | None = None) -> int:
             if material is None or material in replaced or material in seen:
                 continue
             seen.add(material)
+            if material.name in given and given[material.name] is APART:
+                continue
             name = given.get(material.name) or _base_name(material)
             key = (name, fingerprint(material))
             first = kept.setdefault(key, material)

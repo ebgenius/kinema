@@ -9,6 +9,7 @@ import base64
 import importlib
 import json
 import struct
+import zipfile
 
 import numpy as np
 import pytest
@@ -84,9 +85,10 @@ def _painted_dae(path, material, rgba, shininess=32.0):
 """, encoding="utf-8")
 
 
-def _build(kin, builder, folder, links):
+def _build(kin, builder, folder, links, *, warnings=False):
     """A chain of links joined by revolute joints, ``links`` mapping each to its
-    visuals' mesh files (or to a URDF ``<color>`` rgba for a box)."""
+    visuals' mesh files (or to a URDF ``<color>`` rgba for a box). Unless
+    ``warnings``, the build must give none."""
     yourdfpy = pytest.importorskip("yourdfpy")
     resolve = importlib.import_module(f"{builder.__package__.rpartition('.')[0]}.io.resolve")
     parts, previous = [], None
@@ -113,10 +115,11 @@ def _build(kin, builder, folder, links):
     path = folder / "painted.urdf"
     path.write_text(f'<robot name="painted">{"".join(parts)}</robot>', encoding="utf-8")
     model = kin.model_from_urdf(
-        yourdfpy.URDF.load(str(path)), resolve.make_mesh_resolver(path)
+        yourdfpy.URDF.load(str(path), build_scene_graph=True, load_meshes=False),
+        resolve.make_mesh_resolver(path),
     )
     result = builder.build_rig(model, builder.RigBuildOptions())
-    assert not result.warnings, result.warnings
+    assert warnings or not result.warnings, result.warnings
     return result
 
 
@@ -386,9 +389,10 @@ class TestEverySettingCounts:
         assert materials.fingerprint(first) != materials.fingerprint(second)
 
 
-def _two_material_gltf(path, names, colours=(BLUE, RED)):
-    """A triangle drawn twice, once in each of two materials, as a ``.gltf``;
-    a material whose name is None has none in the file."""
+def _two_material_gltf(path, names, colours=None):
+    """A triangle drawn once in each of the materials ``names``, as a
+    ``.gltf``; a material whose name is None has none in the file."""
+    colours = colours or [(BLUE, RED)[index % 2] for index in range(len(names))]
     positions = struct.pack("<9f", 0, 0, 0, 0.1, 0, 0, 0, 0.1, 0)
     uri = "data:application/octet-stream;base64," + base64.b64encode(positions).decode()
     path.write_text(json.dumps({
@@ -397,7 +401,7 @@ def _two_material_gltf(path, names, colours=(BLUE, RED)):
         "scenes": [{"nodes": [0]}],
         "nodes": [{"mesh": 0}],
         "meshes": [{"primitives": [
-            {"attributes": {"POSITION": 0}, "material": index} for index in range(2)
+            {"attributes": {"POSITION": 0}, "material": index} for index in range(len(names))
         ]}],
         "materials": [
             {"pbrMetallicRoughness": {"baseColorFactor": list(rgba)}}
@@ -475,11 +479,86 @@ class TestTheNamesFilesGive:
         assert two[1] not in (two[0], one[0]), "the first file's Paint.001 is another"
         assert theirs.name == "Paint", "the file's own material keeps its name"
 
+    def test_a_zipped_dae_is_read_as_the_importer_reads_it(
+        self, kin, builder, meshes, tmp_path, clean_scene
+    ):
+        """A zipped COLLADA file, which the XML parser refuses and pycollada
+        reads: its "Paint.100" on two links is one material."""
+        _painted_dae(tmp_path / "plain.dae", "Paint.100", BLUE)
+        with zipfile.ZipFile(tmp_path / "zipped.dae", "w") as archive:
+            archive.write(tmp_path / "plain.dae", "mesh.dae")
+        assert set(meshes.material_names(tmp_path / "zipped.dae")) >= {"Paint.100"}
+        result = _build(kin, builder, tmp_path, {"base": ["zipped.dae"], "tool": ["zipped.dae"]})
+        (paint,) = _used(result)
+        assert paint.name == "Paint.100" and paint.users == 2
+
+    def test_names_that_cant_be_read_are_said(
+        self, kin, builder, meshes, tmp_path, clean_scene, monkeypatch
+    ):
+        """The file still loads, and the build says its materials may not merge."""
+
+        def unreadable(path):
+            raise meshes.UnreadableNames("no reading it")
+
+        _painted_dae(tmp_path / "p.dae", "Paint", BLUE)
+        monkeypatch.setattr(meshes, "material_names", unreadable)
+        result = _build(kin, builder, tmp_path, {"base": ["p.dae"]}, warnings=True)
+        assert len(result.mesh_objects) == 1
+        (warning,) = result.warnings
+        assert "p.dae" in warning and "material names" in warning
+
+    def test_a_malformed_gltf_is_one_meshs_warning(
+        self, kin, builder, meshes, tmp_path, clean_scene
+    ):
+        """A ``.gltf`` whose JSON isn't an object: its names can't be read, the
+        importer refuses it, and the build goes on to the next mesh."""
+        (tmp_path / "bad.gltf").write_text("[]", encoding="utf-8")
+        with pytest.raises(meshes.UnreadableNames):
+            meshes.material_names(tmp_path / "bad.gltf")
+        _painted_dae(tmp_path / "p.dae", "Paint", BLUE)
+        result = _build(
+            kin, builder, tmp_path, {"base": ["bad.gltf"], "tool": ["p.dae"]}, warnings=True
+        )
+        (warning,) = result.warnings
+        assert "bad.gltf" in warning and "material names" not in warning
+        assert len(result.mesh_objects) == 1, "the next mesh loaded"
+
+    def test_a_quoted_library_with_a_space_is_read(self, meshes, tmp_path):
+        (tmp_path / "robot finishes.mtl").write_text("newmtl Paint\n", encoding="utf-8")
+        (tmp_path / "t.obj").write_text(
+            'mtllib "robot finishes.mtl"\nv 0 0 0\nv 0.1 0 0\nv 0 0.1 0\nf 1 2 3\n',
+            encoding="utf-8",
+        )
+        assert set(meshes.material_names(tmp_path / "t.obj")) == {"Paint"}
+
+    def test_a_file_naming_a_parking_name_leaves_the_blends_alone(
+        self, kin, builder, tmp_path, clean_scene
+    ):
+        import bpy
+
+        theirs = bpy.data.materials.new("Paint")
+        theirs.use_fake_user = True
+        _two_material_gltf(tmp_path / "two.gltf", ("Paint", "kinema~parked~1"))
+        result = _build(kin, builder, tmp_path, {"base": ["two.gltf"]})
+        assert theirs.name == "Paint"
+        assert "kinema~parked~1" in {m.name for m in _used(result)}, "the file's keeps its own"
+
+    def test_a_name_a_file_repeats_is_never_merged_by(
+        self, kin, builder, tmp_path, clean_scene
+    ):
+        """A file's "Paint", "Paint" and "Paint.001", alike: Blender numbers
+        them among themselves, so which is which can't be told; none merge."""
+        _two_material_gltf(
+            tmp_path / "three.gltf", ("Paint", "Paint", "Paint.001"), (BLUE, BLUE, BLUE)
+        )
+        result = _build(kin, builder, tmp_path, {"base": ["three.gltf"]})
+        assert len(_used(result)) == 3
+
     def test_a_file_that_names_none_gives_none(self, meshes, tmp_path):
         _two_material_gltf(tmp_path / "none.gltf", (None, None))
         assert meshes.material_names(tmp_path / "none.gltf") is None
         _two_material_gltf(tmp_path / "some.gltf", ("Paint", None))
-        assert meshes.material_names(tmp_path / "some.gltf") == {"Paint"}
+        assert set(meshes.material_names(tmp_path / "some.gltf")) == {"Paint"}
 
     def test_every_library_an_obj_line_names_is_read(self, meshes, tmp_path):
         (tmp_path / "a.mtl").write_text("newmtl Paint\n", encoding="utf-8")
@@ -488,7 +567,7 @@ class TestTheNamesFilesGive:
             "mtllib a.mtl b.mtl\nv 0 0 0\nv 0.1 0 0\nv 0 0.1 0\nf 1 2 3\n",
             encoding="utf-8",
         )
-        assert meshes.material_names(tmp_path / "t.obj") == {"Paint", "Rubber"}
+        assert set(meshes.material_names(tmp_path / "t.obj")) == {"Paint", "Rubber"}
 
     def test_a_file_is_read_once_and_only_if_it_names_materials(
         self, kin, builder, meshes, tmp_path, clean_scene, monkeypatch

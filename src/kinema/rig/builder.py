@@ -29,6 +29,7 @@ see only controls.
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -673,9 +674,9 @@ def _attach_visuals_iter(
     pending: list[tuple[bpy.types.Object, Matrix, str, str]] = []
     material_cache: dict[tuple, bpy.types.Material] = {}
     #: Each imported material's name -> the name its mesh file gave it.
-    given: dict[str, str] = {}
+    given: dict[str, str | None] = {}
     #: The material names each mesh file gives, read once per file.
-    names_in: dict[str, frozenset[str] | None] = {}
+    names_in: dict[str, Counter | None] = {}
     total = sum(
         len(_geometry_of(link, kind))
         for link in model.links.values()
@@ -700,17 +701,26 @@ def _attach_visuals_iter(
                 try:
                     if visual.mesh_path:
                         path = str(visual.mesh_path)
+                        unread = None
                         if path not in names_in:
-                            names_in[path] = (
-                                mesh_io.material_names(path)
-                                if Path(path).suffix.lower() in mesh_io.NAMING_SUFFIXES
-                                else None
-                            )
+                            names_in[path] = None
+                            if Path(path).suffix.lower() in mesh_io.NAMING_SUFFIXES:
+                                try:
+                                    names_in[path] = mesh_io.material_names(path)
+                                except mesh_io.UnreadableNames as exc:
+                                    unread = (
+                                        f"{Path(path).name}: its material names couldn't "
+                                        f"be read ({exc}), so its materials may not be "
+                                        "one per finish"
+                                    )
                         objects, named_as = load_given_names(
                             partial(mesh_io.load_mesh, path, collection=collection, name=label),
                             names_in[path],
                         )
                         given.update(named_as)
+                        # Said only of a file that loads: one that doesn't has its own.
+                        if unread:
+                            result.warnings.append(unread)
                     else:
                         shape, params = visual.primitive
                         objects = mesh_io.make_primitive(
