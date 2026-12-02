@@ -168,6 +168,12 @@ BUTTONS: dict[str, Button] = {
         "RENDER_ANIMATION",
         _operator("kinema.bake_ik", "Bake IK", "RENDER_ANIMATION"),
     ),
+    "STUDIO_LOOK": Button(
+        "Studio Look",
+        "Light the scene with an HDRI, ray trace it, and put a floor under the robots",
+        "SHADING_RENDERED",
+        _operator("kinema.studio_look", "Studio Look", "SHADING_RENDERED"),
+    ),
     "TRACE_TOOL": Button(
         "Trace Tool",
         "Keep the tool's path, speed and acceleration in an empty, to compare",
