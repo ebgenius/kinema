@@ -12,7 +12,8 @@ Two materials are one finish when
   While a file loads, the materials holding a name it uses are renamed aside,
   so each of its materials is made under the name the file gave it, which is
   recorded; ``load_given_names`` says how. A name a file gave that ends in
-  digits, as ``Paint.100``, is kept. A material no file named, as a URDF
+  digits, as ``Paint.100``, is kept, unless a name the file repeats could
+  have been numbered into it. A material no file named, as a URDF
   colour, falls back to its name without the suffix, when a material of that
   bare name exists;
 - **every setting matches**: the material's own, as Blender lists them, and
@@ -29,11 +30,13 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import Counter
 
 import bpy
 import numpy as np
 
 _SUFFIX = re.compile(r"\.\d{3,}$")
+_NUMBER = re.compile(r"\.(\d+)$")
 
 #: Every data-block has these: they say which one it is, not how it looks.
 _ID_BASE = frozenset(p.identifier for p in bpy.types.ID.bl_rna.properties)
@@ -76,6 +79,42 @@ def _base_name(material: bpy.types.Material) -> str:
 APART = None
 
 
+def _numbered(name: str) -> tuple[str, int]:
+    """A name as Blender's numbering reads it: what comes before a last dot
+    and digits, and their number, or the name and 0."""
+    match = _NUMBER.search(name)
+    return (name[: match.start()], int(match[1])) if match else (name, 0)
+
+
+def _sure(named) -> set:
+    """The names in ``named`` that only the file's material of that name can
+    arrive under.
+
+    Blender gives a name that's taken the lowest number from 1 not in use with
+    its base: a repeat of ``Paint`` comes as ``Paint.001``, and so does one of
+    ``Paint.100``, and it never takes the bare ``Paint``. So with every other
+    material of the base renamed aside, only the file's make those numbers. A
+    name given once, ``base.NNN``, is taken from its material only if numbers
+    1 to NNN are, by the extra materials the base's repeats make and by the
+    other numbered names of it the file gives; it can't be when NNN is at
+    least as many as those."""
+    extra, numbers = Counter(), Counter()
+    for name, count in named.items():
+        base, number = _numbered(name)
+        extra[base] += count - 1
+        numbers[base] += number > 0
+    sure = set()
+    for name, count in named.items():
+        base, number = _numbered(name)
+        if count == 1 and (
+            not extra[base]
+            or name != f"{base}.{number:03d}"  # bare, or written as Blender never numbers
+            or number >= extra[base] + numbers[base]
+        ):
+            sure.add(name)
+    return sure
+
+
 def _free_names(taken: set):
     """Names to park materials under, none of them in ``taken``."""
     index = 0
@@ -100,15 +139,19 @@ def load_given_names(load, named) -> tuple[list, dict[str, str | None]]:
     given their names back after: the new materials are then renamed as
     Blender would have, and the names the file gave them recorded.
 
-    A file that gives one name to several materials still has them numbered,
-    among themselves: those whose name shares a base with it are ``APART``.
+    Every material of a base the file's names have is renamed aside, so that
+    only the file's are numbered while it loads. A file that gives one name to
+    several materials still has them numbered, among themselves, as the next
+    of their base: they, and any of the base the numbers could have reached,
+    are ``APART``.
     """
     if not named:
         return load(), {}
+    bases = {_numbered(name)[0] for name in named}
     parked = {
         material: material.name
         for material in bpy.data.materials
-        if material.name in named and material.library is None
+        if _numbered(material.name)[0] in bases and material.library is None
     }
     free = _free_names(set(bpy.data.materials.keys()) | set(named))
     for material in parked:
@@ -126,14 +169,17 @@ def load_given_names(load, named) -> tuple[list, dict[str, str | None]]:
             material.name = name
         for material in fresh:
             material.name = given_as[material]
-    repeated = {_SUFFIX.sub("", name) for name, count in named.items() if count > 1}
+    sure = _sure(named)
+    repeated = {_numbered(name)[0] for name, count in named.items() if count > 1}
     given = {}
     for material in fresh:
-        if _SUFFIX.sub("", given_as[material]) in repeated:
+        name = given_as[material]
+        if name in sure:
+            given[material.name] = name
+        # A name the file gives, or its importer gives one it left unnamed, that
+        # a repeat could have taken, or a repeat's own number.
+        elif name in named or _numbered(name)[0] in repeated:
             given[material.name] = APART
-        # Only names the file gives, or its importer gives one it left unnamed.
-        elif given_as[material] in named:
-            given[material.name] = given_as[material]
     return result, given
 
 

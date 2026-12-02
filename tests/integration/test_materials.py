@@ -389,32 +389,45 @@ class TestEverySettingCounts:
         assert materials.fingerprint(first) != materials.fingerprint(second)
 
 
-def _two_material_gltf(path, names, colours=None):
+def _two_material_gltf(path, names, colours=None, draws=None, extra=None):
     """A triangle drawn once in each of the materials ``names``, as a
-    ``.gltf``; a material whose name is None has none in the file."""
+    ``.gltf``; a material whose name is None has none in the file. ``draws``,
+    if given, says which instead: a material's index, or None for none, and
+    whether that triangle has vertex colours. ``extra`` adds to the document."""
     colours = colours or [(BLUE, RED)[index % 2] for index in range(len(names))]
+    draws = draws or [(index, False) for index in range(len(names))]
     positions = struct.pack("<9f", 0, 0, 0, 0.1, 0, 0, 0, 0.1, 0)
-    uri = "data:application/octet-stream;base64," + base64.b64encode(positions).decode()
+    vertex_colours = struct.pack("<12f", *(0.2, 0.4, 0.8, 1.0) * 3)
+    data = positions + vertex_colours
+    uri = "data:application/octet-stream;base64," + base64.b64encode(data).decode()
     path.write_text(json.dumps({
         "asset": {"version": "2.0"},
         "scene": 0,
         "scenes": [{"nodes": [0]}],
         "nodes": [{"mesh": 0}],
         "meshes": [{"primitives": [
-            {"attributes": {"POSITION": 0}, "material": index} for index in range(len(names))
+            {"attributes": {"POSITION": 0} | ({"COLOR_0": 1} if coloured else {})}
+            | ({} if index is None else {"material": index})
+            for index, coloured in draws
         ]}],
         "materials": [
             {"pbrMetallicRoughness": {"baseColorFactor": list(rgba)}}
             | ({"name": name} if name else {})
             for name, rgba in zip(names, colours, strict=True)
         ],
-        "accessors": [{
-            "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
-            "min": [0, 0, 0], "max": [0.1, 0.1, 0],
-        }],
-        "bufferViews": [{"buffer": 0, "byteLength": len(positions)}],
-        "buffers": [{"byteLength": len(positions), "uri": uri}],
-    }), encoding="utf-8")
+        "accessors": [
+            {
+                "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                "min": [0, 0, 0], "max": [0.1, 0.1, 0],
+            },
+            {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC4"},
+        ],
+        "bufferViews": [
+            {"buffer": 0, "byteLength": len(positions)},
+            {"buffer": 0, "byteOffset": len(positions), "byteLength": len(vertex_colours)},
+        ],
+        "buffers": [{"byteLength": len(data), "uri": uri}],
+    } | (extra or {})), encoding="utf-8")
 
 
 def _stl(path):
@@ -553,6 +566,88 @@ class TestTheNamesFilesGive:
         )
         result = _build(kin, builder, tmp_path, {"base": ["three.gltf"]})
         assert len(_used(result)) == 3
+
+    def test_a_name_given_once_beside_a_repeat_is_still_one_across_files(
+        self, kin, builder, tmp_path, clean_scene
+    ):
+        """A file's "Paint", "Paint" and "Paint.100", alike, on two links: the
+        repeat can only be numbered "Paint.001", so "Paint.100" is the file's,
+        and is one across the links; the two "Paint"s of each stay apart."""
+        _two_material_gltf(
+            tmp_path / "three.gltf", ("Paint", "Paint", "Paint.100"), (BLUE, BLUE, BLUE)
+        )
+        result = _build(kin, builder, tmp_path, {"base": ["three.gltf"], "tool": ["three.gltf"]})
+        used = _used(result)
+        assert len(used) == 5, sorted(m.name for m in used)
+        assert sum(m.users == 2 for m in used) == 1, "Paint.100 is shared"
+
+    def test_a_name_a_repeat_could_be_numbered_into_isnt_trusted(
+        self, kin, builder, tmp_path, clean_scene
+    ):
+        """One file's "Paint" (blue), "Paint" (red) and "Paint.001" (blue): the
+        red arrives as "Paint.001". Another file's own "Paint.001" is red: the
+        two reds are not one finish."""
+        _two_material_gltf(
+            tmp_path / "three.gltf", ("Paint", "Paint", "Paint.001"), (BLUE, RED, BLUE)
+        )
+        _two_material_gltf(tmp_path / "one.gltf", ("Paint.001",), (RED,))
+        result = _build(kin, builder, tmp_path, {"base": ["three.gltf"], "tool": ["one.gltf"]})
+        used = _used(result)
+        assert len(used) == 4, sorted(m.name for m in used)
+
+    def test_materials_numbered_already_dont_push_a_repeat_into_a_given_name(
+        self, kin, builder, tmp_path, clean_scene
+    ):
+        """With "Paint.001" to "Paint.099" in the file already, a repeat of
+        "Paint" would be numbered "Paint.100", the name another of the file's
+        materials is given, were they not renamed aside while it loads."""
+        import bpy
+
+        for number in range(1, 100):
+            bpy.data.materials.new(f"Paint.{number:03d}").use_fake_user = True
+        _two_material_gltf(
+            tmp_path / "three.gltf", ("Paint", "Paint", "Paint.100"), (BLUE, RED, BLUE)
+        )
+        _two_material_gltf(tmp_path / "one.gltf", ("Paint.100",), (RED,))
+        result = _build(kin, builder, tmp_path, {"base": ["three.gltf"], "tool": ["one.gltf"]})
+        used = _used(result)
+        assert len(used) == 4, sorted(m.name for m in used)
+
+    def test_a_finish_made_twice_for_vertex_colours_is_never_merged_by(
+        self, kin, builder, tmp_path, clean_scene
+    ):
+        """The importer makes "Paint" once for a triangle without vertex
+        colours and once for one with, numbering the second "Paint.001"; the
+        file's own "Paint.001", alike, comes as "Paint.002". It is not "Paint"."""
+        _two_material_gltf(
+            tmp_path / "coloured.gltf", ("Paint", "Paint.001"), (BLUE, BLUE),
+            draws=[(0, False), (0, True), (1, False)],
+        )
+        result = _build(kin, builder, tmp_path, {"base": ["coloured.gltf"]})
+        used = _used(result)
+        assert len(used) == 3, sorted(m.name for m in used)
+
+    def test_gltf_names_count_each_material_the_importer_makes(self, meshes, tmp_path):
+        """Once per entry and way it's drawn, with vertex colours or without;
+        once per variant a primitive names, when the file doesn't declare its
+        variants; and a "DefaultMaterial" for vertex colours with no material."""
+        _two_material_gltf(
+            tmp_path / "made.gltf", ("Paint", "Rubber", "Steel"),
+            draws=[(0, False), (0, True), (1, True), (None, True), (2, False)],
+        )
+        made = json.loads((tmp_path / "made.gltf").read_text(encoding="utf-8"))
+        made["meshes"][0]["primitives"][2]["extensions"] = {
+            "KHR_materials_variants": {"mappings": [{"material": 1, "variants": [0]}]}
+        }
+        (tmp_path / "made.gltf").write_text(json.dumps(made), encoding="utf-8")
+        assert meshes.material_names(tmp_path / "made.gltf") == {
+            "Paint": 2, "Rubber": 2, "Steel": 1, "DefaultMaterial": 1
+        }
+        made["extensions"] = {"KHR_materials_variants": {"variants": [{"name": "v"}]}}
+        (tmp_path / "made.gltf").write_text(json.dumps(made), encoding="utf-8")
+        assert meshes.material_names(tmp_path / "made.gltf")["Rubber"] == 1, (
+            "declared, the variant's is the one already made for that drawing"
+        )
 
     def test_gltf_variant_records_follow_the_merge(self, materials, clean_scene):
         """The importer's record of a slot's default, and of a variant's, point

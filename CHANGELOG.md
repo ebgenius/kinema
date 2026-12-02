@@ -218,7 +218,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   across a robot's links when their files gave them the same name, read from the file, so
   Blender's `URBlue.003` is the file's `URBlue`, and their settings, nodes and pictures
   match. Recolouring one recolours the robot. A name a file gave that ends in digits, as
-  `Paint.100`, is kept. Two robots imported into one file keep their own.
+  `Paint.100`, is kept. Materials a file gives one name, or that the glTF importer makes
+  twice for vertex colours, stay apart. Two robots imported into one file keep their own.
 - **The TCP bone is the Tool bone** (#103). A robot imported now has a bone, and a bone
   collection, called Tool, and the sidebar and messages say tool where they said TCP:
   Edit Tool…, Create Tool, Move Tool to Active Bone. A rig saved before keeps its TCP

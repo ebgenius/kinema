@@ -317,21 +317,61 @@ def _gltf_json(path: Path) -> dict:
     return json.loads(data[20:20 + length].decode("utf-8"))
 
 
+def _objects(value, what: str) -> list[dict]:
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise UnreadableNames(f"its {what} are not a list of objects")
+    return value
+
+
+def _get(value, key):
+    return value.get(key) if isinstance(value, dict) else None
+
+
 def _gltf_names(path: Path) -> Counter:
-    # One material per entry, named as the entry is, or, if it has no name, as
-    # Blender's importer names it, "Material_<index>": a name can repeat, and
-    # the file's own names can match those.
+    # Each material Blender's importer makes, by the name it makes it under: an
+    # entry's own, or, if it has none, "Material_<index>". It makes an entry's
+    # material once for the primitives without vertex colours and once for
+    # those with, and, in a file whose root doesn't declare its material
+    # variants, once more for each variant a primitive names. A primitive with
+    # vertex colours and no material gets a "DefaultMaterial" per instance of
+    # its mesh. A name can repeat, and the file's own names can match those.
     document = _gltf_json(path)
     if not isinstance(document, dict):
         raise UnreadableNames("its JSON is not an object")
-    materials = document.get("materials", [])
-    if not isinstance(materials, list) or not all(isinstance(m, dict) for m in materials):
-        raise UnreadableNames("its materials are not a list of objects")
-    names = (
-        f"Material_{index}" if material.get("name") is None else material["name"]
-        for index, material in enumerate(materials)
-    )
-    return Counter(name for name in names if isinstance(name, str) and name)
+    materials = _objects(document.get("materials", []), "materials")
+    root = document.get("extensions")
+    declared = isinstance(root, dict) and "KHR_materials_variants" in root
+    nodes = _objects(document.get("nodes", []), "nodes")
+    made: dict[int, set] = {}
+    names = Counter()
+    for number, mesh in enumerate(_objects(document.get("meshes", []), "meshes")):
+        primitives = _objects(mesh.get("primitives", []), "mesh primitives")
+        defaults = False
+        for primitive in primitives:
+            attributes = primitive.get("attributes")
+            coloured = isinstance(attributes, dict) and "COLOR_0" in attributes
+            if primitive.get("material") is None:
+                defaults |= coloured
+            else:
+                made.setdefault(primitive["material"], set()).add(coloured)
+            mappings = _get(_get(primitive.get("extensions"), "KHR_materials_variants"), "mappings")
+            for mapping in mappings if isinstance(mappings, list) else ():
+                if _get(mapping, "material") is not None:
+                    key = coloured if declared else object()  # made anew each time
+                    made.setdefault(mapping["material"], set()).add(key)
+        if defaults:
+            # A mesh is made once unless its nodes skin or morph it differently:
+            # then at most once per node.
+            users = [node for node in nodes if node.get("mesh") == number]
+            varied = any("targets" in primitive for primitive in primitives) or any(
+                "skin" in node for node in users
+            )
+            names["DefaultMaterial"] += max(1, len(users)) if varied else 1
+    for index, material in enumerate(materials):
+        name = f"Material_{index}" if material.get("name") is None else material["name"]
+        if isinstance(name, str) and name:
+            names[name] += max(1, len(made.get(index, ())))
+    return names
 
 
 def _mtl_libraries(path: Path, line: str) -> list[Path]:
