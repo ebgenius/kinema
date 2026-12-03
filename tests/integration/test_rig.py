@@ -873,7 +873,7 @@ class TestGltfMeshes:
         placed = '<origin xyz="0.3 -0.1 0.2" rpy="0.4 0 0.7"/>'
         visuals = "".join(
             f'<visual name="keyed_{kind}">{placed}<geometry>'
-            f'<mesh filename="keyed.{kind}" scale="1.5 1.5 1.5"/></geometry></visual>'
+            f'<mesh filename="keyed.{kind}" scale="2 1 1.5"/></geometry></visual>'
             for kind in ("stl", "glb")
         )
         path = tmp_path / "keyed.urdf"
@@ -1433,6 +1433,131 @@ class TestMeshesAtFileOrigin:
         bpy.context.view_layer.update()
         for name, obj in meshes.items():
             assert np.allclose(_np4(obj.matrix_world), before[name], atol=1e-6), name
+
+
+def _skewed_rig(kin, builder, addon, folder, scale):
+    """A one-link rig with an ``.stl`` under a turned visual origin and a
+    ``<mesh scale>`` of ``scale``, whose undoing skews. Returns the build, the
+    mesh object, and the mesh's points as written."""
+    import bpy
+
+    yourdfpy = pytest.importorskip("yourdfpy")
+    resolve = importlib.import_module(f"{addon.__name__}.io.resolve")
+    scene = bpy.context.scene
+    obj = bpy.data.objects.new("skewed", _painted("skewed"))
+    scene.collection.objects.link(obj)
+    for other in scene.objects:
+        other.select_set(other is obj)
+    bpy.ops.wm.stl_export(
+        filepath=str(folder / "skewed.stl"), export_selected_objects=True,
+        forward_axis="Y", up_axis="Z", global_scale=1.0,
+    )
+    written = np.array([tuple(v.co) for v in obj.data.vertices])
+    mesh = obj.data
+    bpy.data.objects.remove(obj)
+    bpy.data.meshes.remove(mesh)
+
+    path = folder / "skewed.urdf"
+    path.write_text(
+        '<robot name="skewed"><link name="base"><visual name="skewed">'
+        '<origin xyz="0.3 -0.1 0.2" rpy="0.4 0 0.7"/>'
+        f'<geometry><mesh filename="skewed.stl" scale="{scale}"/></geometry>'
+        "</visual></link></robot>"
+    )
+    model = kin.model_from_urdf(yourdfpy.URDF.load(str(path)), resolve.make_mesh_resolver(path))
+    result = builder.build_rig(model, builder.RigBuildOptions())
+    assert not result.warnings, f"visuals failed to load: {result.warnings}"
+    (skewed,) = result.mesh_objects
+    return result, skewed, written
+
+
+def _assert_same_points(points, expected, tolerance=1e-5):
+    apart = np.linalg.norm(points[:, None, :] - expected[None, :, :], axis=-1)
+    assert apart.min(axis=1).max() < tolerance, apart.min(axis=1).max()
+    assert apart.min(axis=0).max() < tolerance, apart.min(axis=0).max()
+
+
+class TestMeshesAtFileOriginSkewed:
+    """A ``<mesh scale>`` that differs per axis, under a turned ``<visual><origin>``.
+
+    Undoing the two skews, and an object's transform can't skew: it holds a
+    location, a rotation and a scale. Set to the inverse of the bake, Blender
+    kept the nearest of those, 0.118 m away from the file's coordinates here.
+    """
+
+    SCALES = ("2 1 1.5", "-2 1 1.5")
+
+    @pytest.fixture(params=SCALES)
+    def skewed(self, request, kin, builder, addon, tmp_path, clean_scene):
+        return _skewed_rig(kin, builder, addon, tmp_path, request.param)
+
+    def test_it_lands_on_the_files_coordinates(self, skewed, addon):
+        result, obj, written = skewed
+        pose = importlib.import_module(f"{addon.__name__}.ops.pose")
+        assert pose.set_meshes_at_file_origin(result.armature_object, True) == (1, 0)
+        assert pose.PROP_FILE_ORIGIN_SKEW in obj, "precondition: the transform can't hold it"
+        _assert_same_points(_shown_points(obj), written)
+
+    def test_unticking_puts_it_back_as_built(self, skewed, addon):
+        """On the rig where it was, and its geometry as the build left it."""
+        import bpy
+
+        result, obj, _ = skewed
+        pose = importlib.import_module(f"{addon.__name__}.ops.pose")
+        rig = result.armature_object
+        bpy.context.view_layer.update()
+        shown, built = _shown_points(obj), np.array([tuple(v.co) for v in obj.data.vertices])
+
+        rig.kinema_meshes_at_file_origin = True
+        bpy.context.view_layer.update()
+        assert pose.PROP_FILE_ORIGIN_SKEW in obj
+        rig.kinema_meshes_at_file_origin = False
+        bpy.context.view_layer.update()
+
+        assert pose.PROP_FILE_ORIGIN_SKEW not in obj
+        _assert_same_points(_shown_points(obj), shown)
+        assert np.abs(np.array([tuple(v.co) for v in obj.data.vertices]) - built).max() < 1e-6
+
+    def test_ticking_twice_skews_it_once(self, skewed, addon):
+        result, obj, written = skewed
+        pose = importlib.import_module(f"{addon.__name__}.ops.pose")
+        pose.set_meshes_at_file_origin(result.armature_object, True)
+        pose.set_meshes_at_file_origin(result.armature_object, True)
+        _assert_same_points(_shown_points(obj), written)
+
+    def test_reset_meshes_puts_it_back_as_built(self, skewed, addon):
+        import bpy
+
+        result, obj, _ = skewed
+        pose = importlib.import_module(f"{addon.__name__}.ops.pose")
+        rig = result.armature_object
+        bpy.context.view_layer.update()
+        shown = _shown_points(obj)
+        pose.set_meshes_at_file_origin(rig, True)
+        bpy.context.view_layer.objects.active = rig
+
+        assert bpy.ops.kinema.reset_link_meshes() == {"FINISHED"}
+        assert pose.PROP_FILE_ORIGIN_SKEW not in obj
+        _assert_same_points(_shown_points(obj), shown)
+
+    def test_it_waits_for_edit_mode_to_end(self, skewed, addon):
+        """Edit Mode writes its own copy of the geometry back on leaving, over
+        whatever was put into the mesh meanwhile."""
+        import bpy
+
+        result, obj, _ = skewed
+        rig = result.armature_object
+        bpy.context.view_layer.update()
+        shown = _shown_points(obj)
+        bpy.context.view_layer.objects.active = obj
+        bpy.ops.object.mode_set(mode="EDIT")
+        try:
+            assert bpy.ops.kinema.meshes_to_file_origin(rig=rig.name, enabled=True) == {
+                "CANCELLED"
+            }
+        finally:
+            bpy.ops.object.mode_set(mode="OBJECT")
+        _assert_same_points(_shown_points(obj), shown)
 
 
 class TestLinkMeshRestore:

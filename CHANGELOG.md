@@ -293,6 +293,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Meshes at File Origin misplaced a mesh with a non-uniform scale under a turned
+  origin** (#183). Undoing a `<mesh scale>` that differs per axis under a turned
+  `<visual><origin>` skews, and an object's location, rotation and scale can't. What they
+  can't hold now goes into the mesh, shape keys and all, and turning File Origin off or
+  **Reset Meshes** takes it back out. Since it can change a mesh's geometry, File Origin
+  now waits for Edit Mode on a link mesh to end.
 - **A link mesh with shape keys was shown away from its visual origin** (#181). The
   builder moves a mesh's `<visual><origin>`, `<mesh scale>` and the file's own correction
   into its geometry, but left its shape keys where the file put them, and Blender draws

@@ -168,12 +168,23 @@ class KINEMA_OT_reset_link_meshes(KinemaRigOperator):
                 self.report({"INFO"}, "This rig has no link meshes")
             return {"CANCELLED"}
 
+        skewed = [obj for obj in _editing(rig) if PROP_FILE_ORIGIN_SKEW in obj]
+        if skewed:
+            self.report(
+                {"WARNING"},
+                f"Leave Edit Mode on '{skewed[0].name}' first: resetting it "
+                f"changes its geometry, which Edit Mode would write over",
+            )
+            return {"CANCELLED"}
+
         moved = 0
         for obj in meshes:
             rest = builder.link_rest_matrix(obj)
             if rest is None:
                 continue
-            if _restore_basis(obj, rest):
+            # Its geometry back as built too, if File Origin skewed it.
+            unskewed = _unskew(obj)
+            if _restore_basis(obj, rest) or unskewed:
                 moved += 1
 
         context.view_layer.update()
@@ -199,6 +210,12 @@ def set_meshes_at_file_origin(rig, enabled: bool) -> tuple[int, int]:
     which is why it is a mode to export from and then leave, not one to
     animate in. Returns ``(moved, skipped)``; skipped counts rigs imported
     before the bake was recorded, for which the file's coordinates are gone.
+
+    An object's transform is a location, a rotation and a scale, and can't
+    skew. The inverse of the bake skews where a ``<mesh scale>`` that differs
+    per axis sits under a turned ``<visual><origin>``; whatever of it the
+    transform can't hold goes into the mesh, and is recorded so that turning
+    this off takes it back out.
     """
     moved = skipped = 0
     for obj in builder.link_meshes(rig):
@@ -208,15 +225,74 @@ def set_meshes_at_file_origin(rig, enabled: bool) -> tuple[int, int]:
         if target is None:
             skipped += 1
             continue
-        _clear_deltas(obj)
+        _unskew(obj)
         if enabled:
-            # World, not a basis: the point is where the vertices land in the
-            # scene, because that is what an exporter writes.
-            obj.matrix_world = target.inverted_safe()
+            # Where the vertices land in the scene is the point, because that
+            # is what an exporter writes: the world matrix is the bake undone.
+            wanted = _parent_matrix(obj).inverted_safe() @ target.inverted_safe()
+            _clear_deltas(obj)
+            obj.matrix_basis = wanted
+            # Read back what the channels kept; the rest goes into the mesh.
+            _skew(obj, obj.matrix_basis.inverted_safe() @ wanted)
         else:
+            _clear_deltas(obj)
             obj.matrix_basis = target
         moved += 1
     return moved, skipped
+
+
+def _parent_matrix(obj) -> Matrix:
+    """What ``obj.matrix_basis`` is multiplied by to place it in the world.
+
+    From the parent as posed, not from ``obj.matrix_world``, which is stale
+    until the depsgraph next runs. A bone parent places its children at the
+    bone's tail.
+    """
+    parent = obj.parent
+    if parent is None:
+        return Matrix.Identity(4)
+    if obj.parent_type == "BONE" and parent.pose and obj.parent_bone in parent.pose.bones:
+        bone = parent.pose.bones[obj.parent_bone]
+        tail = Matrix.Translation((0.0, bone.bone.length, 0.0))
+        return parent.matrix_world @ bone.matrix @ tail @ obj.matrix_parent_inverse
+    return parent.matrix_world @ obj.matrix_parent_inverse
+
+
+#: What Meshes at File Origin put into a link mesh's geometry because its
+#: transform couldn't hold it, as 16 floats, row by row. Absent when nothing was.
+PROP_FILE_ORIGIN_SKEW = "kinema_file_origin_skew"
+
+
+def _skew(obj, skew: Matrix) -> None:
+    """Put ``skew`` into the mesh, shape keys and all, and record it. Nothing
+    when it is no change."""
+    if _matrices_match(skew, Matrix.Identity(4), tolerance=1e-5):
+        return
+    obj.data.transform(skew, shape_keys=True)
+    if skew.to_3x3().determinant() < 0.0:
+        obj.data.flip_normals()
+    obj[PROP_FILE_ORIGIN_SKEW] = [skew[row][col] for row in range(4) for col in range(4)]
+
+
+def _unskew(obj) -> bool:
+    """Take back out of the mesh what :func:`_skew` put in. True if there was any."""
+    stored = obj.get(PROP_FILE_ORIGIN_SKEW)
+    if stored is None:
+        return False
+    del obj[PROP_FILE_ORIGIN_SKEW]
+    if len(stored) != 16:
+        return False
+    skew = Matrix([[float(stored[row * 4 + col]) for col in range(4)] for row in range(4)])
+    obj.data.transform(skew.inverted_safe(), shape_keys=True)
+    if skew.to_3x3().determinant() < 0.0:
+        obj.data.flip_normals()
+    return True
+
+
+def _editing(rig) -> list:
+    """The rig's link meshes in Edit Mode, which keeps its own copy of the
+    geometry and writes it back over any change made to the mesh meanwhile."""
+    return [obj for obj in builder.link_meshes(rig) if obj.mode == "EDIT"]
 
 
 class KINEMA_OT_meshes_to_file_origin(Operator):
@@ -269,6 +345,14 @@ class KINEMA_OT_meshes_to_file_origin(Operator):
             if rig is None:
                 self.report({"WARNING"}, "No Kinema rig to move")
                 return {"CANCELLED"}
+        editing = _editing(rig)
+        if editing:
+            self.report(
+                {"WARNING"},
+                f"Leave Edit Mode on '{editing[0].name}' first: this can change "
+                f"the meshes' geometry, which Edit Mode would write over",
+            )
+            return {"CANCELLED"}
         moved, skipped = set_meshes_at_file_origin(rig, self.enabled)
         context.view_layer.update()
 
