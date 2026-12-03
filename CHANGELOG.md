@@ -293,6 +293,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A link mesh with shape keys was shown away from its visual origin** (#181). The
+  builder moves a mesh's `<visual><origin>`, `<mesh scale>` and the file's own correction
+  into its geometry, but left its shape keys where the file put them, and Blender draws
+  the mesh its shape keys make. A glTF morph target comes in as shape keys. They are now
+  moved with it, so the mesh lands where the same mesh as `.stl` does, and **Meshes at
+  File Origin** puts it back in the file's coordinates.
 - **COLLADA and URDF colours were grey in Solid view** (#106). The materials Kinema makes
   for a `.dae` file and for a URDF `<color>` set their node colour but not the viewport
   colour, which is what Solid view draws. Both are now set, as the glTF and OBJ importers

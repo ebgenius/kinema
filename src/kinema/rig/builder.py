@@ -857,7 +857,9 @@ def _bake_local_transform(
     local = origin @ Matrix.Diagonal(factors).to_4x4() @ correction
     if local == Matrix.Identity(4):
         return local
-    obj.data.transform(local)
+    # Shape keys too: a glTF morph target comes in as them, and Blender draws
+    # the mesh they make, which would otherwise stay where the file put it.
+    obj.data.transform(local, shape_keys=True)
     # A negative determinant mirrors the mesh -- a negative <mesh scale>, which
     # symmetric robots use to reuse one file for a left and a right part.
     # Mirroring reverses winding, so the normals have to come back with it.
