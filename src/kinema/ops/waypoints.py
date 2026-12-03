@@ -69,7 +69,7 @@ from __future__ import annotations
 import hashlib
 import math
 import uuid
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import bpy
 import numpy as np
@@ -88,20 +88,24 @@ from bpy.types import Operator, PropertyGroup
 from mathutils import Matrix
 
 from ..rig import builder, motion_check
+from ..rig.velocity import frames_along
 from ..rig.waypoints import (
     MADE_HOLD,
     MOVE_JOINT,
     MOVE_LINEAR,
+    RESOLVE,
     MotionsOverlap,
     Plan,
     WaypointError,
+    clashes,
+    push_back_timed,
     spans,
 )
 from ..rig.waypoints import (
     plan as plan_motions,
 )
 from ..solver import branches, manager, numpy_backend
-from ..solver.chain import chain_from_rig
+from ..solver.chain import chain_from_rig, mimic_rules
 from ..ui.panel import active_rig
 from . import collision as collision_ops
 from . import references, strips, velocity
@@ -400,22 +404,9 @@ def job_plan(rig):
     is written to it isn't saved with the file, so its job is read from its
     waypoints' frames and moves, as it was saved.
     """
-    convert_saved_before_motions(rig)
-    for waypoint in rig.kinema_waypoints:
-        refused = refusal(rig, waypoint)
-        if refused is not None:
-            raise WaypointError(refused)
+    notes = prepare_job(rig)
     if rig.kinema_job_version < JOB_VERSION:
         return Plan(spans=spans(rig.kinema_waypoints), notes=[])
-    notes = []
-    if rig.library is None:
-        # A marker parented elsewhere by hand moved its waypoint's frame of
-        # reference, and a deleted object took its waypoints' with it: their
-        # fields and stored records catch up here.
-        for waypoint in rig.kinema_waypoints:
-            note = references.sync(rig, waypoint)
-            if note:
-                notes.append(note)
     if len(rig.kinema_motions) and rig.kinema_unconverted and rig.library is None:
         # Motions made since say more than why the old job made none. Written
         # only then, and not to a rig linked from a library, where it isn't kept.
@@ -441,6 +432,29 @@ def job_plan(rig):
         raise type(exc)(f"{exc}, with {moved} as its NLA strip was moved") from exc
     job.notes[:0] = notes + retimed
     return replace(job, retimes=retimes)
+
+
+def prepare_job(rig) -> list[str]:
+    """Catch ``rig``'s waypoints up before its job is planned, as every operator
+    that plans one does: a rig saved before motions converted, and each
+    waypoint's frame of reference caught up with where its marker is parented.
+    Returns a note for each caught up; raises :class:`WaypointError` for a
+    marker no operator can place (:func:`refusal`)."""
+    convert_saved_before_motions(rig)
+    for waypoint in rig.kinema_waypoints:
+        refused = refusal(rig, waypoint)
+        if refused is not None:
+            raise WaypointError(refused)
+    notes = []
+    if rig.kinema_job_version >= JOB_VERSION and rig.library is None:
+        # A marker parented elsewhere by hand moved its waypoint's frame of
+        # reference, and a deleted object took its waypoints' with it: their
+        # fields and stored records catch up here.
+        for waypoint in rig.kinema_waypoints:
+            note = references.sync(rig, waypoint)
+            if note:
+                notes.append(note)
+    return notes
 
 
 def refusal(rig, waypoint) -> str | None:
@@ -938,6 +952,351 @@ def _waypoint_at(rig, index: int):
 
 
 # --------------------------------------------------------------------------
+# resolving overlaps
+# --------------------------------------------------------------------------
+def _as_played(rig) -> tuple[list, list]:
+    """The rig's motions, with any retimed in the NLA editor standing in at the
+    frames their strips play, and those retimes (``strips.catch_up``). Nothing
+    is written."""
+    motions = list(rig.kinema_motions)
+    _, retimes = strips.catch_up(rig)
+    for motion, frames, _ in retimes:
+        motions[motions.index(motion)] = strips.Retimed(motion, frames)
+    return motions, retimes
+
+
+def job_clashes(rig) -> list[tuple]:
+    """``(earlier, later)`` for each motion the job is refused for by its frames
+    (``rig/waypoints.clashes``), at the frames it plays. Read only: for the panel,
+    which looks at the strips only where one can retime a motion."""
+    if len(getattr(rig, "kinema_motions", ())) < 2:
+        return []
+    if strips.may_retime(rig):
+        return clashes(_as_played(rig)[0])
+    return clashes(rig.kinema_motions)
+
+
+def clash_text(before, motion) -> str:
+    """One clash, as the panel names it."""
+    if int(motion.frame_start) < int(before.frame_end):
+        return f"'{before.name}' and '{motion.name}' overlap"
+    return f"'{motion.name}' leaves no frames to move in after '{before.name}'"
+
+
+def _unwrapped(motion):
+    return getattr(motion, "_motion", motion)
+
+
+def _joint_move_sizer(rig, fps: float):
+    """``frames(start, end)``: how many frames a joint move from one set of joint
+    values to another takes, with no joint over its speed or acceleration limit
+    as the Motion Check measures them, keyed on Blender's default eased curve;
+    and the names of the joints that jump on the way, which no number of frames
+    smooths out. A joint with no speed limit is kept under what the check calls
+    a jump.
+
+    Mimic joints are followed along the move by the value their drivers give
+    them (``solver/chain.mimic_rules``): by their multipliers and offsets, held
+    to their limits, and reading a wrapped turn where their drivers do -- so one
+    held at a limit part-way counts as fast as it goes before it stops. Every
+    joint is found by its bone, so an external axis named as a renamed joint
+    once was doesn't stand in for it."""
+    joints = check_joints(rig)
+    at = {pb.name: i for i, pb in enumerate(builder.joint_bones(rig))}
+    steps_to = mimic_rules(rig)
+    rules = []  # For each moving bone: the keyed joint it reads, and the steps.
+    for pose_bone in builder.moving_bones(rig):
+        if pose_bone.name in at:
+            rules.append((at[pose_bone.name], ()))
+        else:
+            root, steps = steps_to(pose_bone.bone)
+            rules.append((at.get(root), steps))
+    speeds = [
+        joint.velocity
+        or (motion_check.JUMP_PRISMATIC if joint.prismatic else motion_check.JUMP_REVOLUTE) * fps
+        for joint in joints
+    ]
+    accelerations = [joint.acceleration for joint in joints]
+    def follower(steps):
+        if not steps:
+            return None
+        last = steps[-1]
+
+        def follow(value: float) -> float:
+            for step in steps:
+                value = step(value)
+            if _turns_in_range(last):
+                # Held around the circle, it can read a whole turn from where
+                # it stands: the turn that puts it in its range is the one shown.
+                middle = 0.5 * (last.lower + last.upper)
+                value -= 2.0 * math.pi * round((value - middle) / (2.0 * math.pi))
+            return value
+
+        return follow
+
+    follows = [follower(steps) for _, steps in rules]
+    most = [math.prod(abs(step.multiplier) for step in steps) for _, steps in rules]
+
+    def frames(start, end) -> tuple[int, list[str]]:
+        paths = [
+            None if index is None or index >= min(len(start), len(end))
+            else (float(start[index]), float(end[index]), follow, fastest)
+            for (index, _), follow, fastest in zip(rules, follows, most, strict=True)
+        ]
+        found, jumped = frames_along(paths, speeds, accelerations, fps)
+        return found, [joints[i].name for i in jumped]
+
+    return frames
+
+
+def _turns_in_range(step) -> bool:
+    """Whether a mimic step is a turn held to a range of less than a whole one."""
+    return (
+        step.is_revolute
+        and math.isfinite(step.lower)
+        and math.isfinite(step.upper)
+        and step.upper - step.lower < 2.0 * math.pi
+    )
+
+
+def _joint_move_frames(rig, fps: float):
+    """How many frames a joint move between two waypoints takes, by their uids,
+    from the joint values each was taught at (see :func:`_joint_move_sizer`)."""
+    sizer = _joint_move_sizer(rig, fps)
+
+    def frames(start_uid: str, end_uid: str) -> int:
+        start, end = waypoint_by_uid(rig, start_uid), waypoint_by_uid(rig, end_uid)
+        if start is None or end is None:
+            return 1  # The job is refused for it, with why.
+        dof = min(int(start.dof), int(end.dof))
+        return sizer(list(start.q)[:dof], list(end.q)[:dof])[0]
+
+    return frames
+
+
+@dataclass(frozen=True)
+class Keyed:
+    """What Generate Motion keys a job from, once nothing refuses it: where its
+    waypoints are on each frame (``placement``), the waypoints whose markers
+    moved and the joint values found there (``followed``), the linear moves'
+    turns and limits (see :func:`settle_configurations`), and the joint values
+    at each waypoint and visit (``changed``: see :func:`values_at`)."""
+
+    placement: object
+    followed: list
+    turned: list
+    limited: list
+    changed: dict
+
+
+def keyed_job(context, rig, plan) -> tuple[Keyed | None, Outcome | None]:
+    """What Generate Motion keys ``plan`` from, and None; or None, and why it
+    refuses the job. Writes nothing: Resolve Overlaps asks the same before it
+    moves anything, so it never moves a job Generate would refuse."""
+    # Where every waypoint is on every frame of the job, for those taught
+    # relative to an object that moves: see ops/references.py.
+    placement = place_job(context, rig, plan)
+
+    needs_ik = any(keyed_as(span, placement) == MOVE_LINEAR for span in plan)
+    ik_name = ik_bone_name(rig)
+    if needs_ik and ik_name is None:
+        moving = [
+            span.label
+            for span in plan
+            if span.move != MOVE_LINEAR and needs_tracking(span, placement)
+        ]
+        if moving:
+            names = ", ".join(f"'{name}'" for name in moving)
+            return None, Outcome(
+                False,
+                "ERROR",
+                f"{names}: held on an object that moves, which the tool can only "
+                f"follow with an IK target; add one",
+            )
+        return None, Outcome(
+            False,
+            "ERROR",
+            "Linear moves need an IK target; add one, or set those motions to Joint",
+        )
+    # The marker is the waypoint: one dragged since teaching takes every
+    # move to and from it along, and one relative to an object goes where
+    # the object is on each frame the job is there. Its joints are found
+    # there before anything is checked or written, and the checks below see
+    # them.
+    unreachable, followed, visits = follow_markers(rig, plan, placement)
+    if unreachable:
+        names = ", ".join(f"'{name}'" for name in unreachable)
+        return None, Outcome(
+            False,
+            "ERROR",
+            f"{names}: the robot can't follow the marker there from the "
+            f"configuration it was taught in. Move the marker back, or pose "
+            f"the robot there and press Update",
+        )
+    changed = {waypoint.as_pointer(): values for waypoint, values in followed}
+    changed.update(visits)
+    refused, turned, shared, limited, changed = (
+        settle_configurations(rig, plan, changed, placement)
+        if needs_ik
+        else ([], [], [], [], changed)
+    )
+    if shared:
+        names = ", ".join(f"'{name}'" for name in shared)
+        return None, Outcome(
+            False,
+            "ERROR",
+            f"{names}: linear moves arrive there a whole turn apart, and a "
+            f"waypoint keeps one turn for every move that uses it. Teach a "
+            f"waypoint for each, or make one of the moves a joint move",
+        )
+    if refused:
+        names = ", ".join(f"'{name}'" for name in refused)
+        return None, Outcome(
+            False,
+            "ERROR",
+            f"{names}: taught in a different configuration from the waypoint "
+            f"before, and a linear move can't change configuration. Make it a "
+            f"joint move, or re-teach one of the two",
+        )
+    return Keyed(placement, followed, turned, limited, changed), None
+
+
+#: How many times Resolve Overlaps sizes its joint moves again from the values
+#: Generate Motion would key at the frames found, before it gives up. Only a
+#: waypoint on an object that moves meets the job elsewhere at other frames;
+#: the rest settle on the second round.
+SIZING_ROUNDS = 8
+
+
+class _Refused(Exception):
+    """Why Resolve Overlaps moves nothing, from inside its timing."""
+
+
+class KINEMA_OT_resolve_overlaps(KinemaWaypointOperator):
+    bl_idname = "kinema.resolve_overlaps"
+    bl_label = RESOLVE
+    bl_description = (
+        "Move each motion that starts before the one ahead of it ends later, with "
+        "every motion after it, so they run one after another, each as long as it "
+        "was. Where one starts at another waypoint, leave frames for a joint move "
+        "across, as many as its joints' speed and acceleration limits need"
+    )
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        return reported(self, resolve_overlaps(context, active_rig(context)))
+
+
+def resolve_overlaps(context, rig) -> Outcome:
+    """Push later motions back until none overlap: what Resolve Overlaps does
+    (``rig/waypoints.push_back``). Motions retimed in the NLA editor are taken at
+    their strips' frames first, as Generate Motion takes them.
+
+    Each joint move across is sized from the joint values Generate Motion would
+    key at its ends (:func:`keyed_job`), found at the frames the push gives
+    and sized again until they agree (``rig/waypoints.push_back_timed``): a
+    marker dragged since teaching, or a waypoint on an object, keys other values
+    than those taught. Nothing changes
+    where none overlap, or where the job would still be refused."""
+    if rig.library is not None:
+        return Outcome(
+            False, "ERROR",
+            "This robot is linked from a library: its motions can only be changed "
+            "in the file it comes from",
+        )
+    try:
+        prepare_job(rig)  # As Generate Motion starts, so it sees what Generate does.
+    except WaypointError as exc:
+        return Outcome(False, "ERROR", f"{exc}. Nothing was moved")
+    motions, retimes = _as_played(rig)
+    fps = scene_fps(context.scene)
+    sizer, taught = _joint_move_sizer(rig, fps), _joint_move_frames(rig, fps)
+    at = {id(motion): i for i, motion in enumerate(motions)}
+
+    def planned(pushed):
+        laid = list(motions)
+        for motion, frames in pushed.moved:
+            laid[at[id(motion)]] = strips.Retimed(_unwrapped(motion), frames)
+        return plan_motions(laid, rig.kinema_waypoints)
+
+    def as_generated(job):
+        """The values Generate keys on ``job``; refused wherever Generate
+        refuses it, for the same reason (:func:`keyed_job`)."""
+        keyed, failed = keyed_job(context, rig, job.spans)
+        if keyed is None:
+            raise _Refused(f"Generate Motion would refuse the job: {failed.message}")
+        return keyed.changed
+
+    jumping = {}  # By the motion a joint move leads into: joints that jump on it.
+
+    def measure(pushed) -> dict:
+        """What each joint move across needs, from the values Generate keys."""
+        job = planned(pushed)
+        changed = as_generated(job)
+        across = {(span.start_frame, span.end_frame): span for span in job.spans}
+        needed = {}
+        jumping.clear()
+        for _, motion, (first, last) in pushed.joint_moves:
+            span = across[(first, last)]  # plan() lays the joint move there.
+            needed[id(motion)], jumping[id(motion)] = sizer(
+                values_at(rig, span.start, first, changed)[: span.start.dof],
+                values_at(rig, span.end, last, changed)[: span.end.dof],
+            )
+        return needed
+
+    try:
+        pushed = push_back_timed(
+            motions, lambda before, motion: taught(before.end, motion.start), measure,
+            SIZING_ROUNDS,
+        )
+        if pushed is None:
+            raise _Refused(
+                "The joint moves across couldn't be timed: a waypoint on an object "
+                "that moves is met somewhere else at each try"
+            )
+        if not pushed.moved:
+            return Outcome(False, "INFO", "No motions overlap")
+        # Measured already where a joint move was timed, but not where none was.
+        as_generated(planned(pushed))
+    except (WaypointError, _Refused) as exc:
+        return Outcome(False, "ERROR", f"{exc}. Nothing was moved")
+    last_frame = bpy.types.Scene.bl_rna.properties["frame_current"].hard_max - 1
+    for motion, (first, last) in pushed.moved:
+        if last > last_frame:
+            return Outcome(
+                False, "ERROR",
+                f"'{_unwrapped(motion).name}' would be moved to frames {first}-{last}, "
+                f"past {last_frame}, the last frame a motion can end on. Nothing "
+                f"was moved",
+            )
+    strips.retime(rig, retimes)
+    for motion, (first, last) in pushed.moved:
+        motion = _unwrapped(motion)
+        motion.frame_start, motion.frame_end = first, last
+    message = "Moved " + ", ".join(
+        f"'{_unwrapped(motion).name}' to frames {first}-{last}"
+        for motion, (first, last) in pushed.moved
+    )
+    level = "INFO"
+    for before, motion, (first, last) in pushed.joint_moves:
+        start, end = waypoint_by_uid(rig, before.end), waypoint_by_uid(rig, motion.start)
+        message += (
+            f". The joint move from '{start.name}' to '{end.name}' takes frames "
+            f"{first}-{last}, as few as keep its joints within their speed and "
+            f"acceleration limits, keyed on Blender's default eased curve"
+        )
+        jumped = jumping.get(id(motion))
+        if jumped:
+            level = "WARNING"
+            names = ", ".join(f"'{name}'" for name in jumped)
+            verb = "jumps" if len(jumped) == 1 else "jump"
+            message += (
+                f"; {names} {verb} on the way, where a mimic's driver flips it over, "
+                f"which no number of frames smooths out: Check Motion flags it"
+            )
+    return Outcome(True, level, message)
+
+
+# --------------------------------------------------------------------------
 # generating the motion
 # --------------------------------------------------------------------------
 class KINEMA_OT_generate_motion(KinemaWaypointOperator):
@@ -960,71 +1319,13 @@ def generate_job(context, rig) -> Outcome:
     if job is None:
         return failed
     plan = job.spans
-    # Where every waypoint is on every frame of the job, for those taught
-    # relative to an object that moves: see ops/references.py.
-    placement = place_job(context, rig, plan)
-
-    needs_ik = any(keyed_as(span, placement) == MOVE_LINEAR for span in plan)
-    ik_name = ik_bone_name(rig)
-    if needs_ik and ik_name is None:
-        moving = [
-            span.label
-            for span in plan
-            if span.move != MOVE_LINEAR and needs_tracking(span, placement)
-        ]
-        if moving:
-            names = ", ".join(f"'{name}'" for name in moving)
-            return Outcome(
-                False,
-                "ERROR",
-                f"{names}: held on an object that moves, which the tool can only "
-                f"follow with an IK target; add one",
-            )
-        return Outcome(
-            False,
-            "ERROR",
-            "Linear moves need an IK target; add one, or set those motions to Joint",
-        )
-    # The marker is the waypoint: one dragged since teaching takes every
-    # move to and from it along, and one relative to an object goes where
-    # the object is on each frame the job is there. Its joints are found
-    # there before anything is checked or written, and the checks below see
-    # them.
-    unreachable, followed, visits = follow_markers(rig, plan, placement)
-    if unreachable:
-        names = ", ".join(f"'{name}'" for name in unreachable)
-        return Outcome(
-            False,
-            "ERROR",
-            f"{names}: the robot can't follow the marker there from the "
-            f"configuration it was taught in. Move the marker back, or pose "
-            f"the robot there and press Update",
-        )
-    changed = {waypoint.as_pointer(): values for waypoint, values in followed}
-    changed.update(visits)
-    refused, turned, shared, limited, changed = (
-        settle_configurations(rig, plan, changed, placement)
-        if needs_ik
-        else ([], [], [], [], changed)
+    keyed, failed = keyed_job(context, rig, plan)
+    if keyed is None:
+        return failed
+    placement, followed, turned, limited, changed = (
+        keyed.placement, keyed.followed, keyed.turned, keyed.limited, keyed.changed
     )
-    if shared:
-        names = ", ".join(f"'{name}'" for name in shared)
-        return Outcome(
-            False,
-            "ERROR",
-            f"{names}: linear moves arrive there a whole turn apart, and a "
-            f"waypoint keeps one turn for every move that uses it. Teach a "
-            f"waypoint for each, or make one of the moves a joint move",
-        )
-    if refused:
-        names = ", ".join(f"'{name}'" for name in refused)
-        return Outcome(
-            False,
-            "ERROR",
-            f"{names}: taught in a different configuration from the waypoint "
-            f"before, and a linear move can't change configuration. Make it a "
-            f"joint move, or re-teach one of the two",
-        )
+    ik_name = ik_bone_name(rig)
     # Only now, with nothing refused: a cancelled operator leaves no undo
     # step, so a change made before a refusal could not be taken back.
     strips.retime(rig, job.retimes)
@@ -2251,6 +2552,7 @@ classes = (
     KINEMA_OT_remove_waypoint,
     KINEMA_OT_add_motion,
     KINEMA_OT_remove_motion,
+    KINEMA_OT_resolve_overlaps,
     KINEMA_OT_generate_motion,
     KINEMA_OT_check_motion,
 )

@@ -185,8 +185,16 @@ without teaching it twice, and a motion is retimed without touching the poses.
   another waypoint gets a joint move across it, and Generate Motion says so: Optimize
   Motion keeps it clear, and its speed is yours to check.
 - Motions that overlap are refused, with a warning naming both, and nothing is generated
-  until one is moved ([#133](https://github.com/ebgenius/kinema/issues/133)). So is a
-  motion that starts at another waypoint on the frame the last one ends.
+  until they don't. So is a motion that starts at another waypoint on the frame the last
+  one ends. The Motions panel names them, and **Resolve Overlaps** moves the later motion
+  later, and every motion after it with it, so they run one after another, each as long
+  as it was. Where the later one starts at another waypoint, the joint move across gets
+  as few frames as the joints' speed and acceleration limits allow, mimic joints
+  included, on Blender's default eased keys, from the joint values Generate Motion keys
+  at its ends: where a marker was dragged since teaching too. A joint with no speed limit
+  is kept under what the Motion Check calls a jump instead.
+  An overlap made by moving a strip in the NLA editor is resolved from where the strip
+  plays.
 - Removing a waypoint removes the motions to and from it. **Go To** jumps to the first
   frame the job is at the waypoint.
 - A file saved before motions opens with them: each pair of waypoints in frame order
@@ -956,6 +964,7 @@ metres), and small frozen dataclasses. A call that can't be done raises
 | `motions(rig)`, `add_motion(rig, start, end, frame_start, frame_end, move="JOINT", name=None)`, `remove_motion(rig, name)` | Moves between waypoints, by name, joint or linear, over frames of their own |
 | `add_ik_target(rig)` | The IK target linear moves are keyed on |
 | `generate(rig)`, `check(rig)` | Generate Motion and Check Motion: whether it was done, the report, and how many moves were flagged |
+| `resolve_overlaps(rig)` | Resolve Overlaps: motions that overlap moved later, one after another |
 
 A job taught, generated and checked from a script, on the arm6 test robot:
 

@@ -42,6 +42,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import numpy as np
+
 #: Largest gap, in frames, measured as an average rather than called unknown.
 MAX_GAP = 3
 
@@ -83,6 +85,98 @@ class Reading:
 def speed(now: float, before: float, frames: int, fps: float) -> float:
     """Average speed over ``frames`` frames, in units per second."""
     return abs(now - before) * fps / abs(frames)
+
+
+#: A joint move keyed at both ends on Blender's eased curve, stopping at each,
+#: is a smoothstep: fastest halfway, at 1.5 times its average speed, and
+#: accelerating hardest at its ends, 6 times its change over its duration
+#: squared.
+EASED_SPEED = 1.5
+EASED_ACCELERATION = 6.0
+
+
+def frames_to_move(changes, speeds, accelerations, fps: float) -> int:
+    """The fewest whole frames a joint move making ``changes`` takes, eased as
+    keys ease it, with no joint over its limit in ``speeds`` or
+    ``accelerations`` (None where it has none). At least one."""
+    seconds = 0.0
+    for change, speed_limit, acceleration_limit in zip(
+        changes, speeds, accelerations, strict=True
+    ):
+        change = abs(float(change))
+        seconds = max(seconds, _seconds(
+            EASED_SPEED * change, EASED_ACCELERATION * change, speed_limit, acceleration_limit
+        ))
+    return _whole_frames(seconds, fps)
+
+
+def _seconds(speed, acceleration, speed_limit, acceleration_limit) -> float:
+    """The fewest seconds a move taking ``speed`` and ``acceleration`` over one
+    second takes within the limits: speed scales as 1/T, acceleration 1/T²."""
+    seconds = 0.0
+    if speed_limit:
+        seconds = max(seconds, speed / speed_limit)
+    if acceleration_limit:
+        seconds = max(seconds, math.sqrt(acceleration / acceleration_limit))
+    return seconds
+
+
+def _whole_frames(seconds: float, fps: float) -> int:
+    # Less a hair, so a move needing exactly a whole number of frames takes no more.
+    return max(1, math.ceil(seconds * fps - 1e-9))
+
+
+#: How many steps an eased joint move is followed in, for a joint whose value
+#: isn't the one keyed: a mimic, through its drivers.
+PATH_STEPS = 400
+
+
+def frames_along(paths, speeds, accelerations, fps: float) -> tuple[int, list[int]]:
+    """The fewest whole frames a joint move takes, eased as keys ease it, with
+    no joint over its limit in ``speeds`` or ``accelerations`` (None where it
+    has none); and which joints jump on the way, by index. At least one frame.
+
+    Each of ``paths`` is None for a joint that doesn't move, or ``(start, end,
+    follow, most)``: the keyed joint it follows goes from ``start`` to ``end``,
+    ``follow(value)`` is where that puts this one -- None where it is the keyed
+    joint -- and it moves at most ``most`` times as fast as the keyed one: its
+    multipliers, all together. A followed joint is walked along the eased move
+    in :data:`PATH_STEPS`, so one held at a limit part-way counts as fast as it
+    goes before it stops, not by where it ends up.
+
+    A step faster than ``most`` allows is a jump -- a turn read wrapped, or
+    held to the other end of its range: no number of frames smooths it out, so
+    it times nothing, and is returned.
+    """
+    u = (np.arange(PATH_STEPS) + 0.5) / PATH_STEPS
+    eased_speed = 6.0 * u * (1.0 - u)  # The eased curve's slope ...
+    eased_acceleration = np.abs(6.0 - 12.0 * u)  # ... and its bend, over one second.
+    along = np.linspace(0.0, 1.0, PATH_STEPS + 1)
+    along = along * along * (3.0 - 2.0 * along)
+    seconds, jumped = 0.0, []
+    for i, path in enumerate(paths):
+        if path is None:
+            continue
+        start, end, follow, most = path
+        change = float(end) - float(start)
+        if follow is None:
+            speed, bend = EASED_SPEED * abs(change), EASED_ACCELERATION * abs(change)
+        else:
+            keyed = start + change * along
+            values = np.array([follow(float(v)) for v in keyed])
+            steps, keyed_steps = np.diff(values), np.diff(keyed)
+            # How fast this joint goes for each unit the keyed one does, step by
+            # step. A step across a limit's corner goes slower; one across a
+            # jump, a jump's worth in a step's time, far faster.
+            rate = np.abs(steps) / np.where(keyed_steps == 0.0, np.inf, np.abs(keyed_steps))
+            jump = rate > 2.0 * abs(most) + 1e-9
+            if jump.any():
+                jumped.append(i)
+            rate = np.where(jump, 0.0, rate)
+            speed = float(np.max(np.abs(rate) * abs(change) * eased_speed))
+            bend = float(np.max(np.abs(rate) * abs(change) * eased_acceleration))
+        seconds = max(seconds, _seconds(speed, bend, speeds[i], accelerations[i]))
+    return _whole_frames(seconds, fps), jumped
 
 
 def acceleration(points, fps: float) -> float:
