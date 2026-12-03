@@ -250,6 +250,52 @@ class TestNoJointMoveAcross:
         assert _frames(api, arm6) == {"out": (1, 25), "back": (10, 40)}
 
 
+class TestRefusedWhereGenerateRefuses:
+    """Nothing moves in a job Generate Motion would refuse anyway, and the
+    reason given is Generate's."""
+
+    def _overlapping(self, rig):
+        """Make 'back' overlap 'out', once Generate's refusal of the job without
+        the overlap is shown: with one, Generate is refused for that first."""
+        back = next(m for m in rig.kinema_motions if m.name == "back")
+        back.frame_start, back.frame_end = 10, 40
+
+    def _refused(self, api, rig, why):
+        report = api.resolve_overlaps(rig)
+        assert not report.done and why in report.message, report
+        assert "Nothing was moved" in report.message
+        assert _frames(api, rig) == {"out": (1, 25), "back": (10, 40)}
+
+    def test_a_linear_move_with_no_ik_target(self, api, arm6):
+        api.add_waypoint(arm6, "home", HOME)
+        api.add_waypoint(arm6, "away", AWAY)
+        api.add_motion(arm6, "home", "away", 1, 25, name="out", move="LINEAR")
+        api.add_motion(arm6, "away", "home", 30, 60, name="back")
+        generated = api.generate(arm6)
+        assert not generated.done and "need an IK target" in generated.message, (
+            f"precondition: Generate refuses it: {generated}"
+        )
+        self._overlapping(arm6)
+        self._refused(api, arm6, "need an IK target")
+
+    def test_a_linear_move_that_changes_configuration(self, api, arm6):
+        api.add_ik_target(arm6)
+        api.add_waypoint(arm6, "home", HOME)
+        api.add_waypoint(arm6, "flipped", FLIPPED)
+        api.add_motion(arm6, "home", "flipped", 1, 25, name="out", move="LINEAR")
+        api.add_motion(arm6, "flipped", "home", 30, 60, name="back")
+        generated = api.generate(arm6)
+        assert not generated.done and "different configuration" in generated.message, (
+            f"precondition: Generate refuses it: {generated}"
+        )
+        self._overlapping(arm6)
+        self._refused(api, arm6, "different configuration")
+
+
+#: HOME with the elbow and wrist the other way: another configuration.
+FLIPPED = [0.0, 0.6, -1.2, 0.0, -0.6, 0.0]
+
+
 class TestPastTheLastFrame:
     def test_a_motion_pushed_past_blenders_last_frame_moves_nothing(self, api, arm6):
         import bpy

@@ -69,7 +69,7 @@ from __future__ import annotations
 import hashlib
 import math
 import uuid
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import bpy
 import numpy as np
@@ -1074,21 +1074,91 @@ def _joint_move_frames(rig, fps: float):
     return frames
 
 
-def _as_generated(context, rig, plan):
-    """The joint values Generate Motion keys on ``plan``, by :func:`values_at`'s
-    keys, and None; or None, and the names of the waypoints whose markers the
-    robot can't follow. A marker dragged since teaching, a waypoint on an object
-    and a linear move arriving a turn round all key other values than taught.
-    Writes nothing."""
+@dataclass(frozen=True)
+class Keyed:
+    """What Generate Motion keys a job from, once nothing refuses it: where its
+    waypoints are on each frame (``placement``), the waypoints whose markers
+    moved and the joint values found there (``followed``), the linear moves'
+    turns and limits (see :func:`settle_configurations`), and the joint values
+    at each waypoint and visit (``changed``: see :func:`values_at`)."""
+
+    placement: object
+    followed: list
+    turned: list
+    limited: list
+    changed: dict
+
+
+def keyed_job(context, rig, plan) -> tuple[Keyed | None, Outcome | None]:
+    """What Generate Motion keys ``plan`` from, and None; or None, and why it
+    refuses the job. Writes nothing: Resolve Overlaps asks the same before it
+    moves anything, so it never moves a job Generate would refuse."""
+    # Where every waypoint is on every frame of the job, for those taught
+    # relative to an object that moves: see ops/references.py.
     placement = place_job(context, rig, plan)
+
+    needs_ik = any(keyed_as(span, placement) == MOVE_LINEAR for span in plan)
+    ik_name = ik_bone_name(rig)
+    if needs_ik and ik_name is None:
+        moving = [
+            span.label
+            for span in plan
+            if span.move != MOVE_LINEAR and needs_tracking(span, placement)
+        ]
+        if moving:
+            names = ", ".join(f"'{name}'" for name in moving)
+            return None, Outcome(
+                False,
+                "ERROR",
+                f"{names}: held on an object that moves, which the tool can only "
+                f"follow with an IK target; add one",
+            )
+        return None, Outcome(
+            False,
+            "ERROR",
+            "Linear moves need an IK target; add one, or set those motions to Joint",
+        )
+    # The marker is the waypoint: one dragged since teaching takes every
+    # move to and from it along, and one relative to an object goes where
+    # the object is on each frame the job is there. Its joints are found
+    # there before anything is checked or written, and the checks below see
+    # them.
     unreachable, followed, visits = follow_markers(rig, plan, placement)
     if unreachable:
-        return None, unreachable, placement
+        names = ", ".join(f"'{name}'" for name in unreachable)
+        return None, Outcome(
+            False,
+            "ERROR",
+            f"{names}: the robot can't follow the marker there from the "
+            f"configuration it was taught in. Move the marker back, or pose "
+            f"the robot there and press Update",
+        )
     changed = {waypoint.as_pointer(): values for waypoint, values in followed}
     changed.update(visits)
-    if any(keyed_as(span, placement) == MOVE_LINEAR for span in plan) and ik_bone_name(rig):
-        changed = settle_configurations(rig, plan, changed, placement)[4]
-    return changed, [], placement
+    refused, turned, shared, limited, changed = (
+        settle_configurations(rig, plan, changed, placement)
+        if needs_ik
+        else ([], [], [], [], changed)
+    )
+    if shared:
+        names = ", ".join(f"'{name}'" for name in shared)
+        return None, Outcome(
+            False,
+            "ERROR",
+            f"{names}: linear moves arrive there a whole turn apart, and a "
+            f"waypoint keeps one turn for every move that uses it. Teach a "
+            f"waypoint for each, or make one of the moves a joint move",
+        )
+    if refused:
+        names = ", ".join(f"'{name}'" for name in refused)
+        return None, Outcome(
+            False,
+            "ERROR",
+            f"{names}: taught in a different configuration from the waypoint "
+            f"before, and a linear move can't change configuration. Make it a "
+            f"joint move, or re-teach one of the two",
+        )
+    return Keyed(placement, followed, turned, limited, changed), None
 
 
 #: How many times Resolve Overlaps sizes its joint moves again from the values
@@ -1122,7 +1192,7 @@ def resolve_overlaps(context, rig) -> Outcome:
     their strips' frames first, as Generate Motion takes them.
 
     Each joint move across is sized from the joint values Generate Motion would
-    key at its ends (:func:`_as_generated`), found at the frames the push gives
+    key at its ends (:func:`keyed_job`), found at the frames the push gives
     and sized again until they agree (``rig/waypoints.push_back_timed``): a
     marker dragged since teaching, or a waypoint on an object, keys other values
     than those taught. Nothing changes
@@ -1149,18 +1219,12 @@ def resolve_overlaps(context, rig) -> Outcome:
         return plan_motions(laid, rig.kinema_waypoints)
 
     def as_generated(job):
-        """The values Generate keys on ``job``; refused for a marker it can't
-        follow, as Generate refuses the job for it."""
-        changed, unreachable, _ = _as_generated(context, rig, job.spans)
-        if unreachable:
-            names = ", ".join(f"'{name}'" for name in unreachable)
-            raise _Refused(
-                f"{names}: the robot can't follow the marker there from the "
-                f"configuration it was taught in, so Generate Motion would refuse "
-                f"the job. Move the marker back, or pose the robot there and press "
-                f"Update"
-            )
-        return changed
+        """The values Generate keys on ``job``; refused wherever Generate
+        refuses it, for the same reason (:func:`keyed_job`)."""
+        keyed, failed = keyed_job(context, rig, job.spans)
+        if keyed is None:
+            raise _Refused(f"Generate Motion would refuse the job: {failed.message}")
+        return keyed.changed
 
     jumping = {}  # By the motion a joint move leads into: joints that jump on it.
 
@@ -1255,71 +1319,13 @@ def generate_job(context, rig) -> Outcome:
     if job is None:
         return failed
     plan = job.spans
-    # Where every waypoint is on every frame of the job, for those taught
-    # relative to an object that moves: see ops/references.py.
-    placement = place_job(context, rig, plan)
-
-    needs_ik = any(keyed_as(span, placement) == MOVE_LINEAR for span in plan)
-    ik_name = ik_bone_name(rig)
-    if needs_ik and ik_name is None:
-        moving = [
-            span.label
-            for span in plan
-            if span.move != MOVE_LINEAR and needs_tracking(span, placement)
-        ]
-        if moving:
-            names = ", ".join(f"'{name}'" for name in moving)
-            return Outcome(
-                False,
-                "ERROR",
-                f"{names}: held on an object that moves, which the tool can only "
-                f"follow with an IK target; add one",
-            )
-        return Outcome(
-            False,
-            "ERROR",
-            "Linear moves need an IK target; add one, or set those motions to Joint",
-        )
-    # The marker is the waypoint: one dragged since teaching takes every
-    # move to and from it along, and one relative to an object goes where
-    # the object is on each frame the job is there. Its joints are found
-    # there before anything is checked or written, and the checks below see
-    # them.
-    unreachable, followed, visits = follow_markers(rig, plan, placement)
-    if unreachable:
-        names = ", ".join(f"'{name}'" for name in unreachable)
-        return Outcome(
-            False,
-            "ERROR",
-            f"{names}: the robot can't follow the marker there from the "
-            f"configuration it was taught in. Move the marker back, or pose "
-            f"the robot there and press Update",
-        )
-    changed = {waypoint.as_pointer(): values for waypoint, values in followed}
-    changed.update(visits)
-    refused, turned, shared, limited, changed = (
-        settle_configurations(rig, plan, changed, placement)
-        if needs_ik
-        else ([], [], [], [], changed)
+    keyed, failed = keyed_job(context, rig, plan)
+    if keyed is None:
+        return failed
+    placement, followed, turned, limited, changed = (
+        keyed.placement, keyed.followed, keyed.turned, keyed.limited, keyed.changed
     )
-    if shared:
-        names = ", ".join(f"'{name}'" for name in shared)
-        return Outcome(
-            False,
-            "ERROR",
-            f"{names}: linear moves arrive there a whole turn apart, and a "
-            f"waypoint keeps one turn for every move that uses it. Teach a "
-            f"waypoint for each, or make one of the moves a joint move",
-        )
-    if refused:
-        names = ", ".join(f"'{name}'" for name in refused)
-        return Outcome(
-            False,
-            "ERROR",
-            f"{names}: taught in a different configuration from the waypoint "
-            f"before, and a linear move can't change configuration. Make it a "
-            f"joint move, or re-teach one of the two",
-        )
+    ik_name = ik_bone_name(rig)
     # Only now, with nothing refused: a cancelled operator leaves no undo
     # step, so a change made before a refusal could not be taken back.
     strips.retime(rig, job.retimes)
