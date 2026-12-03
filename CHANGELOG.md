@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **glTF Up Axis** (#153), in Import Options. A `.glb` or `.gltf` mesh is read **Z-up** by
+  default: its coordinates as they are, as RViz on Jazzy and Kilted and Gazebo read them,
+  and as kinema_catalog writes them. **Y** keeps the glTF specification's Y-up, which
+  Blender's exporter writes by default and RViz reads from Lyrical on. Nothing in a file
+  says which it is, and the wrong choice turns each mesh 90° about X. Until now Kinema read
+  every glTF mesh, `.glb` or `.gltf`, as Y-up, so a description whose glTF meshes are Y-up
+  needs **Y** set.
 - **Resolve Overlaps** (#133), in the Motions panel, under a line naming the motions that
   overlap, and `kinema.api.resolve_overlaps`. It moves each motion that starts before the
   one ahead of it ends later, with every motion after it, so they run one after another,

@@ -222,6 +222,9 @@ class RigBuildOptions:
     #: Link whose frame becomes the TCP. None picks the deepest link.
     tcp_link: str | None = None
     collection_name: str | None = None
+    #: Which way up a .glb or .gltf mesh is written: "Z", as RViz on Jazzy and
+    #: Gazebo read it and kinema_catalog writes it, or "Y", the glTF spec's.
+    gltf_up_axis: str = "Z"
 
 
 @dataclass
@@ -652,6 +655,7 @@ def _attach_visuals_iter(
     model: RobotModel,
     result: RigBuildResult,
     kinds: tuple[str, ...] = (KIND_VISUAL,),
+    gltf_up_axis: str = "Z",
 ):
     """Load link geometry, yielding ``(done, total)`` per element loaded.
 
@@ -714,7 +718,10 @@ def _attach_visuals_iter(
                                         "one per finish"
                                     )
                         objects, named_as = load_given_names(
-                            partial(mesh_io.load_mesh, path, collection=collection, name=label),
+                            partial(
+                                mesh_io.load_mesh, path, collection=collection, name=label,
+                                gltf_up_axis=gltf_up_axis,
+                            ),
                             names_in[path],
                         )
                         given.update(named_as)
@@ -1051,7 +1058,9 @@ def build_rig_iter(
         if wanted
     )
     if kinds:
-        yield from _attach_visuals_iter(armature_object, model, result, kinds)
+        yield from _attach_visuals_iter(
+            armature_object, model, result, kinds, options.gltf_up_axis
+        )
         _hide_collision_collection(result)
 
     # Bones in front of geometry, which is what you want when the controls are

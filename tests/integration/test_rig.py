@@ -457,8 +457,11 @@ def _painted(name):
     return mesh
 
 
-def _write_both(folder, variant):
+def _write_both(folder, variant, up_axis="Z"):
     """The same meshes written as ``<variant>.stl`` and ``<variant>.glb``, then removed.
+
+    The GLB is written ``up_axis`` up: Z with Blender's **+Y Up** off, as
+    kinema_catalog and GLBs made for RViz on Jazzy are; Y as the exporter comes.
 
     ``plain``: one mesh at the origin. ``nested``: one under an empty, both
     turned and moved, so the glTF has a node tree. ``twice``: one mesh used by
@@ -504,7 +507,8 @@ def _write_both(folder, variant):
         forward_axis="Y", up_axis="Z", global_scale=1.0,
     )
     bpy.ops.export_scene.gltf(
-        filepath=str(folder / f"{variant}.glb"), export_format="GLB", use_selection=True
+        filepath=str(folder / f"{variant}.glb"), export_format="GLB", use_selection=True,
+        export_yup=up_axis == "Y",
     )
     for obj in made:
         bpy.data.objects.remove(obj)
@@ -512,14 +516,17 @@ def _write_both(folder, variant):
     return written
 
 
-def _gltf_rig(kin, builder, addon, folder, variants):
+def _gltf_rig(kin, builder, addon, folder, variants, up_axis="Z", written_up=None):
     """A one-link rig with each variant on it twice, as ``.stl`` and as ``.glb``,
-    built on frame 5, and what ``plain`` wrote if it is one of them."""
+    built on frame 5, and what ``plain`` wrote if it is one of them. The GLBs are
+    imported ``up_axis`` up, and written so unless ``written_up`` says otherwise."""
     import bpy
 
     yourdfpy = pytest.importorskip("yourdfpy")
     resolve = importlib.import_module(f"{addon.__name__}.io.resolve")
-    written = {variant: _write_both(folder, variant) for variant in variants}
+    written = {
+        variant: _write_both(folder, variant, written_up or up_axis) for variant in variants
+    }
     bpy.context.scene.frame_set(5)
     visuals = "".join(
         f'<visual name="{v}_{kind}"><geometry><mesh filename="{v}.{kind}"/></geometry></visual>'
@@ -530,7 +537,7 @@ def _gltf_rig(kin, builder, addon, folder, variants):
     path.write_text(f'<robot name="gltf"><link name="base">{visuals}</link></robot>')
     urdf = yourdfpy.URDF.load(str(path))
     model = kin.model_from_urdf(urdf, resolve.make_mesh_resolver(path))
-    result = builder.build_rig(model, builder.RigBuildOptions())
+    result = builder.build_rig(model, builder.RigBuildOptions(gltf_up_axis=up_axis))
     assert not result.warnings, f"visuals failed to load: {result.warnings}"
     result.written = written.get("plain")
     return result
@@ -539,9 +546,11 @@ def _gltf_rig(kin, builder, addon, folder, variants):
 VARIANTS = ("plain", "nested", "twice")
 
 
-@pytest.fixture
-def gltf_rig(kin, builder, addon, tmp_path, clean_scene):
-    return _gltf_rig(kin, builder, addon, tmp_path, VARIANTS)
+@pytest.fixture(params=("Z", "Y"))
+def gltf_rig(request, kin, builder, addon, tmp_path, clean_scene):
+    """Every glTF test, for a GLB written Z-up and imported as Z, and one written
+    Y-up and imported as Y."""
+    return _gltf_rig(kin, builder, addon, tmp_path, VARIANTS, request.param)
 
 
 def _points_of(result, label) -> np.ndarray:
@@ -608,6 +617,50 @@ class TestGltfMeshes:
             assert here.any(), position
             found = np.abs(normals[here] - np.array(tuple(normal.vector))).max(axis=1).min()
             assert found < 1e-3, (position, tuple(normal.vector))
+
+    @pytest.mark.parametrize("up_axis", ("Z", "Y"))
+    def test_a_mesh_with_shape_keys_is_turned_with_them(
+        self, addon, tmp_path, clean_scene, up_axis
+    ):
+        """A glTF morph target comes in as shape keys, and the mesh shown is
+        what they make of it: turned back with the mesh, or it is left lying
+        on its side however the vertices were turned. Keyed fully to lift it
+        0.1 m, so the key itself has to have been turned too."""
+        import bpy
+
+        meshes = importlib.import_module(f"{addon.__name__}.io.meshes")
+        scene = bpy.context.scene
+        obj = bpy.data.objects.new("keyed", _painted("keyed"))
+        scene.collection.objects.link(obj)
+        written = np.array([tuple(v.co) for v in obj.data.vertices])
+        obj.shape_key_add(name="Basis")
+        lift = obj.shape_key_add(name="Lift")
+        for point in lift.data:
+            point.co.z += 0.1
+        lift.value = 1.0
+        for other in scene.objects:
+            other.select_set(other is obj)
+        path = tmp_path / "keyed.glb"
+        bpy.ops.export_scene.gltf(
+            filepath=str(path), export_format="GLB", use_selection=True,
+            export_yup=up_axis == "Y",
+        )
+        mesh = obj.data
+        bpy.data.objects.remove(obj)
+        bpy.data.meshes.remove(mesh)
+
+        target = bpy.data.collections.new("Visuals")
+        scene.collection.children.link(target)
+        (loaded,) = meshes.load_mesh(path, collection=target, name="keyed", gltf_up_axis=up_axis)
+        assert loaded.data.shape_keys, "precondition: the morph target came in as shape keys"
+        bpy.context.view_layer.update()
+        evaluated = loaded.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        shown = evaluated.to_mesh()
+        points = np.array([tuple(loaded.matrix_world @ v.co) for v in shown.vertices])
+        evaluated.to_mesh_clear()
+        expected = written + np.array([0.0, 0.0, 0.1])
+        apart = np.linalg.norm(points[:, None, :] - expected[None, :, :], axis=-1)
+        assert apart.min(axis=1).max() < 1e-6 and apart.min(axis=0).max() < 1e-6
 
     def test_a_skinned_file_is_refused_and_leaves_nothing(self, addon, tmp_path, clean_scene):
         """A mesh deformed by an armature can't ride a link rigidly: refused, and cleaned up."""
@@ -752,6 +805,36 @@ class TestGltfMeshes:
             assert units.scale_length == pytest.approx(0.001)
         finally:
             units.scale_length = 1.0
+
+    def test_at_its_file_origin_it_is_where_it_was_written(self, gltf_rig, addon):
+        """Meshes at File Origin puts a mesh back in its file's coordinates, to be
+        exported as a drop-in replacement. Read Z-up, those are the file's own,
+        to write back with **+Y Up** off; read Y-up, the importer's, which its
+        exporter turns back with **+Y Up** on. Either way, the mesh lands where
+        it was before it was written, so exporting it as it was written gives
+        back the file."""
+        pose = importlib.import_module(f"{addon.__name__}.ops.pose")
+        moved, skipped = pose.set_meshes_at_file_origin(gltf_rig.armature_object, True)
+        assert moved and not skipped
+        glb = _points_of(gltf_rig, "plain_glb")
+        written = np.array(sorted({point for point, _ in gltf_rig.written}))
+        apart = np.linalg.norm(glb[:, None, :] - written[None, :, :], axis=-1)
+        assert apart.min(axis=1).max() < 1e-6 and apart.min(axis=0).max() < 1e-6
+
+    @pytest.mark.parametrize("written, read", [("Z", "Y"), ("Y", "Z")])
+    def test_the_wrong_up_axis_turns_the_mesh_about_x(
+        self, kin, builder, addon, tmp_path, clean_scene, written, read
+    ):
+        """What the option is for: a GLB read the other way up lands turned by 90
+        degrees about X, so the right one is not right by accident."""
+        from mathutils import Matrix
+
+        rig = _gltf_rig(kin, builder, addon, tmp_path, ("plain",), read, written)
+        stl, glb = _points_of(rig, "plain_stl"), _points_of(rig, "plain_glb")
+        turn = np.array(Matrix.Rotation(np.pi / 2 if read == "Y" else -np.pi / 2, 3, "X"))
+        turned = stl @ turn.T
+        apart = np.linalg.norm(glb[:, None, :] - turned[None, :, :], axis=-1)
+        assert apart.min(axis=1).max() < 1e-6 and apart.min(axis=0).max() < 1e-6
 
     def test_only_its_meshes_are_kept(self, gltf_rig):
         """No empty from the node tree, and each placed copy with a mesh of its own."""

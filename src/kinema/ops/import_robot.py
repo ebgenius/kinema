@@ -71,6 +71,23 @@ def import_settings() -> dict:
             ),
             default=False,
         ),
+        "gltf_up_axis": EnumProperty(
+            name="glTF Up Axis",
+            description=(
+                "Which way up the robot's .glb and .gltf meshes are written. Nothing in "
+                "the file says, and the wrong one turns each mesh 90 degrees about X"
+            ),
+            items=(
+                ("Z", "Z (RViz on Jazzy, Gazebo)",
+                 "Coordinates as they are, Z-up like an STL's: how RViz up to Kilted and "
+                 "Gazebo read a GLB, and how kinema_catalog writes them. Blender's glTF "
+                 "export with +Y Up off"),
+                ("Y", "Y (glTF spec)",
+                 "Y-up, as the glTF specification has it and RViz from Lyrical on reads "
+                 "it. Blender's glTF export as it comes"),
+            ),
+            default="Z",
+        ),
         "create_tcp": BoolProperty(
             name="Create Tool Bone",
             description="Add a tool-centre-point marker at the end of the chain",
@@ -92,7 +109,7 @@ def import_settings() -> dict:
 #: scene property group, and a RigBuildOptions.
 SETTING_NAMES = (
     "bone_length", "enforce_limits", "import_visuals", "import_collisions",
-    "create_tcp", "xacro_args",
+    "gltf_up_axis", "create_tcp", "xacro_args",
 )
 
 
@@ -109,6 +126,7 @@ def _options_from(source) -> builder.RigBuildOptions:
         import_visuals=values["import_visuals"],
         import_collisions=values["import_collisions"],
         create_tcp=values["create_tcp"],
+        gltf_up_axis=values["gltf_up_axis"],
     )
 
 
