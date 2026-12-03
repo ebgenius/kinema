@@ -282,6 +282,59 @@ class TestPushBack:
         ]
 
 
+class TestPushBackTimed:
+    """Each joint move across timed again by what it measures at the frames the
+    push gives, until the frames hold."""
+
+    MOTIONS = staticmethod(lambda: [Move("out", "h", "a", 1, 30), Move("down", "p", "h", 20, 50)])
+
+    def test_a_first_guess_too_long_comes_down(self):
+        motions = self.MOTIONS()
+        pushed = waypoints.push_back_timed(
+            motions, _bridge(14), lambda pushed: {id(motions[1]): 3}
+        )
+        assert _frames(pushed) == [("down", (33, 63))]
+
+    def test_a_first_guess_too_short_goes_up(self):
+        motions = self.MOTIONS()
+        pushed = waypoints.push_back_timed(
+            motions, _bridge(1), lambda pushed: {id(motions[1]): 14}
+        )
+        assert _frames(pushed) == [("down", (44, 74))]
+
+    def test_a_measure_that_alternates_settles_on_the_longer(self):
+        """Needing 11 frames at 10, and 10 at 11, as a waypoint on a moving object
+        can: once only growing, 11 holds what it needs, and is taken."""
+        motions = self.MOTIONS()
+
+        def alternating(pushed):
+            ((_, motion, (first, last)),) = pushed.joint_moves
+            return {id(motion): 11 if last - first == 10 else 10}
+
+        pushed = waypoints.push_back_timed(motions, _bridge(10), alternating)
+        assert pushed is not None, "every joint move has what it needs"
+        assert _frames(pushed) == [("down", (41, 71))]
+
+    def test_one_that_never_holds_gives_none(self):
+        motions = self.MOTIONS()
+
+        def always_more(pushed):
+            ((_, motion, (first, last)),) = pushed.joint_moves
+            return {id(motion): last - first + 1}
+
+        assert waypoints.push_back_timed(motions, _bridge(10), always_more) is None
+
+    def test_with_no_joint_move_nothing_is_measured(self):
+        motions = [Move("out", "h", "p", 1, 30), Move("back", "p", "h", 25, 50)]
+
+        def never(pushed):
+            raise AssertionError("measured")
+
+        assert _frames(waypoints.push_back_timed(motions, _bridge(), never)) == [
+            ("back", (30, 55))
+        ]
+
+
 def _moved(motions, pushed):
     frames = {id(motion): moved for motion, moved in pushed.moved}
     return [

@@ -183,6 +183,44 @@ class TestADraggedMarker:
         assert across.speed_ratio <= 1.0 + 1e-4, across.speed_ratio
         assert across.speed_ratio > (frames - 1) / frames, (frames, across.speed_ratio)
 
+    def test_one_unparented_then_dragged_is_caught_up_first(self, api, arm6, job):
+        """Its parent cleared by hand: Generate puts it back on the robot where it
+        now is, before anything else, and Resolve Overlaps does the same."""
+        api.add_waypoint(arm6, "home", HOME)
+        api.add_waypoint(arm6, "away", AWAY)
+        api.add_waypoint(arm6, "there", OTHER)
+        api.add_waypoint(arm6, "other", AWAY)
+        marker = _waypoint(arm6, "other").marker
+        world = _waypoint(arm6, "there").marker.matrix_world.copy()
+        marker.parent = None
+        marker.matrix_world = world
+        assert not job.marker_has_moved(_waypoint(arm6, "other")), "precondition: unseen"
+        api.add_motion(arm6, "home", "away", 1, 25, name="out")
+        api.add_motion(arm6, "other", "home", 10, 40, name="in")
+        assert api.resolve_overlaps(arm6).done
+        assert _frames(api, arm6)["in"] == (25 + 14, 25 + 14 + 30), "as dragged"
+
+    def test_a_joint_move_it_shortens_can_end_near_the_last_frame(self, api, arm6):
+        """Timed from what was taught, the joint move takes 14 frames and the push
+        ends past the last frame; dragged to where 'away' is, it takes far fewer,
+        and fits."""
+        import bpy
+
+        end = bpy.types.Scene.bl_rna.properties["frame_current"].hard_max - 1
+        api.add_waypoint(arm6, "home", HOME)
+        api.add_waypoint(arm6, "away", AWAY)
+        api.add_waypoint(arm6, "here", AWAY)
+        api.add_waypoint(arm6, "other", OTHER)
+        other = _waypoint(arm6, "other")
+        other.marker.matrix_basis = _waypoint(arm6, "here").marker.matrix_basis.copy()
+        api.add_motion(arm6, "home", "away", end - 60, end - 30, name="out")
+        api.add_motion(arm6, "other", "home", end - 40, end - 20, name="in")
+        assert end - 30 + 14 + 20 > end, "precondition: as taught, it wouldn't fit"
+        report = api.resolve_overlaps(arm6)
+        assert report.done, report
+        first, last = _frames(api, arm6)["in"]
+        assert first - (end - 30) < 14 and last <= end, (first, last)
+
     def test_one_the_robot_cant_follow_moves_nothing(self, api, arm6):
         api.add_waypoint(arm6, "home", HOME)
         api.add_waypoint(arm6, "away", AWAY)
@@ -244,6 +282,38 @@ class TestFromTheNlaEditor:
         assert (laid.frame_start, laid.frame_end) == (25.0, 49.0)
 
 
+class TestAStripMovedBack:
+    def test_a_strip_caught_up_then_put_back_still_shows_its_clash(
+        self, api, arm6, job, prefs
+    ):
+        """Moved, caught up by Check Motion, and put back where it was laid out,
+        a strip plays its action's frames again but has moved since the Motions
+        list last agreed with it: Generate takes the move, and so does the panel."""
+        prefs.job_as_strips = True
+        strips = importlib.import_module(job.__name__.rsplit(".", 1)[0] + ".strips")
+        api.add_waypoint(arm6, "home", HOME)
+        api.add_waypoint(arm6, "away", AWAY)
+        api.add_motion(arm6, "home", "away", 1, 25, name="out")
+        api.add_motion(arm6, "away", "home", 30, 54, name="back")
+        assert api.generate(arm6).done
+
+        def strip():
+            return next(
+                s for t in strips._job_tracks(arm6) for s in t.strips if s.name == "back"
+            )
+
+        strip().frame_start_ui = 60
+        api.check(arm6)
+        assert _frames(api, arm6)["back"] == (60, 84), "precondition: caught up"
+        next(m for m in arm6.kinema_motions if m.name == "out").frame_end = 40
+        strip().frame_start_ui = 30
+        assert not strips.out_of_step(arm6), "precondition: plays its action's frames"
+
+        assert not api.generate(arm6).done, "precondition: Generate takes it, and refuses"
+        found = job.job_clashes(arm6)
+        assert [(a.name, b.name) for a, b in found] == [("out", "back")]
+
+
 class TestMimicJoints:
     def test_a_mimic_joint_counts_by_its_multiplier(
         self, api, addon, job, fixture_dir, clean_scene
@@ -267,3 +337,97 @@ class TestMimicJoints:
         by_name = {w.name: w.uid for w in rig.kinema_waypoints}
         frames = job._joint_move_frames(rig, 24.0)(by_name[shut.name], by_name[wide.name])
         assert frames == 29, "1.2 s at 24 fps, rounded up; grip alone needs 3"
+
+    def test_a_mimic_held_at_its_limit_counts_as_far_as_it_moves(
+        self, addon, job, fixture_dir, clean_scene, tmp_path
+    ):
+        """grip_mirror narrowed to [-0.02, 0]: from grip 0 to 0.04 it stops at
+        -0.02, and grip_tip, at 2x, moves 0.04 m, not 0.08."""
+        import bpy
+
+        text = (fixture_dir / "gripper_mimic.urdf").read_text(encoding="utf-8")
+        narrowed = text.replace(
+            '<limit lower="-0.04" upper="0" effort="5" velocity="0.5"/>',
+            '<limit lower="-0.02" upper="0" effort="5" velocity="0.5"/>',
+        )
+        assert narrowed != text, "precondition: grip_mirror's limits narrowed"
+        (tmp_path / "narrow.urdf").write_text(narrowed, encoding="utf-8")
+        assert "FINISHED" in bpy.ops.kinema.build_robot(filepath=str(tmp_path / "narrow.urdf"))
+        rig = bpy.context.view_layer.objects.active
+        _limit(addon, rig, "grip_tip", 0.1)
+        frames = job._joint_move_sizer(rig, 24.0)([0.0, 0.0], [0.0, 0.04])
+        assert frames == _as_blender_moves_it(addon, job, rig, [0.0, 0.0], [0.0, 0.04])
+        assert frames == 15, "0.04 m at 0.1 m/s, eased: 0.6 s"
+
+    def test_a_mimic_reading_a_wrapped_turn_counts_as_far_as_it_moves(
+        self, addon, job, clean_scene, tmp_path
+    ):
+        """a, continuous, from 3.13 to 3.15 rad: m, held to [-1, 1] around the
+        circle, goes from 1 to -1 -- a turn of 2 rad, which a's own 0.02 rad
+        doesn't say. That the turn shown is the one the rig shows is
+        test_mimic.TestWrappedReading's: the chain and the bones agree."""
+        import bpy
+
+        mimic = importlib.import_module("tests.integration.test_mimic")
+        (tmp_path / "wrapped.urdf").write_text(mimic.WRAPPED, encoding="utf-8")
+        assert "FINISHED" in bpy.ops.kinema.build_robot(filepath=str(tmp_path / "wrapped.urdf"))
+        rig = bpy.context.view_layer.objects.active
+        assert job._joint_move_sizer(rig, 24.0)([3.13], [3.15]) == 72, (
+            "m turns 2 rad at 1 rad/s, eased: 3 s"
+        )
+
+
+class TestAnAxisNamedAsARenamedJoint:
+    def test_the_joint_is_timed_by_its_own_bone(self, addon, api, arm6, job):
+        """joint6's bone renamed, then an external axis called joint6: both record
+        the joint name joint6, and joint6's 1.2 rad still sets the frames."""
+        ops = importlib.import_module(f"{addon.__name__}.ops.external_axes")
+        ext = importlib.import_module(f"{addon.__name__}.rig.external_axes")
+        builder = importlib.import_module(f"{addon.__name__}.rig.builder")
+        arm6.data.bones["joint6"].name = "joint6_control"
+        axis = ops.add_axis(
+            arm6, ext.AxisSpec(name="joint6", mount="AFTER", kind="ROTARY", direction="Z")
+        )
+        assert arm6.data.bones[axis].get(builder.PROP_JOINT_NAME) == "joint6", "precondition"
+        names = [pb.name for pb in builder.joint_bones(arm6)]
+        start, end = [0.0] * len(names), [0.0] * len(names)
+        start[names.index("joint6_control")], end[names.index("joint6_control")] = -0.3, 0.9
+        assert job._joint_move_sizer(arm6, 24.0)(start, end) == 14
+
+
+def _limit(addon, rig, joint, velocity):
+    builder = importlib.import_module(f"{addon.__name__}.rig.builder")
+    bone = next(
+        pb.bone for pb in builder.mimic_bones(rig)
+        if pb.bone.get(builder.PROP_MIMIC_JOINT) == joint
+    )
+    bone[builder.PROP_VELOCITY] = velocity
+
+
+def _as_blender_moves_it(addon, job, rig, start, end, fps=24.0):
+    """The frames for the joint move as Blender's own drivers move every joint,
+    and the Motion Check reads them: each set at both ends, and read back."""
+    import bpy
+
+    builder = importlib.import_module(f"{addon.__name__}.rig.builder")
+    velocity = importlib.import_module(f"{addon.__name__}.rig.velocity")
+    reading = importlib.import_module(f"{addon.__name__}.ops.velocity")
+    check = importlib.import_module(f"{addon.__name__}.rig.motion_check")
+
+    def channel(pose_bone):
+        prismatic = pose_bone.bone.get(builder.PROP_JOINT_TYPE) == "prismatic"
+        return pose_bone.location if prismatic else pose_bone.rotation_euler
+
+    def values(q):
+        for pose_bone, value in zip(builder.joint_bones(rig), q, strict=True):
+            channel(pose_bone)[1] = value
+        bpy.context.view_layer.update()
+        return [reading.joint_value(pb) for pb in builder.moving_bones(rig)]
+
+    joints = job.check_joints(rig)
+    speeds = [
+        j.velocity or (check.JUMP_PRISMATIC if j.prismatic else check.JUMP_REVOLUTE) * fps
+        for j in joints
+    ]
+    changes = [b - a for a, b in zip(values(start), values(end), strict=True)]
+    return velocity.frames_to_move(changes, speeds, [j.acceleration for j in joints], fps)

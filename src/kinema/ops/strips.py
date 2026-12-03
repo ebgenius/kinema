@@ -543,6 +543,18 @@ def out_of_step(rig) -> bool:
     return any(_moved(s) for t in _job_tracks(rig) for s in t.strips)
 
 
+def may_retime(rig) -> bool:
+    """Whether :func:`catch_up` can find a motion to retime: a strip that plays
+    other frames than its action's (:func:`out_of_step`), or a motion caught up
+    with its strip at other frames than it was laid out at -- whose strip, put
+    back where it was laid out, has moved again though it plays its action's
+    frames. Cheap enough for a panel's draw, unlike :func:`catch_up`."""
+    return out_of_step(rig) or any(
+        _has_laid(motion) and _laid(motion, "synced_frames") != _laid(motion)
+        for motion in getattr(rig, "kinema_motions", ())
+    )
+
+
 def _moved(strip) -> bool:
     """Whether ``strip`` plays frames other than the ones of the action it shows."""
     return (

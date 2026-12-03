@@ -777,7 +777,8 @@ def resolve_overlaps(rig) -> Report:
     for a joint move across within the joints' speed and acceleration limits,
     from the joint values :func:`generate` keys at its ends. Each keeps its
     duration. Not done, with nothing changed, where none overlap, or where a
-    motion would be moved past Blender's last frame."""
+    motion would end past the last frame a motion can end on, one before
+    Blender's last."""
     import bpy
 
     from .ops import waypoints as job

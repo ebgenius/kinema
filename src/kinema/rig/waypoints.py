@@ -246,6 +246,41 @@ def push_back(motions, joint_move_frames) -> Pushed:
     return Pushed(moved=moved, joint_moves=joint_moves)
 
 
+def push_back_timed(motions, first_guess, measure, rounds: int = 8) -> Pushed | None:
+    """:func:`push_back`, with each joint move across timed again by
+    ``measure(pushed)`` until the frames hold; or None if they don't settle.
+
+    ``first_guess(before, motion)`` times a joint move to begin with.
+    ``measure(pushed)`` gives the frames each joint move needs at the frames
+    ``pushed`` gives, by ``id()`` of the motion it leads into: what is keyed at
+    a joint move's ends can depend on where the job is then.
+
+    For the first half of the rounds each joint move takes exactly what was
+    measured, so a first guess too long comes down. After that it only grows,
+    and the push is taken once each has at least what it needs -- what keeps a
+    measure that answers differently at each try from never settling.
+    """
+    sized: dict[int, int] = {}
+    for round_ in range(rounds):
+        pushed = push_back(
+            motions,
+            lambda before, motion, sized=sized: (
+                sized.get(id(motion)) or first_guess(before, motion)
+            ),
+        )
+        if not pushed.joint_moves:
+            return pushed
+        used = {id(motion): last - first for _, motion, (first, last) in pushed.joint_moves}
+        needed = measure(pushed)
+        if needed == used:
+            return pushed
+        growing = round_ >= rounds // 2
+        if growing and all(used.get(k, 0) >= v for k, v in needed.items()):
+            return pushed
+        sized = {k: max(v, used.get(k, 0)) if growing else v for k, v in needed.items()}
+    return None
+
+
 def ordered(waypoints) -> list:
     """Waypoints in time order, as a file saved before motions has them.
 
