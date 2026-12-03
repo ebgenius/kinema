@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import bpy
 from bpy.props import BoolProperty, StringProperty
 from bpy.types import Operator
@@ -225,6 +227,10 @@ def set_meshes_at_file_origin(rig, enabled: bool) -> tuple[int, int]:
     this off takes it back out. A mesh whose record of that is damaged is
     left where it is, and counted as skipped.
     """
+    # The parents' placement is read below, and the depsgraph only updates it
+    # when it runs: a script that moved or posed the rig just now would
+    # otherwise send the meshes where the rig was.
+    bpy.context.view_layer.update()
     moved = skipped = 0
     for obj in builder.link_meshes(rig):
         target = (
@@ -252,9 +258,9 @@ def set_meshes_at_file_origin(rig, enabled: bool) -> tuple[int, int]:
 def _parent_matrix(obj) -> Matrix:
     """What ``obj.matrix_basis`` is multiplied by to place it in the world.
 
-    From the parent as posed, not from ``obj.matrix_world``, which is stale
-    until the depsgraph next runs. A bone parent places its children at the
-    bone's tail.
+    From the parent as posed, not from ``obj.matrix_world``: setting the
+    object's channels leaves that stale until the depsgraph next runs. A bone
+    parent places its children at the bone's tail.
     """
     parent = obj.parent
     if parent is None:
@@ -304,9 +310,13 @@ def _recorded_skew(obj) -> Matrix | None:
         values = [float(value) for value in stored]
     except (TypeError, ValueError):
         return None
-    if len(values) != 16:
+    if len(values) != 16 or not all(math.isfinite(value) for value in values):
         return None
-    return Matrix([values[row * 4 : row * 4 + 4] for row in range(4)])
+    skew = Matrix([values[row * 4 : row * 4 + 4] for row in range(4)])
+    # Taking it out inverts it: a matrix with no inverse can't have been put in.
+    if abs(skew.determinant()) < 1e-9:
+        return None
+    return skew
 
 
 def _skew_damaged(obj) -> bool:

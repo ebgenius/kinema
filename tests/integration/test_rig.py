@@ -1621,7 +1621,27 @@ class TestMeshesAtFileOriginSkewed:
             _assert_same_points(_shown_points(o), shown[o.name])
         _assert_same_points(_shown_points(other), others)
 
-    def test_a_damaged_record_leaves_the_mesh_where_it_is(self, skewed, addon):
+    def test_ticked_right_after_the_rig_moved_it_lands_on_the_files_coordinates(
+        self, skewed, addon
+    ):
+        """The rig's placement is read before the depsgraph has caught up with
+        a move made in the same script, unless File Origin brings it up to date."""
+        result, obj, written = skewed
+        pose = importlib.import_module(f"{addon.__name__}.ops.pose")
+        rig = result.armature_object
+        rig.location.x += 1.0
+        rig.rotation_euler.z += 0.5
+        pose.set_meshes_at_file_origin(rig, True)
+        _assert_same_points(_shown_points(obj), written)
+
+    DAMAGED = {
+        "short": [1.0, 2.0],
+        "singular": [0.0] * 16,
+        "not a number": [float("nan")] + [1.0, 0.0, 0.0, 0.0, 0.0] * 3,
+    }
+
+    @pytest.mark.parametrize("damage", DAMAGED)
+    def test_a_damaged_record_leaves_the_mesh_where_it_is(self, skewed, addon, damage):
         """What went into the geometry can't come out without it, so the
         record is kept and the mesh left alone, and Reset Meshes says so."""
         import bpy
@@ -1630,7 +1650,7 @@ class TestMeshesAtFileOriginSkewed:
         pose = importlib.import_module(f"{addon.__name__}.ops.pose")
         rig = result.armature_object
         pose.set_meshes_at_file_origin(rig, True)
-        obj[pose.PROP_FILE_ORIGIN_SKEW] = [1.0, 2.0]
+        obj[pose.PROP_FILE_ORIGIN_SKEW] = self.DAMAGED[damage]
 
         assert pose.set_meshes_at_file_origin(rig, False) == (0, 1)
         assert pose.PROP_FILE_ORIGIN_SKEW in obj
