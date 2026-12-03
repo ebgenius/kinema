@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import bpy
 from bpy.props import BoolProperty, StringProperty
 from bpy.types import Operator
@@ -168,15 +170,33 @@ class KINEMA_OT_reset_link_meshes(KinemaRigOperator):
                 self.report({"INFO"}, "This rig has no link meshes")
             return {"CANCELLED"}
 
+        skewed = [obj for obj in _editing(rig) if PROP_FILE_ORIGIN_SKEW in obj]
+        if skewed:
+            self.report(
+                {"WARNING"},
+                f"Leave Edit Mode on '{skewed[0].name}' first: resetting it "
+                f"changes its geometry, which Edit Mode would write over",
+            )
+            return {"CANCELLED"}
+
         moved = 0
+        damaged = []
         for obj in meshes:
             rest = builder.link_rest_matrix(obj)
             if rest is None:
                 continue
-            if _restore_basis(obj, rest):
+            if _skew_damaged(obj):
+                damaged.append(obj)
+                continue
+            # Its geometry back as built too, if File Origin skewed it.
+            unskewed = _unskew(obj)
+            if _restore_basis(obj, rest) or unskewed:
                 moved += 1
 
         context.view_layer.update()
+        if damaged:
+            self.report({"WARNING"}, _damaged_message(damaged))
+            return {"FINISHED"} if moved else {"CANCELLED"}
         if not moved:
             self.report({"INFO"}, "Link meshes were already in place")
             return {"FINISHED"}
@@ -199,24 +219,134 @@ def set_meshes_at_file_origin(rig, enabled: bool) -> tuple[int, int]:
     which is why it is a mode to export from and then leave, not one to
     animate in. Returns ``(moved, skipped)``; skipped counts rigs imported
     before the bake was recorded, for which the file's coordinates are gone.
+
+    An object's transform is a location, a rotation and a scale, and can't
+    skew. The inverse of the bake skews where a ``<mesh scale>`` that differs
+    per axis sits under a turned ``<visual><origin>``; whatever of it the
+    transform can't hold goes into the mesh, and is recorded so that turning
+    this off takes it back out. A mesh whose record of that is damaged is
+    left where it is, and counted as skipped.
     """
+    # The parents' placement is read below, and the depsgraph only updates it
+    # when it runs: a script that moved or posed the rig just now would
+    # otherwise send the meshes where the rig was.
+    bpy.context.view_layer.update()
     moved = skipped = 0
     for obj in builder.link_meshes(rig):
         target = (
             builder.mesh_bake_matrix(obj) if enabled else builder.link_rest_matrix(obj)
         )
-        if target is None:
+        if target is None or _skew_damaged(obj):
             skipped += 1
             continue
-        _clear_deltas(obj)
+        _unskew(obj)
         if enabled:
-            # World, not a basis: the point is where the vertices land in the
-            # scene, because that is what an exporter writes.
-            obj.matrix_world = target.inverted_safe()
+            # Where the vertices land in the scene is the point, because that
+            # is what an exporter writes: the world matrix is the bake undone.
+            wanted = _parent_matrix(obj).inverted_safe() @ target.inverted_safe()
+            _clear_deltas(obj)
+            obj.matrix_basis = wanted
+            # Read back what the channels kept; the rest goes into the mesh.
+            _skew(obj, obj.matrix_basis.inverted_safe() @ wanted)
         else:
+            _clear_deltas(obj)
             obj.matrix_basis = target
         moved += 1
     return moved, skipped
+
+
+def _parent_matrix(obj) -> Matrix:
+    """What ``obj.matrix_basis`` is multiplied by to place it in the world.
+
+    From the parent as posed, not from ``obj.matrix_world``: setting the
+    object's channels leaves that stale until the depsgraph next runs. A bone
+    parent places its children at the bone's tail.
+    """
+    parent = obj.parent
+    if parent is None:
+        return Matrix.Identity(4)
+    if obj.parent_type == "BONE" and parent.pose and obj.parent_bone in parent.pose.bones:
+        bone = parent.pose.bones[obj.parent_bone]
+        tail = Matrix.Translation((0.0, bone.bone.length, 0.0))
+        return parent.matrix_world @ bone.matrix @ tail @ obj.matrix_parent_inverse
+    return parent.matrix_world @ obj.matrix_parent_inverse
+
+
+#: What Meshes at File Origin put into a link mesh's geometry because its
+#: transform couldn't hold it, as 16 floats, row by row. Absent when nothing was.
+PROP_FILE_ORIGIN_SKEW = "kinema_file_origin_skew"
+
+
+def _skew(obj, skew: Matrix) -> None:
+    """Put ``skew`` into the mesh, shape keys and all, and record it. Nothing
+    when it is no change."""
+    if _matrices_match(skew, Matrix.Identity(4), tolerance=1e-5):
+        return
+    _transform_own(obj, skew)
+    obj[PROP_FILE_ORIGIN_SKEW] = [skew[row][col] for row in range(4) for col in range(4)]
+
+
+def _unskew(obj) -> bool:
+    """Take back out of the mesh what :func:`_skew` put in. True if there was any.
+
+    A damaged record is left as it is, and so is the mesh: what went in can't
+    be taken out without it. Callers leave such a mesh alone, see
+    :func:`_skew_damaged`.
+    """
+    skew = _recorded_skew(obj)
+    if skew is None:
+        return False
+    _transform_own(obj, skew.inverted_safe())
+    del obj[PROP_FILE_ORIGIN_SKEW]
+    return True
+
+
+def _recorded_skew(obj) -> Matrix | None:
+    """The skew recorded on ``obj``, or None if there is none or it is damaged."""
+    stored = obj.get(PROP_FILE_ORIGIN_SKEW)
+    if stored is None:
+        return None
+    try:
+        values = [float(value) for value in stored]
+    except (TypeError, ValueError):
+        return None
+    if len(values) != 16 or not all(math.isfinite(value) for value in values):
+        return None
+    skew = Matrix([values[row * 4 : row * 4 + 4] for row in range(4)])
+    # Taking it out inverts it: a matrix with no inverse can't have been put in.
+    if abs(skew.determinant()) < 1e-9:
+        return None
+    return skew
+
+
+def _skew_damaged(obj) -> bool:
+    """Whether ``obj`` has a skew record that can't be read."""
+    return PROP_FILE_ORIGIN_SKEW in obj and _recorded_skew(obj) is None
+
+
+def _transform_own(obj, matrix: Matrix) -> None:
+    """Transform ``obj``'s mesh, shape keys and all, giving it a mesh of its own
+    first if another object shares it: a linked duplicate, which would be
+    transformed twice, or anything else using that mesh, which would change shape."""
+    if obj.data.users > 1:
+        obj.data = obj.data.copy()
+    obj.data.transform(matrix, shape_keys=True)
+    if matrix.to_3x3().determinant() < 0.0:
+        obj.data.flip_normals()
+
+
+def _damaged_message(damaged) -> str:
+    others = f" and {len(damaged) - 1} more" if len(damaged) > 1 else ""
+    return (
+        f"Left '{damaged[0].name}'{others} where it is: its record of what Meshes at "
+        f"File Origin put into its geometry is damaged; re-import the rig to restore it"
+    )
+
+
+def _editing(rig) -> list:
+    """The rig's link meshes in Edit Mode, which keeps its own copy of the
+    geometry and writes it back over any change made to the mesh meanwhile."""
+    return [obj for obj in builder.link_meshes(rig) if obj.mode == "EDIT"]
 
 
 class KINEMA_OT_meshes_to_file_origin(Operator):
@@ -269,9 +399,21 @@ class KINEMA_OT_meshes_to_file_origin(Operator):
             if rig is None:
                 self.report({"WARNING"}, "No Kinema rig to move")
                 return {"CANCELLED"}
+        editing = _editing(rig)
+        if editing:
+            self.report(
+                {"WARNING"},
+                f"Leave Edit Mode on '{editing[0].name}' first: this can change "
+                f"the meshes' geometry, which Edit Mode would write over",
+            )
+            return {"CANCELLED"}
+        damaged = [obj for obj in builder.link_meshes(rig) if _skew_damaged(obj)]
         moved, skipped = set_meshes_at_file_origin(rig, self.enabled)
         context.view_layer.update()
 
+        if damaged:
+            self.report({"WARNING"}, _damaged_message(damaged))
+            return {"FINISHED"} if moved else {"CANCELLED"}
         if skipped and not moved:
             self.report(
                 {"WARNING"},
