@@ -564,6 +564,18 @@ def _points_of(result, label) -> np.ndarray:
     )
 
 
+def _shown_points(obj) -> np.ndarray:
+    """Every vertex of ``obj`` as Blender shows it, shape keys and all, in world space."""
+    import bpy
+
+    bpy.context.view_layer.update()
+    evaluated = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    shown = evaluated.to_mesh()
+    points = np.array([tuple(obj.matrix_world @ v.co) for v in shown.vertices])
+    evaluated.to_mesh_clear()
+    return points
+
+
 def _gltf_json(path):
     """A ``.glb`` file's JSON chunk, read as the format lays it out."""
     import json
@@ -820,6 +832,70 @@ class TestGltfMeshes:
         written = np.array(sorted({point for point, _ in gltf_rig.written}))
         apart = np.linalg.norm(glb[:, None, :] - written[None, :, :], axis=-1)
         assert apart.min(axis=1).max() < 1e-6 and apart.min(axis=0).max() < 1e-6
+
+    @pytest.mark.parametrize("up_axis", ("Z", "Y"))
+    def test_a_mesh_with_shape_keys_lands_where_its_stl_does(
+        self, kin, builder, addon, tmp_path, clean_scene, up_axis
+    ):
+        """The builder bakes a visual's origin and scale into the mesh, and the
+        mesh shown is what its shape keys make of it: they are baked with it, or
+        it is drawn where the file put it. Keyed fully to lift it 0.1 m, written
+        as ``.stl`` too, which writes the mesh as shown. At File Origin, it is
+        back where it was written."""
+        import bpy
+
+        yourdfpy = pytest.importorskip("yourdfpy")
+        resolve = importlib.import_module(f"{addon.__name__}.io.resolve")
+        pose = importlib.import_module(f"{addon.__name__}.ops.pose")
+        scene = bpy.context.scene
+        obj = bpy.data.objects.new("keyed", _painted("keyed"))
+        scene.collection.objects.link(obj)
+        obj.shape_key_add(name="Basis")
+        lift = obj.shape_key_add(name="Lift")
+        for point in lift.data:
+            point.co.z += 0.1
+        lift.value = 1.0
+        for other in scene.objects:
+            other.select_set(other is obj)
+        bpy.ops.wm.stl_export(
+            filepath=str(tmp_path / "keyed.stl"), export_selected_objects=True,
+            forward_axis="Y", up_axis="Z", global_scale=1.0,
+        )
+        bpy.ops.export_scene.gltf(
+            filepath=str(tmp_path / "keyed.glb"), export_format="GLB", use_selection=True,
+            export_yup=up_axis == "Y",
+        )
+        written = _shown_points(obj)
+        mesh = obj.data
+        bpy.data.objects.remove(obj)
+        bpy.data.meshes.remove(mesh)
+
+        placed = '<origin xyz="0.3 -0.1 0.2" rpy="0.4 0 0.7"/>'
+        visuals = "".join(
+            f'<visual name="keyed_{kind}">{placed}<geometry>'
+            f'<mesh filename="keyed.{kind}" scale="1.5 1.5 1.5"/></geometry></visual>'
+            for kind in ("stl", "glb")
+        )
+        path = tmp_path / "keyed.urdf"
+        path.write_text(f'<robot name="keyed"><link name="base">{visuals}</link></robot>')
+        model = kin.model_from_urdf(
+            yourdfpy.URDF.load(str(path)), resolve.make_mesh_resolver(path)
+        )
+        result = builder.build_rig(model, builder.RigBuildOptions(gltf_up_axis=up_axis))
+        assert not result.warnings, f"visuals failed to load: {result.warnings}"
+        (stl,) = (o for o in result.mesh_objects if o.name.startswith("keyed_stl"))
+        (glb,) = (o for o in result.mesh_objects if o.name.startswith("keyed_glb"))
+        assert glb.data.shape_keys, "precondition: the morph target came in as shape keys"
+        assert not stl.data.shape_keys, "precondition: the STL is the mesh as shown"
+
+        def assert_same(points, expected):
+            apart = np.linalg.norm(points[:, None, :] - expected[None, :, :], axis=-1)
+            assert apart.min(axis=1).max() < 1e-5 and apart.min(axis=0).max() < 1e-5
+
+        assert_same(_shown_points(glb), _shown_points(stl))
+        moved, skipped = pose.set_meshes_at_file_origin(result.armature_object, True)
+        assert moved == 2 and not skipped
+        assert_same(_shown_points(glb), written)
 
     @pytest.mark.parametrize("written, read", [("Z", "Y"), ("Y", "Z")])
     def test_the_wrong_up_axis_turns_the_mesh_about_x(
