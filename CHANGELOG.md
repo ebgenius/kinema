@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **glTF Up Axis** (#153), in Import Options. A `.glb` or `.gltf` mesh is read **Z-up** by
+  default: its coordinates as they are, as RViz on Jazzy and Kilted and Gazebo read them,
+  and as kinema_catalog writes them. **Y** keeps the glTF specification's Y-up, which
+  Blender's exporter writes by default and RViz reads from Lyrical on. Nothing in a file
+  says which it is, and the wrong choice turns each mesh 90° about X. Until now Kinema read
+  every GLB as Y-up, so a description whose GLBs are Y-up needs **Y** set.
 - **Studio Look** (#107), in Robot Settings and optional on the quick bar. One click lights the
   scene with an HDRI that ships with Blender, ray traces it in EEVEE, puts a floor under
   the robots that catches their shadows and fades into a plain backdrop, and switches the

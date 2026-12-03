@@ -10,15 +10,21 @@ already says where the geometry belongs via the link frame, the ``<visual>``
 origin and the ``<mesh scale>`` attribute, so any extra "helpful" axis
 conversion by an importer has to be switched off or it fights the URDF.
 
-glTF is the exception: it is Y-up by definition, so a ``.glb`` made from a
-Z-up mesh, as Blender's exporter makes it, holds the mesh turned, and the
-importer's conversion is what turns it back. Left on, the mesh lands where
-the same mesh as ``.stl`` does.
+glTF is the exception, because files disagree about which way is up. The
+format says Y: Blender's exporter, left as it is, writes a Z-up mesh turned
+to Y-up, and its importer turns it back -- as RViz does from Lyrical on. But
+RViz on Jazzy and Kilted, and Gazebo on every release, read a GLB's
+coordinates as they are, Z-up like an STL's; so a GLB written for them, and
+kinema_catalog's, is exported with Blender's **+Y Up** off. Nothing in the
+file says which it is, so the import asks: ``up_axis`` ``"Z"`` undoes the
+importer's turn, and ``"Y"`` keeps it. Either way the mesh lands where the
+same mesh as ``.stl`` does, if the file was written as the option says.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import struct
 import xml.etree.ElementTree as ElementTree
 from collections import Counter
@@ -31,6 +37,11 @@ from . import dae
 
 #: Extensions we can load, lowercase, including the dot.
 SUPPORTED_SUFFIXES = frozenset({".dae", ".stl", ".obj", ".ply", ".glb", ".gltf"})
+
+#: Which way up a glTF file's coordinates are: ``"Z"``, as RViz on Jazzy and
+#: Kilted and Gazebo read them and kinema_catalog writes them, or ``"Y"``, as
+#: the glTF specification has them. The default is the first.
+GLTF_UP_AXES = ("Z", "Y")
 
 
 class MeshLoadError(RuntimeError):
@@ -80,8 +91,13 @@ _GLTF_DATA = (
 )
 
 
-def _import_gltf(path: Path, collection) -> list[bpy.types.Object]:
+def _import_gltf(path: Path, collection, up_axis: str = "Z") -> list[bpy.types.Object]:
     """A glTF file's meshes, each placed as its nodes place it, and nothing else.
+
+    The importer always reads the file as Y-up, turning every point
+    ``(x, y, z)`` to ``(x, -z, y)``: +90 degrees about X. With ``up_axis``
+    ``"Z"`` each mesh's placement is turned back, before the caller bakes it,
+    so the file's coordinates arrive as they are.
 
     The importer builds the file's node tree: empties, and meshes under them.
     Each mesh keeps its own placement through the tree, unparented, as the
@@ -108,6 +124,8 @@ def _import_gltf(path: Path, collection) -> list[bpy.types.Object]:
     - a skinned one, with everything its import made removed: its meshes come
       parented to an armature and deformed by it.
     """
+    if up_axis not in GLTF_UP_AXES:
+        raise ValueError(f"glTF up axis {up_axis!r}, not one of {GLTF_UP_AXES}")
     if not hasattr(bpy.ops.import_scene, "gltf"):
         raise MeshLoadError(f"{path.name}: Blender's glTF importer isn't enabled")
     if _animated(path):
@@ -148,6 +166,11 @@ def _import_gltf(path: Path, collection) -> list[bpy.types.Object]:
         )
     meshes = [obj for obj in created if obj.type == "MESH"]
     placed = {obj: _world(obj) for obj in meshes}
+    if up_axis == "Z":
+        # The importer's turn, undone on the whole placement: its vertices and
+        # nodes were both turned, so this one rotation puts back the file's own.
+        unturn = Matrix.Rotation(-math.pi / 2, 4, "X")
+        placed = {obj: unturn @ matrix for obj, matrix in placed.items()}
     shared = set()
     for obj in meshes:
         obj.parent = None
@@ -212,11 +235,13 @@ def load_mesh(
     *,
     collection: bpy.types.Collection,
     name: str = "",
+    gltf_up_axis: str = "Z",
 ) -> list[bpy.types.Object]:
     """Import one mesh file and return the objects created.
 
     Objects are left at the origin in file coordinates; the caller positions
-    them from the URDF.
+    them from the URDF. ``gltf_up_axis`` says which way up a ``.glb`` or
+    ``.gltf`` is written (see :data:`GLTF_UP_AXES`); other formats ignore it.
     """
     path = Path(filepath)
     if not path.is_file():
@@ -243,7 +268,7 @@ def load_mesh(
             global_scale=1.0, forward_axis="Y", up_axis="Z",
         )
     elif suffix in (".glb", ".gltf"):
-        objects = _import_gltf(path, collection)
+        objects = _import_gltf(path, collection, gltf_up_axis)
     elif suffix == ".obj":
         objects = _import_via_operator(
             bpy.ops.wm.obj_import, path, collection,

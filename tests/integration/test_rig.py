@@ -457,8 +457,11 @@ def _painted(name):
     return mesh
 
 
-def _write_both(folder, variant):
+def _write_both(folder, variant, up_axis="Z"):
     """The same meshes written as ``<variant>.stl`` and ``<variant>.glb``, then removed.
+
+    The GLB is written ``up_axis`` up: Z with Blender's **+Y Up** off, as
+    kinema_catalog and GLBs made for RViz on Jazzy are; Y as the exporter comes.
 
     ``plain``: one mesh at the origin. ``nested``: one under an empty, both
     turned and moved, so the glTF has a node tree. ``twice``: one mesh used by
@@ -504,7 +507,8 @@ def _write_both(folder, variant):
         forward_axis="Y", up_axis="Z", global_scale=1.0,
     )
     bpy.ops.export_scene.gltf(
-        filepath=str(folder / f"{variant}.glb"), export_format="GLB", use_selection=True
+        filepath=str(folder / f"{variant}.glb"), export_format="GLB", use_selection=True,
+        export_yup=up_axis == "Y",
     )
     for obj in made:
         bpy.data.objects.remove(obj)
@@ -512,14 +516,17 @@ def _write_both(folder, variant):
     return written
 
 
-def _gltf_rig(kin, builder, addon, folder, variants):
+def _gltf_rig(kin, builder, addon, folder, variants, up_axis="Z", written_up=None):
     """A one-link rig with each variant on it twice, as ``.stl`` and as ``.glb``,
-    built on frame 5, and what ``plain`` wrote if it is one of them."""
+    built on frame 5, and what ``plain`` wrote if it is one of them. The GLBs are
+    imported ``up_axis`` up, and written so unless ``written_up`` says otherwise."""
     import bpy
 
     yourdfpy = pytest.importorskip("yourdfpy")
     resolve = importlib.import_module(f"{addon.__name__}.io.resolve")
-    written = {variant: _write_both(folder, variant) for variant in variants}
+    written = {
+        variant: _write_both(folder, variant, written_up or up_axis) for variant in variants
+    }
     bpy.context.scene.frame_set(5)
     visuals = "".join(
         f'<visual name="{v}_{kind}"><geometry><mesh filename="{v}.{kind}"/></geometry></visual>'
@@ -530,7 +537,7 @@ def _gltf_rig(kin, builder, addon, folder, variants):
     path.write_text(f'<robot name="gltf"><link name="base">{visuals}</link></robot>')
     urdf = yourdfpy.URDF.load(str(path))
     model = kin.model_from_urdf(urdf, resolve.make_mesh_resolver(path))
-    result = builder.build_rig(model, builder.RigBuildOptions())
+    result = builder.build_rig(model, builder.RigBuildOptions(gltf_up_axis=up_axis))
     assert not result.warnings, f"visuals failed to load: {result.warnings}"
     result.written = written.get("plain")
     return result
@@ -539,9 +546,11 @@ def _gltf_rig(kin, builder, addon, folder, variants):
 VARIANTS = ("plain", "nested", "twice")
 
 
-@pytest.fixture
-def gltf_rig(kin, builder, addon, tmp_path, clean_scene):
-    return _gltf_rig(kin, builder, addon, tmp_path, VARIANTS)
+@pytest.fixture(params=("Z", "Y"))
+def gltf_rig(request, kin, builder, addon, tmp_path, clean_scene):
+    """Every glTF test, for a GLB written Z-up and imported as Z, and one written
+    Y-up and imported as Y."""
+    return _gltf_rig(kin, builder, addon, tmp_path, VARIANTS, request.param)
 
 
 def _points_of(result, label) -> np.ndarray:
@@ -752,6 +761,21 @@ class TestGltfMeshes:
             assert units.scale_length == pytest.approx(0.001)
         finally:
             units.scale_length = 1.0
+
+    @pytest.mark.parametrize("written, read", [("Z", "Y"), ("Y", "Z")])
+    def test_the_wrong_up_axis_turns_the_mesh_about_x(
+        self, kin, builder, addon, tmp_path, clean_scene, written, read
+    ):
+        """What the option is for: a GLB read the other way up lands turned by 90
+        degrees about X, so the right one is not right by accident."""
+        from mathutils import Matrix
+
+        rig = _gltf_rig(kin, builder, addon, tmp_path, ("plain",), read, written)
+        stl, glb = _points_of(rig, "plain_stl"), _points_of(rig, "plain_glb")
+        turn = np.array(Matrix.Rotation(np.pi / 2 if read == "Y" else -np.pi / 2, 3, "X"))
+        turned = stl @ turn.T
+        apart = np.linalg.norm(glb[:, None, :] - turned[None, :, :], axis=-1)
+        assert apart.min(axis=1).max() < 1e-6 and apart.min(axis=0).max() < 1e-6
 
     def test_only_its_meshes_are_kept(self, gltf_rig):
         """No empty from the node tree, and each placed copy with a mesh of its own."""
