@@ -88,7 +88,7 @@ from bpy.types import Operator, PropertyGroup
 from mathutils import Matrix
 
 from ..rig import builder, motion_check
-from ..rig.velocity import frames_to_move
+from ..rig.velocity import frames_along
 from ..rig.waypoints import (
     MADE_HOLD,
     MOVE_JOINT,
@@ -988,20 +988,23 @@ def _unwrapped(motion):
 
 
 def _joint_move_sizer(rig, fps: float):
-    """How many frames a joint move from one set of joint values to another
-    takes, with no joint over its speed or acceleration limit as the Motion
-    Check measures them, keyed on Blender's default eased curve. A joint with no
-    speed limit is kept under what the check calls a jump.
+    """``frames(start, end)``: how many frames a joint move from one set of joint
+    values to another takes, with no joint over its speed or acceleration limit
+    as the Motion Check measures them, keyed on Blender's default eased curve;
+    and the names of the joints that jump on the way, which no number of frames
+    smooths out. A joint with no speed limit is kept under what the check calls
+    a jump.
 
-    Mimic joints count by the value their drivers give them at each end: by
-    their multipliers and offsets, held to their limits, and reading a wrapped
-    turn where their drivers do (``solver/chain.mimic_rules``). Every joint is
-    found by its bone, so an external axis named as a renamed joint once was
-    doesn't stand in for it."""
+    Mimic joints are followed along the move by the value their drivers give
+    them (``solver/chain.mimic_rules``): by their multipliers and offsets, held
+    to their limits, and reading a wrapped turn where their drivers do -- so one
+    held at a limit part-way counts as fast as it goes before it stops. Every
+    joint is found by its bone, so an external axis named as a renamed joint
+    once was doesn't stand in for it."""
     joints = check_joints(rig)
     at = {pb.name: i for i, pb in enumerate(builder.joint_bones(rig))}
     steps_to = mimic_rules(rig)
-    rules = []  # For each moving bone: the joint value it reads, and the steps.
+    rules = []  # For each moving bone: the keyed joint it reads, and the steps.
     for pose_bone in builder.moving_bones(rig):
         if pose_bone.name in at:
             rules.append((at[pose_bone.name], ()))
@@ -1014,27 +1017,34 @@ def _joint_move_sizer(rig, fps: float):
         for joint in joints
     ]
     accelerations = [joint.acceleration for joint in joints]
-
-    def value(q, rule) -> float | None:
-        index, steps = rule
-        if index is None or index >= len(q):
+    def follower(steps):
+        if not steps:
             return None
-        found = float(q[index])
-        for step in steps:
-            found = step(found)
-        if steps and _turns_in_range(steps[-1]):
-            # Held around the circle, it can read a whole turn from where it
-            # stands: the turn that puts it in its range is the one it shows.
-            middle = 0.5 * (steps[-1].lower + steps[-1].upper)
-            found -= 2.0 * math.pi * round((found - middle) / (2.0 * math.pi))
-        return found
+        last = steps[-1]
 
-    def frames(start, end) -> int:
-        changes = []
-        for rule in rules:
-            first, last = value(start, rule), value(end, rule)
-            changes.append(0.0 if first is None or last is None else last - first)
-        return frames_to_move(changes, speeds, accelerations, fps)
+        def follow(value: float) -> float:
+            for step in steps:
+                value = step(value)
+            if _turns_in_range(last):
+                # Held around the circle, it can read a whole turn from where
+                # it stands: the turn that puts it in its range is the one shown.
+                middle = 0.5 * (last.lower + last.upper)
+                value -= 2.0 * math.pi * round((value - middle) / (2.0 * math.pi))
+            return value
+
+        return follow
+
+    follows = [follower(steps) for _, steps in rules]
+    most = [math.prod(abs(step.multiplier) for step in steps) for _, steps in rules]
+
+    def frames(start, end) -> tuple[int, list[str]]:
+        paths = [
+            None if index is None or index >= min(len(start), len(end))
+            else (float(start[index]), float(end[index]), follow, fastest)
+            for (index, _), follow, fastest in zip(rules, follows, most, strict=True)
+        ]
+        found, jumped = frames_along(paths, speeds, accelerations, fps)
+        return found, [joints[i].name for i in jumped]
 
     return frames
 
@@ -1059,7 +1069,7 @@ def _joint_move_frames(rig, fps: float):
         if start is None or end is None:
             return 1  # The job is refused for it, with why.
         dof = min(int(start.dof), int(end.dof))
-        return sizer(list(start.q)[:dof], list(end.q)[:dof])
+        return sizer(list(start.q)[:dof], list(end.q)[:dof])[0]
 
     return frames
 
@@ -1138,23 +1148,32 @@ def resolve_overlaps(context, rig) -> Outcome:
             laid[at[id(motion)]] = strips.Retimed(_unwrapped(motion), frames)
         return plan_motions(laid, rig.kinema_waypoints)
 
-    def measure(pushed) -> dict:
-        """What each joint move across needs, from the values Generate keys."""
-        job = planned(pushed)
+    def as_generated(job):
+        """The values Generate keys on ``job``; refused for a marker it can't
+        follow, as Generate refuses the job for it."""
         changed, unreachable, _ = _as_generated(context, rig, job.spans)
         if unreachable:
             names = ", ".join(f"'{name}'" for name in unreachable)
             raise _Refused(
                 f"{names}: the robot can't follow the marker there from the "
-                f"configuration it was taught in, so the joint move to it can't be "
-                f"timed. Move the marker back, or pose the robot there and press "
+                f"configuration it was taught in, so Generate Motion would refuse "
+                f"the job. Move the marker back, or pose the robot there and press "
                 f"Update"
             )
+        return changed
+
+    jumping = {}  # By the motion a joint move leads into: joints that jump on it.
+
+    def measure(pushed) -> dict:
+        """What each joint move across needs, from the values Generate keys."""
+        job = planned(pushed)
+        changed = as_generated(job)
         across = {(span.start_frame, span.end_frame): span for span in job.spans}
         needed = {}
+        jumping.clear()
         for _, motion, (first, last) in pushed.joint_moves:
             span = across[(first, last)]  # plan() lays the joint move there.
-            needed[id(motion)] = sizer(
+            needed[id(motion)], jumping[id(motion)] = sizer(
                 values_at(rig, span.start, first, changed)[: span.start.dof],
                 values_at(rig, span.end, last, changed)[: span.end.dof],
             )
@@ -1172,7 +1191,8 @@ def resolve_overlaps(context, rig) -> Outcome:
             )
         if not pushed.moved:
             return Outcome(False, "INFO", "No motions overlap")
-        planned(pushed)
+        # Measured already where a joint move was timed, but not where none was.
+        as_generated(planned(pushed))
     except (WaypointError, _Refused) as exc:
         return Outcome(False, "ERROR", f"{exc}. Nothing was moved")
     last_frame = bpy.types.Scene.bl_rna.properties["frame_current"].hard_max - 1
@@ -1192,6 +1212,7 @@ def resolve_overlaps(context, rig) -> Outcome:
         f"'{_unwrapped(motion).name}' to frames {first}-{last}"
         for motion, (first, last) in pushed.moved
     )
+    level = "INFO"
     for before, motion, (first, last) in pushed.joint_moves:
         start, end = waypoint_by_uid(rig, before.end), waypoint_by_uid(rig, motion.start)
         message += (
@@ -1199,7 +1220,16 @@ def resolve_overlaps(context, rig) -> Outcome:
             f"{first}-{last}, as few as keep its joints within their speed and "
             f"acceleration limits, keyed on Blender's default eased curve"
         )
-    return Outcome(True, "INFO", message)
+        jumped = jumping.get(id(motion))
+        if jumped:
+            level = "WARNING"
+            names = ", ".join(f"'{name}'" for name in jumped)
+            verb = "jumps" if len(jumped) == 1 else "jump"
+            message += (
+                f"; {names} {verb} on the way, where a mimic's driver flips it over, "
+                f"which no number of frames smooths out: Check Motion flags it"
+            )
+    return Outcome(True, level, message)
 
 
 # --------------------------------------------------------------------------

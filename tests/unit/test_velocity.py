@@ -256,3 +256,41 @@ class TestFramesToMove:
 
     def test_a_move_that_fits_exactly_takes_no_extra_frame(self):
         assert velocity.frames_to_move([1.0], [1.5], [None], 24.0) == 24
+
+
+class TestFramesAlong:
+    """A joint move timed by following each joint along the eased curve."""
+
+    def test_a_keyed_joint_takes_what_frames_to_move_gives(self):
+        assert velocity.frames_along([(0.0, 1.2, None, 1.0)], [3.2], [None], 24.0) == (14, [])
+        assert velocity.frames_along([(0.0, 1.0, None, 1.0)], [None], [1.0], 24.0) == (
+            velocity.frames_to_move([1.0], [None], [1.0], 24.0), []
+        )
+
+    def test_a_mimic_at_twice_its_leader_counts_twice(self):
+        doubled = (0.0, 0.5, lambda value: 2.0 * value, 2.0)
+        assert velocity.frames_along([doubled], [1.0], [None], 24.0) == (
+            velocity.frames_to_move([1.0], [1.0], [None], 24.0), []
+        )
+
+    def test_one_held_at_a_limit_part_way_counts_as_fast_as_it_goes(self):
+        """grip 0 to 0.04, its mirror held at -0.02, the tip at twice the mirror:
+        the tip moves 0.04 m, but all of it in the first half, where the eased
+        curve is fastest -- as fast as 0.08 m over the whole move would go."""
+        tip = (0.0, 0.04, lambda grip: 2.0 * max(-grip, -0.02) + 0.01, 2.0)
+        assert velocity.frames_along([tip], [0.1], [None], 24.0) == (29, [])
+        assert velocity.frames_to_move([0.04], [0.1], [None], 24.0) == 15, (
+            "timed by where it ends, it would get half"
+        )
+
+    def test_a_jump_times_nothing_and_is_named(self):
+        """A turn read wrapped flips from 1 to -1 at pi: a jump, whatever the frames."""
+        flips = (3.13, 3.15, lambda a: 1.0 if a < math.pi else -1.0, 1.0)
+        keyed = (0.0, 0.3, None, 1.0)
+        assert velocity.frames_along([flips, keyed], [1.0, 1.0], [None, None], 24.0) == (
+            velocity.frames_to_move([0.0, 0.3], [1.0, 1.0], [None, None], 24.0), [0]
+        )
+
+    def test_a_joint_that_doesnt_move_times_nothing(self):
+        still = [None, (0.2, 0.2, None, 1.0)]
+        assert velocity.frames_along(still, [1.0, 1.0], [None, None], 24.0) == (1, [])

@@ -235,6 +235,21 @@ class TestADraggedMarker:
         assert _frames(api, arm6) == {"out": (1, 25), "in": (10, 40)}
 
 
+class TestNoJointMoveAcross:
+    def test_a_marker_out_of_reach_moves_nothing(self, api, arm6):
+        """The later motion starts where the one before ends, so no joint move is
+        timed; its waypoint's marker is out of reach all the same, and Generate
+        would refuse the job for it."""
+        api.add_waypoint(arm6, "home", HOME)
+        api.add_waypoint(arm6, "far", AWAY)
+        _waypoint(arm6, "far").marker.matrix_basis.translation.x += 10.0
+        api.add_motion(arm6, "home", "far", 1, 25, name="out")
+        api.add_motion(arm6, "far", "home", 10, 40, name="back")
+        report = api.resolve_overlaps(arm6)
+        assert not report.done and "can't follow the marker" in report.message, report
+        assert _frames(api, arm6) == {"out": (1, 25), "back": (10, 40)}
+
+
 class TestPastTheLastFrame:
     def test_a_motion_pushed_past_blenders_last_frame_moves_nothing(self, api, arm6):
         import bpy
@@ -338,11 +353,13 @@ class TestMimicJoints:
         frames = job._joint_move_frames(rig, 24.0)(by_name[shut.name], by_name[wide.name])
         assert frames == 29, "1.2 s at 24 fps, rounded up; grip alone needs 3"
 
-    def test_a_mimic_held_at_its_limit_counts_as_far_as_it_moves(
-        self, addon, job, fixture_dir, clean_scene, tmp_path
+    def test_a_mimic_held_at_its_limit_counts_as_fast_as_it_goes(
+        self, addon, api, job, fixture_dir, clean_scene, tmp_path, at_24_fps
     ):
         """grip_mirror narrowed to [-0.02, 0]: from grip 0 to 0.04 it stops at
-        -0.02, and grip_tip, at 2x, moves 0.04 m, not 0.08."""
+        -0.02 half-way, and grip_tip, at 2x, moves 0.04 m -- all of it in the half
+        where the eased curve is fastest, as fast as 0.08 m over the whole move.
+        At 0.1 m/s that needs 1.2 s, 29 frames; timed by where it ends, 15."""
         import bpy
 
         text = (fixture_dir / "gripper_mimic.urdf").read_text(encoding="utf-8")
@@ -355,16 +372,27 @@ class TestMimicJoints:
         assert "FINISHED" in bpy.ops.kinema.build_robot(filepath=str(tmp_path / "narrow.urdf"))
         rig = bpy.context.view_layer.objects.active
         _limit(addon, rig, "grip_tip", 0.1)
-        frames = job._joint_move_sizer(rig, 24.0)([0.0, 0.0], [0.0, 0.04])
-        assert frames == _as_blender_moves_it(addon, job, rig, [0.0, 0.0], [0.0, 0.04])
-        assert frames == 15, "0.04 m at 0.1 m/s, eased: 0.6 s"
+        assert job._joint_move_sizer(rig, 24.0)([0.0, 0.0], [0.0, 0.04]) == (29, [])
 
-    def test_a_mimic_reading_a_wrapped_turn_counts_as_far_as_it_moves(
+        api.add_waypoint(rig, "shut", [0.0, 0.0])
+        api.add_waypoint(rig, "wide", [0.0, 0.04])
+        api.add_motion(rig, "shut", "shut", 1, 10, name="hold")
+        api.add_motion(rig, "wide", "shut", 5, 45, name="close")
+        assert api.resolve_overlaps(rig).done
+        assert _frames(api, rig)["close"] == (39, 79), "29 frames to open across"
+        generated = api.generate(rig)
+        assert generated.done, generated
+        across = _row(rig, "to wide")
+        assert across.speed_joint == "grip_tip", "precondition: the tip is the fastest"
+        assert 0.9 < across.speed_ratio <= 1.0 + 1e-4, across.speed_ratio
+
+    def test_a_mimic_reading_a_wrapped_turn_jumps_and_is_named(
         self, addon, job, clean_scene, tmp_path
     ):
         """a, continuous, from 3.13 to 3.15 rad: m, held to [-1, 1] around the
-        circle, goes from 1 to -1 -- a turn of 2 rad, which a's own 0.02 rad
-        doesn't say. That the turn shown is the one the rig shows is
+        circle, flips from 1 to -1, and n, half of m, from 0.5 to -0.5. No number
+        of frames smooths a flip out: neither times the move, and both are
+        named. That the turns are the ones the rig shows is
         test_mimic.TestWrappedReading's: the chain and the bones agree."""
         import bpy
 
@@ -372,9 +400,26 @@ class TestMimicJoints:
         (tmp_path / "wrapped.urdf").write_text(mimic.WRAPPED, encoding="utf-8")
         assert "FINISHED" in bpy.ops.kinema.build_robot(filepath=str(tmp_path / "wrapped.urdf"))
         rig = bpy.context.view_layer.objects.active
-        assert job._joint_move_sizer(rig, 24.0)([3.13], [3.15]) == 72, (
-            "m turns 2 rad at 1 rad/s, eased: 3 s"
+        assert job._joint_move_sizer(rig, 24.0)([3.13], [3.15]) == (1, ["m", "n"])
+        assert job._joint_move_sizer(rig, 24.0)([0.0], [0.9]) == (33, []), (
+            "short of the flip, m turns 0.9 rad at 1 rad/s, eased: 1.35 s"
         )
+
+    def test_resolve_overlaps_warns_of_the_flip(self, api, clean_scene, tmp_path):
+        import bpy
+
+        mimic = importlib.import_module("tests.integration.test_mimic")
+        (tmp_path / "wrapped.urdf").write_text(mimic.WRAPPED, encoding="utf-8")
+        assert "FINISHED" in bpy.ops.kinema.build_robot(filepath=str(tmp_path / "wrapped.urdf"))
+        rig = bpy.context.view_layer.objects.active
+        api.add_waypoint(rig, "before", [3.13])
+        api.add_waypoint(rig, "after", [3.15])
+        api.add_motion(rig, "before", "before", 1, 10, name="hold")
+        api.add_motion(rig, "after", "before", 5, 30, name="back")
+        report = api.resolve_overlaps(rig)
+        assert (report.done, report.level) == (True, "WARNING"), report
+        assert "'m', 'n' jump on the way" in report.message, report.message
+        assert _frames(api, rig)["back"] == (11, 36), "the flip times nothing: a frame"
 
 
 class TestAnAxisNamedAsARenamedJoint:
@@ -392,7 +437,7 @@ class TestAnAxisNamedAsARenamedJoint:
         names = [pb.name for pb in builder.joint_bones(arm6)]
         start, end = [0.0] * len(names), [0.0] * len(names)
         start[names.index("joint6_control")], end[names.index("joint6_control")] = -0.3, 0.9
-        assert job._joint_move_sizer(arm6, 24.0)(start, end) == 14
+        assert job._joint_move_sizer(arm6, 24.0)(start, end) == (14, [])
 
 
 def _limit(addon, rig, joint, velocity):
@@ -402,32 +447,3 @@ def _limit(addon, rig, joint, velocity):
         if pb.bone.get(builder.PROP_MIMIC_JOINT) == joint
     )
     bone[builder.PROP_VELOCITY] = velocity
-
-
-def _as_blender_moves_it(addon, job, rig, start, end, fps=24.0):
-    """The frames for the joint move as Blender's own drivers move every joint,
-    and the Motion Check reads them: each set at both ends, and read back."""
-    import bpy
-
-    builder = importlib.import_module(f"{addon.__name__}.rig.builder")
-    velocity = importlib.import_module(f"{addon.__name__}.rig.velocity")
-    reading = importlib.import_module(f"{addon.__name__}.ops.velocity")
-    check = importlib.import_module(f"{addon.__name__}.rig.motion_check")
-
-    def channel(pose_bone):
-        prismatic = pose_bone.bone.get(builder.PROP_JOINT_TYPE) == "prismatic"
-        return pose_bone.location if prismatic else pose_bone.rotation_euler
-
-    def values(q):
-        for pose_bone, value in zip(builder.joint_bones(rig), q, strict=True):
-            channel(pose_bone)[1] = value
-        bpy.context.view_layer.update()
-        return [reading.joint_value(pb) for pb in builder.moving_bones(rig)]
-
-    joints = job.check_joints(rig)
-    speeds = [
-        j.velocity or (check.JUMP_PRISMATIC if j.prismatic else check.JUMP_REVOLUTE) * fps
-        for j in joints
-    ]
-    changes = [b - a for a, b in zip(values(start), values(end), strict=True)]
-    return velocity.frames_to_move(changes, speeds, [j.acceleration for j in joints], fps)
