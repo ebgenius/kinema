@@ -3,15 +3,21 @@
 kinema_catalog keeps its robots' descriptions in git and lists them in one index,
 ``catalog.json``, which its ``meshkit index`` builds. Pointed at a clone of it in
 the preferences, as the **Catalog Folder**, Kinema lists that index's entries in
-place of the bundled catalogue, with what the index says of each: its kind, its
-tags and its licence.
+place of the bundled catalogue, with what the index says of each: its kind, a
+robot's category, its tags and its licence.
+
+What an entry is, the index says in two fields (kinema_catalog #34). ``kind`` is
+how it is used: a ``robot`` stands on its own, an ``end_effector`` or a ``hand``
+mounts on a robot's flange. ``category`` says which robot, so only a robot has
+one. Kinema's own filter tags each read one of them, or a tag; kinema_catalog's
+``catalog/README.md`` has the table.
 
 The folder is valid when a ``catalog.json`` is at its top, as in a clone, or one
 level down, as in the family release zips unpacked side by side, and lists
 entries Kinema reads. Several are merged.
 
 Every entry is checked field by field against what ``catalog.schema.json``
-(schema version 1) asks, since Blender carries no JSON Schema validator. An entry
+(schema version 2) asks, since Blender carries no JSON Schema validator. An entry
 that fails is left out and its problem kept, to be shown, instead of the whole
 folder failing. ``tests/unit/test_catalog_folder.py`` holds these checks to a copy
 of the schema, so they can't drift apart unseen.
@@ -34,18 +40,23 @@ INDEX = "catalog.json"
 #: submodule each.
 SOURCES = "src"
 #: The index's schema version that this module reads.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 #: The fields an index may have at its top; ``schema_version`` and ``entries`` it must.
 INDEX_FIELDS = ("$schema", "schema_version", "generated_from", "entries")
-#: Every field an entry must have; ``licence_note`` is the one optional field.
+#: Every field an entry must have. Of the optional ones, ``category`` a robot
+#: must have, and nothing else may (:data:`ROBOT_KINDS`).
 REQUIRED = (
-    "id", "name", "kind", "category", "family", "maker", "tags", "licence",
+    "id", "name", "kind", "family", "maker", "tags", "licence",
     "submodule", "entry", "format", "args", "mesh_base",
 )
-OPTIONAL = ("licence_note",)
+OPTIONAL = ("category", "licence_note")
 KINDS = ("robot", "end_effector", "hand", "base", "scene")
-CATEGORIES = ("arm", "mobile", "legged")
+#: The kinds that stand on their own, and so have a category.
+ROBOT_KINDS = ("robot",)
+#: A robot's, and only a robot's. ``mobile`` is wheeled or tracked; ``humanoid``
+#: covers bipeds and wheeled humanoids alike.
+CATEGORIES = ("arm", "dual_arm", "mobile", "mobile_manipulator", "quadruped", "humanoid")
 FORMATS = ("xacro", "urdf")
 
 #: What a kind reads as in a list.
@@ -74,7 +85,8 @@ class FolderEntry:
     id: str
     name: str
     kind: str
-    category: str
+    #: A robot's; None for anything else.
+    category: str | None
     family: str
     maker: str
     tags: tuple[str, ...]
@@ -102,8 +114,11 @@ class FolderEntry:
 
     @property
     def description(self) -> str:
-        """Kind, category, tags and licence, as one line."""
-        parts = [KIND_LABELS.get(self.kind, self.kind), self.category]
+        """Kind, a robot's category, tags and licence, as one line:
+        "Robot · quadruped · BSD-3-Clause", "End Effector · gripper · MIT"."""
+        parts = [KIND_LABELS.get(self.kind, self.kind)]
+        if self.category:
+            parts.append(self.category.replace("_", " "))
         parts += [tag.replace("_", " ") for tag in self.tags]
         parts.append(self.licence)
         return " · ".join(parts)
@@ -140,7 +155,7 @@ class Folder:
 
 
 def entry_problems(record) -> list[str]:
-    """What is wrong with one record of an index, against schema version 1; none
+    """What is wrong with one record of an index, against schema version 2; none
     when it is a valid entry."""
     if not isinstance(record, dict):
         return ["not an object"]
@@ -166,6 +181,16 @@ def entry_problems(record) -> list[str]:
     text("name")
     text("kind", choices=KINDS)
     text("category", choices=CATEGORIES)
+    # As the schema's if/then/else has it: a robot has a category, and nothing
+    # else does. Without a kind, the schema asks for one, as for a robot; with
+    # one it doesn't know, that is the problem to name.
+    kind = record.get("kind", "robot")
+    if kind not in KINDS:
+        pass
+    elif kind in ROBOT_KINDS and "category" not in record:
+        problems.append(f"no 'category', which a {kind} has")
+    elif kind not in ROBOT_KINDS and "category" in record:
+        problems.append(f"a 'category', which only a robot has, on a {kind!r}")
     text("family", _NAME)
     text("maker")
     text("licence")
@@ -196,7 +221,7 @@ def _entry(record: dict, root: Path, folder: Path) -> FolderEntry:
         id=record["id"],
         name=record["name"],
         kind=record["kind"],
-        category=record["category"],
+        category=record.get("category"),
         family=record["family"],
         maker=record["maker"],
         tags=tuple(record["tags"]),

@@ -8,7 +8,7 @@
   "additionalProperties": false,
   "properties": {
     "$schema": { "type": "string" },
-    "schema_version": { "const": 1 },
+    "schema_version": { "const": 2 },
     "generated_from": { "type": "string" },
     "entries": {
       "type": "array",
@@ -18,23 +18,35 @@
   "$defs": {
     "entry": {
       "type": "object",
-      "required": ["id", "name", "kind", "category", "family", "maker", "tags", "licence",
+      "required": ["id", "name", "kind", "family", "maker", "tags", "licence",
                    "submodule", "entry", "format", "args", "mesh_base"],
       "additionalProperties": false,
+      "if": { "properties": { "kind": { "const": "robot" } } },
+      "then": { "required": ["category"] },
+      "else": { "not": { "required": ["category"] } },
       "properties": {
         "id": {
           "description": "Short name, unique across the catalog; what the launcher takes on its command line.",
           "type": "string", "pattern": "^[a-z][a-z0-9_]*$"
         },
         "name": { "description": "Human-readable name.", "type": "string", "minLength": 1 },
-        "kind": { "enum": ["robot", "end_effector", "hand", "base", "scene"] },
-        "category": { "enum": ["arm", "mobile", "legged"] },
+        "kind": {
+          "description": "How the entry is used: a robot stands on its own; an end_effector or a hand mounts on a robot's flange; a base is a platform an arm mounts on.",
+          "enum": ["robot", "end_effector", "hand", "base", "scene"]
+        },
+        "category": {
+          "description": "Which robot: present on every robot, and on nothing else. mobile is wheeled or tracked; humanoid covers bipeds and wheeled humanoids.",
+          "enum": ["arm", "dual_arm", "mobile", "mobile_manipulator", "quadruped", "humanoid"]
+        },
         "family": {
           "description": "A maker's range: the catalog/<family>.yaml the entry comes from, and the release zip it ships in.",
           "type": "string", "pattern": "^[a-z][a-z0-9_]*$"
         },
         "maker": { "type": "string", "minLength": 1 },
-        "tags": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "tags": {
+          "description": "What kind and category leave out. meshkit holds the sources to a fixed list (catalog/README.md); a reader takes any, so a new tag needs no new schema version.",
+          "type": "array", "items": { "type": "string", "minLength": 1 }
+        },
         "licence": {
           "description": "SPDX expression; LicenseRef-* for terms SPDX does not list.",
           "type": "string", "minLength": 1

@@ -25,7 +25,7 @@ UR5E = json.loads((FIXTURES / "clone" / "catalog.json").read_text(encoding="utf-
 ][3]
 
 
-def _index(entries, version=1) -> str:
+def _index(entries, version=2) -> str:
     return json.dumps({"schema_version": version, "entries": entries})
 
 
@@ -71,6 +71,12 @@ def _with(**fields):
     return record
 
 
+def _without_category(**fields):
+    record = _with(**fields)
+    del record["category"]
+    return record
+
+
 #: Records, each valid or invalid by the schema, to hold the checks to.
 RECORDS = {
     "as it is": UR5E,
@@ -86,7 +92,13 @@ RECORDS = {
     "an id that isn't a string": _with(id=5),
     "a family with a dash": _with(family="universal-robots"),
     "an unknown kind": _with(kind="gripper"),
-    "an unknown category": _with(category="humanoid"),
+    "an unknown category": _with(category="legged"),
+    "schema 2's categories": _with(category="mobile_manipulator"),
+    "a robot without a category": _without("category"),
+    "an end effector without a category": _without_category(kind="end_effector"),
+    "a hand without a category": _without_category(kind="hand"),
+    "an end effector with a category": _with(kind="end_effector"),
+    "a base with a category": _with(kind="base", category="mobile"),
     "an unknown format": _with(format="mjcf"),
     "an entry that isn't URDF or xacro": _with(entry="model.sdf"),
     "an empty name": _with(name=""),
@@ -133,20 +145,20 @@ def test_the_fixture_indexes_are_valid(path):
 
 #: Whole indexes, around one valid entry, to hold the index's own checks to.
 INDEXES = {
-    "as it is": {"schema_version": 1, "entries": [UR5E]},
+    "as it is": {"schema_version": 2, "entries": [UR5E]},
     "with its schema and source": {
-        "$schema": "./catalog.schema.json", "schema_version": 1,
+        "$schema": "./catalog.schema.json", "schema_version": 2,
         "generated_from": "catalog/*.yaml", "entries": [UR5E],
     },
-    "another version": {"schema_version": 2, "entries": [UR5E]},
+    "another version": {"schema_version": 1, "entries": [UR5E]},
     "a version that's true": {"schema_version": True, "entries": [UR5E]},
-    "a version that's text": {"schema_version": "1", "entries": [UR5E]},
+    "a version that's text": {"schema_version": "2", "entries": [UR5E]},
     "no version": {"entries": [UR5E]},
-    "no entries": {"schema_version": 1},
-    "entries that aren't a list": {"schema_version": 1, "entries": {"ur5e": UR5E}},
-    "an unknown field": {"schema_version": 1, "entries": [UR5E], "robots": []},
-    "a schema that isn't text": {"$schema": 1, "schema_version": 1, "entries": [UR5E]},
-    "a source that isn't text": {"generated_from": [], "schema_version": 1, "entries": [UR5E]},
+    "no entries": {"schema_version": 2},
+    "entries that aren't a list": {"schema_version": 2, "entries": {"ur5e": UR5E}},
+    "an unknown field": {"schema_version": 2, "entries": [UR5E], "robots": []},
+    "a schema that isn't text": {"$schema": 1, "schema_version": 2, "entries": [UR5E]},
+    "a source that isn't text": {"generated_from": [], "schema_version": 2, "entries": [UR5E]},
 }
 
 
@@ -164,6 +176,10 @@ def test_a_problem_names_the_field():
         "'kind' is 'gripper', not one of robot, end_effector, hand, base, scene"
     ]
     assert folder.entry_problems(_without("licence")) == ["no 'licence'"]
+    assert folder.entry_problems(_without("category")) == ["no 'category', which a robot has"]
+    assert folder.entry_problems(_with(kind="hand")) == [
+        "a 'category', which only a robot has, on a 'hand'"
+    ]
 
 
 # --------------------------------------------------------------------------
@@ -187,8 +203,17 @@ class TestAnEntry:
         assert so100.mesh_base == "src/SO-ARM100/Simulation/SO100"
 
     def test_its_description_has_kind_category_tags_and_licence(self):
+        ur5e = folder.load(FIXTURES / "clone").get("ur5e")
+        assert ur5e.description == "Robot · arm · BSD-3-Clause"
+
+    def test_what_isnt_a_robot_has_no_category_in_its_description(self):
         gripper = folder.load(FIXTURES / "clone").get("gripper_2f")
-        assert gripper.description == "End Effector · arm · gripper · BSD-3-Clause"
+        assert gripper.category is None
+        assert gripper.description == "End Effector · gripper · parallel · BSD-3-Clause"
+
+    def test_a_two_word_category_reads_as_words(self):
+        entry = folder._entry(_with(category="mobile_manipulator"), FIXTURES, FIXTURES)
+        assert entry.description == "Robot · mobile manipulator · BSD-3-Clause"
 
     def test_its_file_from_a_clone_is_as_the_index_names_it(self):
         ur5e = folder.load(FIXTURES / "clone").get("ur5e")
@@ -309,10 +334,10 @@ class TestAFolder:
         assert len(found.problems) == 1 and "entry bad: 'kind'" in found.problems[0]
 
     def test_another_schema_version_lists_nothing_and_says_why(self, tmp_path):
-        (tmp_path / "catalog.json").write_text(_index([UR5E], version=2), encoding="utf-8")
+        (tmp_path / "catalog.json").write_text(_index([UR5E], version=1), encoding="utf-8")
         found = folder.load(tmp_path)
         assert not found.valid
-        assert "schema version 2; Kinema reads version 1" in found.problems[0]
+        assert "schema version 1; Kinema reads version 2" in found.problems[0]
 
     def test_an_unreadable_index_says_so(self, tmp_path):
         (tmp_path / "catalog.json").write_text("{not json", encoding="utf-8")

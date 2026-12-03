@@ -162,7 +162,7 @@ class TestCatalogFolder:
                  import_robot._catalog_items(None, bpy.context)}
         assert items["gripper_2f"] == (
             "Two-Finger Gripper",
-            "gripper_2f · urdf — End Effector · arm · gripper · BSD-3-Clause",
+            "gripper_2f · urdf — End Effector · gripper · parallel · BSD-3-Clause",
         )
 
     def test_unpacked_zips_are_listed_together(self, preferences, fixture_dir, props):
