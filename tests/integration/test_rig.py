@@ -618,6 +618,50 @@ class TestGltfMeshes:
             found = np.abs(normals[here] - np.array(tuple(normal.vector))).max(axis=1).min()
             assert found < 1e-3, (position, tuple(normal.vector))
 
+    @pytest.mark.parametrize("up_axis", ("Z", "Y"))
+    def test_a_mesh_with_shape_keys_is_turned_with_them(
+        self, addon, tmp_path, clean_scene, up_axis
+    ):
+        """A glTF morph target comes in as shape keys, and the mesh shown is
+        what they make of it: turned back with the mesh, or it is left lying
+        on its side however the vertices were turned. Keyed fully to lift it
+        0.1 m, so the key itself has to have been turned too."""
+        import bpy
+
+        meshes = importlib.import_module(f"{addon.__name__}.io.meshes")
+        scene = bpy.context.scene
+        obj = bpy.data.objects.new("keyed", _painted("keyed"))
+        scene.collection.objects.link(obj)
+        written = np.array([tuple(v.co) for v in obj.data.vertices])
+        obj.shape_key_add(name="Basis")
+        lift = obj.shape_key_add(name="Lift")
+        for point in lift.data:
+            point.co.z += 0.1
+        lift.value = 1.0
+        for other in scene.objects:
+            other.select_set(other is obj)
+        path = tmp_path / "keyed.glb"
+        bpy.ops.export_scene.gltf(
+            filepath=str(path), export_format="GLB", use_selection=True,
+            export_yup=up_axis == "Y",
+        )
+        mesh = obj.data
+        bpy.data.objects.remove(obj)
+        bpy.data.meshes.remove(mesh)
+
+        target = bpy.data.collections.new("Visuals")
+        scene.collection.children.link(target)
+        (loaded,) = meshes.load_mesh(path, collection=target, name="keyed", gltf_up_axis=up_axis)
+        assert loaded.data.shape_keys, "precondition: the morph target came in as shape keys"
+        bpy.context.view_layer.update()
+        evaluated = loaded.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        shown = evaluated.to_mesh()
+        points = np.array([tuple(loaded.matrix_world @ v.co) for v in shown.vertices])
+        evaluated.to_mesh_clear()
+        expected = written + np.array([0.0, 0.0, 0.1])
+        apart = np.linalg.norm(points[:, None, :] - expected[None, :, :], axis=-1)
+        assert apart.min(axis=1).max() < 1e-6 and apart.min(axis=0).max() < 1e-6
+
     def test_a_skinned_file_is_refused_and_leaves_nothing(self, addon, tmp_path, clean_scene):
         """A mesh deformed by an armature can't ride a link rigidly: refused, and cleaned up."""
         import bpy

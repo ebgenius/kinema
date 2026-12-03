@@ -184,7 +184,9 @@ def _import_gltf(path: Path, collection, up_axis: str = "Z") -> list[bpy.types.O
         shared.add(obj.data)
     if up_axis == "Z":
         for mesh in shared:
-            mesh.transform(turn.inverted())
+            # Its shape keys too: a morph target comes in as them, and the mesh
+            # shown is what they make of it, not its vertices.
+            mesh.transform(turn.inverted(), shape_keys=True)
     _remove([obj for obj in created if obj.type != "MESH"], collections, before)
     return meshes
 
