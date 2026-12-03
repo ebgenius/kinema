@@ -762,6 +762,21 @@ class TestGltfMeshes:
         finally:
             units.scale_length = 1.0
 
+    def test_at_its_file_origin_it_is_where_it_was_written(self, gltf_rig, addon):
+        """Meshes at File Origin puts a mesh back in its file's coordinates, to be
+        exported as a drop-in replacement. Read Z-up, those are the file's own,
+        to write back with **+Y Up** off; read Y-up, the importer's, which its
+        exporter turns back with **+Y Up** on. Either way, the mesh lands where
+        it was before it was written, so exporting it as it was written gives
+        back the file."""
+        pose = importlib.import_module(f"{addon.__name__}.ops.pose")
+        moved, skipped = pose.set_meshes_at_file_origin(gltf_rig.armature_object, True)
+        assert moved and not skipped
+        glb = _points_of(gltf_rig, "plain_glb")
+        written = np.array(sorted({point for point, _ in gltf_rig.written}))
+        apart = np.linalg.norm(glb[:, None, :] - written[None, :, :], axis=-1)
+        assert apart.min(axis=1).max() < 1e-6 and apart.min(axis=0).max() < 1e-6
+
     @pytest.mark.parametrize("written, read", [("Z", "Y"), ("Y", "Z")])
     def test_the_wrong_up_axis_turns_the_mesh_about_x(
         self, kin, builder, addon, tmp_path, clean_scene, written, read

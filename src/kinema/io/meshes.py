@@ -166,11 +166,15 @@ def _import_gltf(path: Path, collection, up_axis: str = "Z") -> list[bpy.types.O
         )
     meshes = [obj for obj in created if obj.type == "MESH"]
     placed = {obj: _world(obj) for obj in meshes}
+    turn = Matrix.Rotation(math.pi / 2, 4, "X")
     if up_axis == "Z":
-        # The importer's turn, undone on the whole placement: its vertices and
-        # nodes were both turned, so this one rotation puts back the file's own.
-        unturn = Matrix.Rotation(-math.pi / 2, 4, "X")
-        placed = {obj: unturn @ matrix for obj, matrix in placed.items()}
+        # The importer turned the file from Y-up to Z-up: each vertex by
+        # ``turn``, and each node's placement to ``turn @ placed @ turn⁻¹``.
+        # Both are undone: the placement here, the vertices once each mesh is
+        # its object's own, below. Undone in the mesh, not on the placement,
+        # so the mesh *is* the file's: sent back to its file's coordinates
+        # (Meshes at File Origin), it is where the file has it.
+        placed = {obj: turn.inverted() @ matrix @ turn for obj, matrix in placed.items()}
     shared = set()
     for obj in meshes:
         obj.parent = None
@@ -178,6 +182,9 @@ def _import_gltf(path: Path, collection, up_axis: str = "Z") -> list[bpy.types.O
         if obj.data in shared:
             obj.data = obj.data.copy()
         shared.add(obj.data)
+    if up_axis == "Z":
+        for mesh in shared:
+            mesh.transform(turn.inverted())
     _remove([obj for obj in created if obj.type != "MESH"], collections, before)
     return meshes
 
