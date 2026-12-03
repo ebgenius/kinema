@@ -32,7 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as it was, each scene gets a world and a floor of its own, and one Ctrl+Z undoes it.
 - **Catalog Folder** (#105), in the preferences: a clone of kinema_catalog, or its release
   zips unpacked side by side. **Search Catalog…** lists its `catalog.json` in place of the
-  bundled list, with each entry's kind, tags and licence. The pick is imported from the
+  bundled list, with each entry's kind, a robot's category (arm, dual arm, mobile, mobile
+  manipulator, quadruped, humanoid), its tags and its licence; an end effector or a hand
+  has no category. It reads schema version 2 (kinema_catalog #34). The pick is imported from the
   folder, with its entry's xacro arguments. Packages are looked for across the catalog's
   submodules, and a submodule not yet cloned says how to clone it. **Add to Asset Browser**
   registers the folder as an Asset Library. Entries are checked against kinema_catalog's

@@ -1,6 +1,6 @@
 {
   "$schema": "./catalog.schema.json",
-  "schema_version": 1,
+  "schema_version": 2,
   "generated_from": "catalog/*.yaml",
   "entries": [
     {
@@ -71,11 +71,11 @@
       "id": "gripper_2f",
       "name": "Two-Finger Gripper",
       "kind": "end_effector",
-      "category": "arm",
       "family": "universal_robots",
       "maker": "Example",
       "tags": [
-        "gripper"
+        "gripper",
+        "parallel"
       ],
       "licence": "BSD-3-Clause",
       "submodule": "gripper_description",
