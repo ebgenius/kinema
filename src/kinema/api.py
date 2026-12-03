@@ -774,8 +774,10 @@ def resolve_overlaps(rig) -> Report:
     """Move ``rig``'s motions later until none overlap: Resolve Overlaps. Each
     motion that starts before the one ahead of it ends, and every motion after
     it, moves later; where it starts at another waypoint, by enough frames more
-    for a joint move across within the joints' speed limits. Each keeps its
-    duration. Not done, with nothing changed, where none overlap."""
+    for a joint move across within the joints' speed and acceleration limits,
+    from the joint values :func:`generate` keys at its ends. Each keeps its
+    duration. Not done, with nothing changed, where none overlap, or where a
+    motion would be moved past Blender's last frame."""
     import bpy
 
     from .ops import waypoints as job

@@ -13,8 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   overlap, and `kinema.api.resolve_overlaps`. It moves each motion that starts before the
   one ahead of it ends later, with every motion after it, so they run one after another,
   each as long as it was. Where it starts at another waypoint, the joint move across gets
-  as few frames as the joints' speed and acceleration limits allow. An overlap made in
-  the NLA editor is resolved from where its strip plays.
+  as few frames as the joints' speed and acceleration limits allow, from the joint values
+  Generate Motion keys at its ends; a joint with no speed limit is kept under what the
+  Motion Check calls a jump. An overlap made in the NLA editor is resolved from where its
+  strip plays.
 
 - **Studio Look** (#107), in Robot Settings and optional on the quick bar. One click lights the
   scene with an HDRI that ships with Blender, ray traces it in EEVEE, puts a floor under

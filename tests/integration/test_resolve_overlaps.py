@@ -6,7 +6,9 @@ The claims:
   the job then generates and checks with nothing flagged;
 * where the later motion starts at another waypoint, the joint move across gets
   as few frames as the joints' speed limits allow, and plays within them, as
-  the Motion Check measures it;
+  the Motion Check measures it -- from the joint values Generate keys, where a
+  marker was dragged since teaching too;
+* a motion isn't pushed past Blender's last frame;
 * an overlap made by moving a strip in the NLA editor is seen, and resolved
   from the frames the strip plays;
 * mimic joints count, by their multipliers.
@@ -145,6 +147,71 @@ class TestTheJointMoveAcross:
         )
 
 
+def _waypoint(rig, name):
+    return next(w for w in rig.kinema_waypoints if w.name == name)
+
+
+@pytest.mark.usefixtures("at_24_fps")
+class TestADraggedMarker:
+    """The joint move across is timed from the joint values Generate keys, not
+    those taught: a marker dragged since teaching keys others."""
+
+    def test_the_joint_move_to_it_is_timed_from_where_it_is_now(self, api, arm6, job):
+        api.add_waypoint(arm6, "home", HOME)
+        api.add_waypoint(arm6, "away", AWAY)
+        api.add_waypoint(arm6, "there", OTHER)
+        # Taught where 'away' is, then its marker dragged to where 'there' is:
+        # timed from what was taught, the joint move to it would get one frame.
+        api.add_waypoint(arm6, "other", AWAY)
+        other = _waypoint(arm6, "other")
+        other.marker.matrix_basis = _waypoint(arm6, "there").marker.matrix_basis.copy()
+        assert job.marker_has_moved(other), "precondition: dragged"
+        assert job._joint_move_frames(arm6, 24.0)(
+            _waypoint(arm6, "away").uid, other.uid
+        ) == 1, "precondition: as taught, nothing moves"
+        api.add_motion(arm6, "home", "away", 1, 25, name="out")
+        api.add_motion(arm6, "other", "home", 10, 40, name="in")
+
+        assert api.resolve_overlaps(arm6).done
+        first, last = _frames(api, arm6)["in"]
+        frames = first - 25
+        assert frames > 1 and last - first == 30, (first, last)
+        generated = api.generate(arm6)
+        assert (generated.done, generated.flagged) == (True, 0), generated
+        across = _row(arm6, "to other")
+        assert across.speed_joint, "precondition: its speed was measured"
+        assert across.speed_ratio <= 1.0 + 1e-4, across.speed_ratio
+        assert across.speed_ratio > (frames - 1) / frames, (frames, across.speed_ratio)
+
+    def test_one_the_robot_cant_follow_moves_nothing(self, api, arm6):
+        api.add_waypoint(arm6, "home", HOME)
+        api.add_waypoint(arm6, "away", AWAY)
+        api.add_waypoint(arm6, "far", AWAY)
+        far = _waypoint(arm6, "far").marker
+        far.matrix_basis.translation.x += 10.0  # Out of reach.
+        api.add_motion(arm6, "home", "away", 1, 25, name="out")
+        api.add_motion(arm6, "far", "home", 10, 40, name="in")
+        report = api.resolve_overlaps(arm6)
+        assert not report.done and "can't follow the marker" in report.message, report
+        assert "Nothing was moved" in report.message
+        assert _frames(api, arm6) == {"out": (1, 25), "in": (10, 40)}
+
+
+class TestPastTheLastFrame:
+    def test_a_motion_pushed_past_blenders_last_frame_moves_nothing(self, api, arm6):
+        import bpy
+
+        end = bpy.types.Scene.bl_rna.properties["frame_current"].hard_max - 1
+        api.add_waypoint(arm6, "home", HOME)
+        api.add_waypoint(arm6, "away", AWAY)
+        api.add_motion(arm6, "home", "away", end - 100, end, name="out")
+        api.add_motion(arm6, "away", "home", end - 50, end - 20, name="back")
+        report = api.resolve_overlaps(arm6)
+        assert not report.done, report
+        assert f"past {end}" in report.message and "Nothing was moved" in report.message
+        assert _frames(api, arm6)["back"] == (end - 50, end - 20)
+
+
 class TestFromTheNlaEditor:
     def test_an_overlap_made_by_moving_a_strip_is_resolved(self, api, arm6, job, prefs):
         import bpy
@@ -178,7 +245,9 @@ class TestFromTheNlaEditor:
 
 
 class TestMimicJoints:
-    def test_a_mimic_joint_counts_by_its_multiplier(self, api, addon, job, fixture_dir, clean_scene):
+    def test_a_mimic_joint_counts_by_its_multiplier(
+        self, api, addon, job, fixture_dir, clean_scene
+    ):
         """grip_tip follows grip_mirror at 2x, which follows grip at -1x: a 0.04 m
         grip moves it 0.08 m. At a speed limit of 0.1 m/s, eased, that is 1.2 s."""
         import bpy

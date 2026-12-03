@@ -190,7 +190,9 @@ without teaching it twice, and a motion is retimed without touching the poses.
   later, and every motion after it with it, so they run one after another, each as long
   as it was. Where the later one starts at another waypoint, the joint move across gets
   as few frames as the joints' speed and acceleration limits allow, mimic joints
-  included, eased as its keys are, from the joint values the waypoints were taught at.
+  included, on Blender's default eased keys, from the joint values Generate Motion keys
+  at its ends: where a marker was dragged since teaching too. A joint with no speed limit
+  is kept under what the Motion Check calls a jump instead.
   An overlap made by moving a strip in the NLA editor is resolved from where the strip
   plays.
 - Removing a waypoint removes the motions to and from it. **Go To** jumps to the first

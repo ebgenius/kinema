@@ -183,8 +183,8 @@ def _bridge(frames=10):
     """A joint move between two different waypoints takes ``frames``."""
     calls = []
 
-    def joint_move_frames(start, end):
-        calls.append((start, end))
+    def joint_move_frames(before, motion):
+        calls.append((before.end, motion.start))
         return frames
 
     joint_move_frames.calls = calls
@@ -192,7 +192,9 @@ def _bridge(frames=10):
 
 
 def _frames(pushed):
-    return {motion.name: frames for motion, frames in pushed.moved}
+    """What moved, by name and in time order: a list, since two motions can share
+    a name."""
+    return [(motion.name, frames) for motion, frames in pushed.moved]
 
 
 class TestPushBack:
@@ -206,7 +208,7 @@ class TestPushBack:
             Move("again", "h", "p", 60, 80),
         ]
         pushed = waypoints.push_back(motions, _bridge())
-        assert _frames(pushed) == {"back": (30, 55), "again": (65, 85)}
+        assert _frames(pushed) == [("back", (30, 55)), ("again", (65, 85))]
         assert not pushed.joint_moves, "it starts where the one before ends"
 
     def test_each_keeps_its_duration_and_the_gaps_stay(self):
@@ -215,7 +217,7 @@ class TestPushBack:
             Move("back", "p", "h", 10, 50),
             Move("again", "h", "p", 62, 70),
         ]
-        moved = _frames(waypoints.push_back(motions, _bridge()))
+        moved = dict(_frames(waypoints.push_back(motions, _bridge())))
         assert moved["back"][1] - moved["back"][0] == 40
         assert moved["again"][0] - moved["back"][1] == 12, "the gap after it stays"
 
@@ -223,7 +225,7 @@ class TestPushBack:
         bridge = _bridge(14)
         motions = [Move("out", "h", "a", 1, 30), Move("down", "p", "h", 20, 50)]
         pushed = waypoints.push_back(motions, bridge)
-        assert _frames(pushed) == {"down": (44, 74)}
+        assert _frames(pushed) == [("down", (44, 74))]
         ((before, after, frames),) = pushed.joint_moves
         assert (before.name, after.name, frames) == ("out", "down", (30, 44))
         assert bridge.calls == [("a", "p")], "from where one ends to where the next starts"
@@ -233,7 +235,7 @@ class TestPushBack:
 
     def test_a_jump_with_no_frames_to_make_it_in_gets_them(self):
         motions = [Move("out", "h", "a", 1, 30), Move("down", "p", "h", 30, 60)]
-        assert _frames(waypoints.push_back(motions, _bridge(8))) == {"down": (38, 68)}
+        assert _frames(waypoints.push_back(motions, _bridge(8))) == [("down", (38, 68))]
 
     def test_overlaps_that_follow_from_a_push_are_resolved_too(self):
         motions = [
@@ -242,7 +244,7 @@ class TestPushBack:
             Move("again", "h", "p", 45, 60),
         ]
         pushed = waypoints.push_back(motions, _bridge())
-        assert _frames(pushed) == {"back": (30, 50), "again": (55, 70)}
+        assert _frames(pushed) == [("back", (30, 50)), ("again", (55, 70))]
         waypoints.plan(_moved(motions, pushed), POSES)
 
     def test_a_job_with_no_clash_is_left_as_it_is(self):
@@ -255,9 +257,19 @@ class TestPushBack:
         motions = [Move("out", "h", "a", 1, 30), Move("down", "p", "h", 32, 60)]
         assert waypoints.push_back(motions, _bridge(20)).moved == []
 
+    def test_motions_sharing_a_name_each_move(self):
+        motions = [
+            Move("same", "h", "p", 1, 30),
+            Move("same", "p", "h", 25, 50),
+            Move("same", "h", "p", 50, 70),
+        ]
+        assert _frames(waypoints.push_back(motions, _bridge())) == [
+            ("same", (30, 55)), ("same", (55, 75))
+        ]
+
     def test_in_time_order_not_list_order(self):
         motions = [Move("back", "p", "h", 25, 50), Move("out", "h", "p", 1, 30)]
-        assert _frames(waypoints.push_back(motions, _bridge())) == {"back": (30, 55)}
+        assert _frames(waypoints.push_back(motions, _bridge())) == [("back", (30, 55))]
 
     def test_clashes_names_each_pair_plan_refuses(self):
         motions = [
@@ -271,8 +283,8 @@ class TestPushBack:
 
 
 def _moved(motions, pushed):
-    frames = _frames(pushed)
+    frames = {id(motion): moved for motion, moved in pushed.moved}
     return [
-        Move(m.name, m.start, m.end, *frames.get(m.name, (m.frame_start, m.frame_end)), m.move)
+        Move(m.name, m.start, m.end, *frames.get(id(m), (m.frame_start, m.frame_end)), m.move)
         for m in motions
     ]

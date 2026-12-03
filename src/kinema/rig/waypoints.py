@@ -220,8 +220,9 @@ def push_back(motions, joint_move_frames) -> Pushed:
 
     In time order, a motion that clashes with the one before it is moved later,
     to start as that one ends -- or, where it starts at another waypoint,
-    ``joint_move_frames(from_uid, to_uid)`` frames after, for the joint move
-    :func:`plan` adds across. Every motion after it moves by as much, so the
+    ``joint_move_frames(before, motion)`` frames after, for the joint move
+    :func:`plan` adds across from where ``before`` ends to where ``motion``
+    starts. Every motion after it moves by as much, so the
     gaps between them stay as they were, and each keeps its duration, so its
     speeds don't change. Nothing is written.
     """
@@ -234,7 +235,7 @@ def push_back(motions, joint_move_frames) -> Pushed:
             if _clash(before, before_last, motion, first):
                 earliest = before_last
                 if str(motion.start) != str(before.end):
-                    frames = max(1, int(joint_move_frames(before.end, motion.start)))
+                    frames = max(1, int(joint_move_frames(before, motion)))
                     earliest += frames
                     joint_moves.append((before, motion, (before_last, earliest)))
                 shift += earliest - first

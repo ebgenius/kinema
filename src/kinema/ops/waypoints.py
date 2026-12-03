@@ -977,12 +977,12 @@ def _unwrapped(motion):
     return getattr(motion, "_motion", motion)
 
 
-def _joint_move_frames(rig, fps: float):
-    """How many frames a joint move between two waypoints takes, by their uids,
-    with no joint over its speed or acceleration limit as the Motion Check
-    measures them, mimic joints included: from the joint values each waypoint
-    was taught at. A joint with no speed limit is kept under what the check
-    calls a jump."""
+def _joint_move_sizer(rig, fps: float):
+    """How many frames a joint move from one set of joint values to another
+    takes, with no joint over its speed or acceleration limit as the Motion
+    Check measures them, mimic joints included, keyed on Blender's default
+    eased curve. A joint with no speed limit is kept under what the check calls
+    a jump."""
     joints = check_joints(rig)
     driving = builder.joint_bones(rig)
     index = {pb.bone.get(builder.PROP_JOINT_NAME): i for i, pb in enumerate(driving)}
@@ -998,16 +998,13 @@ def _joint_move_frames(rig, fps: float):
     ]
     accelerations = [joint.acceleration for joint in joints]
 
-    def frames(start_uid: str, end_uid: str) -> int:
-        start, end = waypoint_by_uid(rig, start_uid), waypoint_by_uid(rig, end_uid)
-        if start is None or end is None:
-            return 1  # The job is refused for it, with why.
-        dof = min(int(start.dof), int(end.dof))
+    def frames(start, end) -> int:
+        dof = min(len(start), len(end))
 
         def change(name, depth=0) -> float:
             at = index.get(name)
             if at is not None:
-                return float(end.q[at] - start.q[at]) if at < dof else 0.0
+                return float(end[at] - start[at]) if at < dof else 0.0
             bone = mimics.get(name)
             if bone is None or depth > len(mimics):
                 return 0.0
@@ -1019,6 +1016,45 @@ def _joint_move_frames(rig, fps: float):
     return frames
 
 
+def _joint_move_frames(rig, fps: float):
+    """How many frames a joint move between two waypoints takes, by their uids,
+    from the joint values each was taught at (see :func:`_joint_move_sizer`)."""
+    sizer = _joint_move_sizer(rig, fps)
+
+    def frames(start_uid: str, end_uid: str) -> int:
+        start, end = waypoint_by_uid(rig, start_uid), waypoint_by_uid(rig, end_uid)
+        if start is None or end is None:
+            return 1  # The job is refused for it, with why.
+        dof = min(int(start.dof), int(end.dof))
+        return sizer(list(start.q)[:dof], list(end.q)[:dof])
+
+    return frames
+
+
+def _as_generated(context, rig, plan):
+    """The joint values Generate Motion keys on ``plan``, by :func:`values_at`'s
+    keys, and None; or None, and the names of the waypoints whose markers the
+    robot can't follow. A marker dragged since teaching, a waypoint on an object
+    and a linear move arriving a turn round all key other values than taught.
+    Writes nothing."""
+    placement = place_job(context, rig, plan)
+    unreachable, followed, visits = follow_markers(rig, plan, placement)
+    if unreachable:
+        return None, unreachable, placement
+    changed = {waypoint.as_pointer(): values for waypoint, values in followed}
+    changed.update(visits)
+    if any(keyed_as(span, placement) == MOVE_LINEAR for span in plan) and ik_bone_name(rig):
+        changed = settle_configurations(rig, plan, changed, placement)[4]
+    return changed, [], placement
+
+
+#: How many times Resolve Overlaps sizes its joint moves again from the values
+#: Generate Motion would key at the frames found, before it gives up. Only a
+#: waypoint on an object that moves meets the job elsewhere at other frames;
+#: the rest settle on the second round.
+SIZING_ROUNDS = 8
+
+
 class KINEMA_OT_resolve_overlaps(KinemaWaypointOperator):
     bl_idname = "kinema.resolve_overlaps"
     bl_label = RESOLVE
@@ -1026,7 +1062,7 @@ class KINEMA_OT_resolve_overlaps(KinemaWaypointOperator):
         "Move each motion that starts before the one ahead of it ends later, with "
         "every motion after it, so they run one after another, each as long as it "
         "was. Where one starts at another waypoint, leave frames for a joint move "
-        "across, as many as its joints' speed limits need"
+        "across, as many as its joints' speed and acceleration limits need"
     )
 
     def execute(self, context: bpy.types.Context) -> set[str]:
@@ -1036,7 +1072,12 @@ class KINEMA_OT_resolve_overlaps(KinemaWaypointOperator):
 def resolve_overlaps(context, rig) -> Outcome:
     """Push later motions back until none overlap: what Resolve Overlaps does
     (``rig/waypoints.push_back``). Motions retimed in the NLA editor are taken at
-    their strips' frames first, as Generate Motion takes them. Nothing changes
+    their strips' frames first, as Generate Motion takes them.
+
+    Each joint move across is sized from the joint values Generate Motion would
+    key at its ends (:func:`_as_generated`), found at the frames the push gives
+    and sized again until they agree: a marker dragged since teaching, or a
+    waypoint on an object, keys other values than those taught. Nothing changes
     where none overlap, or where the job would still be refused."""
     if rig.library is not None:
         return Outcome(
@@ -1046,17 +1087,68 @@ def resolve_overlaps(context, rig) -> Outcome:
         )
     convert_saved_before_motions(rig)
     motions, retimes = _as_played(rig)
-    pushed = push_back(motions, _joint_move_frames(rig, scene_fps(context.scene)))
-    if not pushed.moved:
-        return Outcome(False, "INFO", "No motions overlap")
+    fps = scene_fps(context.scene)
+    sizer, taught = _joint_move_sizer(rig, fps), _joint_move_frames(rig, fps)
+    last_frame = bpy.types.Scene.bl_rna.properties["frame_current"].hard_max - 1
     at = {id(motion): i for i, motion in enumerate(motions)}
-    planned = list(motions)
-    for motion, frames in pushed.moved:
-        planned[at[id(motion)]] = strips.Retimed(_unwrapped(motion), frames)
-    try:
-        plan_motions(planned, rig.kinema_waypoints)
-    except WaypointError as exc:
-        return Outcome(False, "ERROR", f"{exc}. Nothing was moved")
+    sized = {}  # By the motion a joint move leads into: its frames.
+    for round_ in range(SIZING_ROUNDS):
+        pushed = push_back(
+            motions,
+            lambda before, motion, sized=sized: (
+                sized.get(id(motion)) or taught(before.end, motion.start)
+            ),
+        )
+        if not pushed.moved:
+            return Outcome(False, "INFO", "No motions overlap")
+        for motion, (first, last) in pushed.moved:
+            if last > last_frame:
+                return Outcome(
+                    False, "ERROR",
+                    f"'{_unwrapped(motion).name}' would be moved to frames {first}-{last}, "
+                    f"past {last_frame}, the last frame a motion can end on. Nothing "
+                    f"was moved",
+                )
+        planned = list(motions)
+        for motion, frames in pushed.moved:
+            planned[at[id(motion)]] = strips.Retimed(_unwrapped(motion), frames)
+        try:
+            job = plan_motions(planned, rig.kinema_waypoints)
+        except WaypointError as exc:
+            return Outcome(False, "ERROR", f"{exc}. Nothing was moved")
+        if not pushed.joint_moves:
+            break
+        changed, unreachable, _ = _as_generated(context, rig, job.spans)
+        if unreachable:
+            names = ", ".join(f"'{name}'" for name in unreachable)
+            return Outcome(
+                False, "ERROR",
+                f"{names}: the robot can't follow the marker there from the "
+                f"configuration it was taught in, so the joint move to it can't be "
+                f"timed. Move the marker back, or pose the robot there and press "
+                f"Update. Nothing was moved",
+            )
+        across = {(span.start_frame, span.end_frame): span for span in job.spans}
+        used, needed = {}, {}
+        for _, motion, (first, last) in pushed.joint_moves:
+            span = across[(first, last)]  # plan() lays the joint move there.
+            used[id(motion)] = last - first
+            needed[id(motion)] = sizer(
+                values_at(rig, span.start, first, changed)[: span.start.dof],
+                values_at(rig, span.end, last, changed)[: span.end.dof],
+            )
+        if needed == used:
+            break
+        # Exact at first; then only longer, so a waypoint on an object that
+        # moves, met elsewhere at each try, can't keep it from settling.
+        grow = round_ >= SIZING_ROUNDS // 2
+        sized = {k: max(v, used.get(k, 0)) if grow else v for k, v in needed.items()}
+    else:
+        return Outcome(
+            False, "ERROR",
+            "The joint moves across couldn't be timed: a waypoint on an object "
+            "that moves is met somewhere else at each try. Nothing was moved",
+        )
     strips.retime(rig, retimes)
     for motion, (first, last) in pushed.moved:
         motion = _unwrapped(motion)
@@ -1069,7 +1161,8 @@ def resolve_overlaps(context, rig) -> Outcome:
         start, end = waypoint_by_uid(rig, before.end), waypoint_by_uid(rig, motion.start)
         message += (
             f". The joint move from '{start.name}' to '{end.name}' takes frames "
-            f"{first}-{last}, as few as its joints' speed limits allow"
+            f"{first}-{last}, as few as keep its joints within their speed and "
+            f"acceleration limits, keyed on Blender's default eased curve"
         )
     return Outcome(True, "INFO", message)
 
