@@ -235,3 +235,24 @@ class TestFormat:
         assert velocity.format_effort(87.0, prismatic=False) == "87 N·m"
         assert velocity.format_effort(1500.0, prismatic=True) == "1500 N"
         assert velocity.format_effort(None, prismatic=False) == "—"
+
+
+class TestFramesToMove:
+    """#133: a joint move left between two motions, sized to the joints' limits."""
+
+    def test_speed_eased_peaks_half_as_much_again(self):
+        # 1 rad at 1 rad/s peaks at 1.5 rad/s over 1 s, so it takes 1.5 s: 36 frames at 24 fps.
+        assert velocity.frames_to_move([1.0], [1.0], [None], 24.0) == 36
+
+    def test_the_slowest_joint_decides(self):
+        assert velocity.frames_to_move([1.0, 0.2], [2.0, 0.1], [None, None], 24.0) == 72
+
+    def test_acceleration_where_it_is_the_harder_limit(self):
+        # sqrt(6 * 1 / 1) = 2.449 s: 59 frames, more than speed's 36.
+        assert velocity.frames_to_move([1.0], [1.0], [1.0], 24.0) == 59
+
+    def test_a_joint_with_no_limits_asks_nothing(self):
+        assert velocity.frames_to_move([3.0], [None], [None], 24.0) == 1
+
+    def test_a_move_that_fits_exactly_takes_no_extra_frame(self):
+        assert velocity.frames_to_move([1.0], [1.5], [None], 24.0) == 24

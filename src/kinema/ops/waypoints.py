@@ -88,13 +88,17 @@ from bpy.types import Operator, PropertyGroup
 from mathutils import Matrix
 
 from ..rig import builder, motion_check
+from ..rig.velocity import frames_to_move
 from ..rig.waypoints import (
     MADE_HOLD,
     MOVE_JOINT,
     MOVE_LINEAR,
+    RESOLVE,
     MotionsOverlap,
     Plan,
     WaypointError,
+    clashes,
+    push_back,
     spans,
 )
 from ..rig.waypoints import (
@@ -935,6 +939,139 @@ def _waypoint_at(rig, index: int):
     if 0 <= index < len(rig.kinema_waypoints):
         return rig.kinema_waypoints[index]
     return None
+
+
+# --------------------------------------------------------------------------
+# resolving overlaps
+# --------------------------------------------------------------------------
+def _as_played(rig) -> tuple[list, list]:
+    """The rig's motions, with any retimed in the NLA editor standing in at the
+    frames their strips play, and those retimes (``strips.catch_up``). Nothing
+    is written."""
+    motions = list(rig.kinema_motions)
+    _, retimes = strips.catch_up(rig)
+    for motion, frames, _ in retimes:
+        motions[motions.index(motion)] = strips.Retimed(motion, frames)
+    return motions, retimes
+
+
+def job_clashes(rig) -> list[tuple]:
+    """``(earlier, later)`` for each motion the job is refused for by its frames
+    (``rig/waypoints.clashes``), at the frames it plays. Read only: for the panel,
+    which looks at the strips only once one has been moved."""
+    if len(getattr(rig, "kinema_motions", ())) < 2:
+        return []
+    if strips.out_of_step(rig):
+        return clashes(_as_played(rig)[0])
+    return clashes(rig.kinema_motions)
+
+
+def clash_text(before, motion) -> str:
+    """One clash, as the panel names it."""
+    if int(motion.frame_start) < int(before.frame_end):
+        return f"'{before.name}' and '{motion.name}' overlap"
+    return f"'{motion.name}' leaves no frames to move in after '{before.name}'"
+
+
+def _unwrapped(motion):
+    return getattr(motion, "_motion", motion)
+
+
+def _joint_move_frames(rig, fps: float):
+    """How many frames a joint move between two waypoints takes, by their uids,
+    with no joint over its speed or acceleration limit as the Motion Check
+    measures them, mimic joints included: from the joint values each waypoint
+    was taught at. A joint with no speed limit is kept under what the check
+    calls a jump."""
+    joints = check_joints(rig)
+    driving = builder.joint_bones(rig)
+    index = {pb.bone.get(builder.PROP_JOINT_NAME): i for i, pb in enumerate(driving)}
+    mimics = {pb.bone.get(builder.PROP_MIMIC_JOINT): pb.bone for pb in builder.mimic_bones(rig)}
+    names = [
+        pb.bone.get(builder.PROP_JOINT_NAME) or pb.bone.get(builder.PROP_MIMIC_JOINT)
+        for pb in builder.moving_bones(rig)
+    ]
+    speeds = [
+        joint.velocity
+        or (motion_check.JUMP_PRISMATIC if joint.prismatic else motion_check.JUMP_REVOLUTE) * fps
+        for joint in joints
+    ]
+    accelerations = [joint.acceleration for joint in joints]
+
+    def frames(start_uid: str, end_uid: str) -> int:
+        start, end = waypoint_by_uid(rig, start_uid), waypoint_by_uid(rig, end_uid)
+        if start is None or end is None:
+            return 1  # The job is refused for it, with why.
+        dof = min(int(start.dof), int(end.dof))
+
+        def change(name, depth=0) -> float:
+            at = index.get(name)
+            if at is not None:
+                return float(end.q[at] - start.q[at]) if at < dof else 0.0
+            bone = mimics.get(name)
+            if bone is None or depth > len(mimics):
+                return 0.0
+            leader = bone.get(builder.PROP_MIMIC_OF)
+            return float(bone.get(builder.PROP_MIMIC_MULTIPLIER, 1.0)) * change(leader, depth + 1)
+
+        return frames_to_move([change(name) for name in names], speeds, accelerations, fps)
+
+    return frames
+
+
+class KINEMA_OT_resolve_overlaps(KinemaWaypointOperator):
+    bl_idname = "kinema.resolve_overlaps"
+    bl_label = RESOLVE
+    bl_description = (
+        "Move each motion that starts before the one ahead of it ends later, with "
+        "every motion after it, so they run one after another, each as long as it "
+        "was. Where one starts at another waypoint, leave frames for a joint move "
+        "across, as many as its joints' speed limits need"
+    )
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        return reported(self, resolve_overlaps(context, active_rig(context)))
+
+
+def resolve_overlaps(context, rig) -> Outcome:
+    """Push later motions back until none overlap: what Resolve Overlaps does
+    (``rig/waypoints.push_back``). Motions retimed in the NLA editor are taken at
+    their strips' frames first, as Generate Motion takes them. Nothing changes
+    where none overlap, or where the job would still be refused."""
+    if rig.library is not None:
+        return Outcome(
+            False, "ERROR",
+            "This robot is linked from a library: its motions can only be changed "
+            "in the file it comes from",
+        )
+    convert_saved_before_motions(rig)
+    motions, retimes = _as_played(rig)
+    pushed = push_back(motions, _joint_move_frames(rig, scene_fps(context.scene)))
+    if not pushed.moved:
+        return Outcome(False, "INFO", "No motions overlap")
+    at = {id(motion): i for i, motion in enumerate(motions)}
+    planned = list(motions)
+    for motion, frames in pushed.moved:
+        planned[at[id(motion)]] = strips.Retimed(_unwrapped(motion), frames)
+    try:
+        plan_motions(planned, rig.kinema_waypoints)
+    except WaypointError as exc:
+        return Outcome(False, "ERROR", f"{exc}. Nothing was moved")
+    strips.retime(rig, retimes)
+    for motion, (first, last) in pushed.moved:
+        motion = _unwrapped(motion)
+        motion.frame_start, motion.frame_end = first, last
+    message = "Moved " + ", ".join(
+        f"'{_unwrapped(motion).name}' to frames {first}-{last}"
+        for motion, (first, last) in pushed.moved
+    )
+    for before, motion, (first, last) in pushed.joint_moves:
+        start, end = waypoint_by_uid(rig, before.end), waypoint_by_uid(rig, motion.start)
+        message += (
+            f". The joint move from '{start.name}' to '{end.name}' takes frames "
+            f"{first}-{last}, as few as its joints' speed limits allow"
+        )
+    return Outcome(True, "INFO", message)
 
 
 # --------------------------------------------------------------------------
@@ -2251,6 +2388,7 @@ classes = (
     KINEMA_OT_remove_waypoint,
     KINEMA_OT_add_motion,
     KINEMA_OT_remove_motion,
+    KINEMA_OT_resolve_overlaps,
     KINEMA_OT_generate_motion,
     KINEMA_OT_check_motion,
 )

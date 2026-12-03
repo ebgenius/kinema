@@ -85,6 +85,31 @@ def speed(now: float, before: float, frames: int, fps: float) -> float:
     return abs(now - before) * fps / abs(frames)
 
 
+#: A joint move keyed at both ends on Blender's eased curve, stopping at each,
+#: is a smoothstep: fastest halfway, at 1.5 times its average speed, and
+#: accelerating hardest at its ends, 6 times its change over its duration
+#: squared.
+EASED_SPEED = 1.5
+EASED_ACCELERATION = 6.0
+
+
+def frames_to_move(changes, speeds, accelerations, fps: float) -> int:
+    """The fewest whole frames a joint move making ``changes`` takes, eased as
+    keys ease it, with no joint over its limit in ``speeds`` or
+    ``accelerations`` (None where it has none). At least one."""
+    seconds = 0.0
+    for change, speed_limit, acceleration_limit in zip(
+        changes, speeds, accelerations, strict=True
+    ):
+        change = abs(float(change))
+        if speed_limit:
+            seconds = max(seconds, EASED_SPEED * change / speed_limit)
+        if acceleration_limit:
+            seconds = max(seconds, math.sqrt(EASED_ACCELERATION * change / acceleration_limit))
+    # Less a hair, so a move needing exactly a whole number of frames takes no more.
+    return max(1, math.ceil(seconds * fps - 1e-9))
+
+
 def acceleration(points, fps: float) -> float:
     """How fast the speed is changing through three ``(frame, value)`` points, per s².
 

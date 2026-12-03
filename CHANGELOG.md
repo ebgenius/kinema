@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Resolve Overlaps** (#133), in the Motions panel, under a line naming the motions that
+  overlap, and `kinema.api.resolve_overlaps`. It moves each motion that starts before the
+  one ahead of it ends later, with every motion after it, so they run one after another,
+  each as long as it was. Where it starts at another waypoint, the joint move across gets
+  as few frames as the joints' speed and acceleration limits allow. An overlap made in
+  the NLA editor is resolved from where its strip plays.
+
 - **Studio Look** (#107), in Robot Settings and optional on the quick bar. One click lights the
   scene with an HDRI that ships with Blender, ray traces it in EEVEE, puts a floor under
   the robots that catches their shadows and fades into a plain backdrop, and switches the

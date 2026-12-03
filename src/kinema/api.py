@@ -64,6 +64,7 @@ __all__ = [
     "Report",
     "generate",
     "check",
+    "resolve_overlaps",
 ]
 
 #: How far off a pose a solve may leave the tool and have reached it, in metres and
@@ -679,7 +680,8 @@ def add_motion(
 ) -> Motion:
     """A motion on ``rig`` from waypoint ``start`` to ``end``, by name, leaving on
     ``frame_start`` and arriving on ``frame_end``; named ``name``, or after ``end``.
-    Motions that overlap are found when the job is generated or checked."""
+    Motions that overlap are found when the job is generated or checked, and
+    :func:`resolve_overlaps` moves the later ones back."""
     import bpy
 
     from .ops import waypoints as job
@@ -766,6 +768,19 @@ def generate(rig) -> Report:
     from .ops import waypoints as job
 
     return _report(job.generate_job(bpy.context, _job(rig)))
+
+
+def resolve_overlaps(rig) -> Report:
+    """Move ``rig``'s motions later until none overlap: Resolve Overlaps. Each
+    motion that starts before the one ahead of it ends, and every motion after
+    it, moves later; where it starts at another waypoint, by enough frames more
+    for a joint move across within the joints' speed limits. Each keeps its
+    duration. Not done, with nothing changed, where none overlap."""
+    import bpy
+
+    from .ops import waypoints as job
+
+    return _report(job.resolve_overlaps(bpy.context, _job(rig)))
 
 
 def check(rig) -> Report:

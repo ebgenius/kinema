@@ -17,6 +17,7 @@ touching the poses. :func:`plan` lays the motions out in time:
 - a gap where it starts somewhere else gets a joint move across it, and a
   note saying so;
 - an overlap is refused, and so is a jump with no frames to make it in.
+  :func:`push_back` finds the frames that resolve both.
 
 Every span from the first frame to the last is a move, a hold or an added
 joint move, so whatever reads the job -- generation, the Motion Check,
@@ -48,6 +49,10 @@ class WaypointError(ValueError):
 
 class MotionsOverlap(WaypointError):
     """Two motions of one job overlap in time: nothing is generated until they don't."""
+
+
+#: How an overlap is resolved, as the panel and the warnings name it.
+RESOLVE = "Resolve Overlaps"
 
 
 @dataclass(frozen=True)
@@ -142,8 +147,8 @@ def plan(motions, waypoints) -> Plan:
             if first < before_last:
                 raise MotionsOverlap(
                     f"Motions '{before.name}' (frames {before_first}-{before_last}) "
-                    f"and '{motion.name}' (frames {first}-{last}) overlap: move or "
-                    f"shorten one of them"
+                    f"and '{motion.name}' (frames {first}-{last}) overlap: {RESOLVE} "
+                    f"pushes the later one back, or move or shorten one of them"
                 )
             if arrived is start:
                 if first > before_last:
@@ -155,7 +160,8 @@ def plan(motions, waypoints) -> Plan:
                 raise WaypointError(
                     f"'{motion.name}' starts at '{start.name}' on the frame "
                     f"'{before.name}' ends at '{arrived.name}': leave frames between "
-                    f"them for the robot to move in, or start it at '{arrived.name}'"
+                    f"them for the robot to move in, or start it at '{arrived.name}'. "
+                    f"{RESOLVE} leaves them"
                 )
             else:
                 out.append(
@@ -171,6 +177,72 @@ def plan(motions, waypoints) -> Plan:
             Span(start, end, _move_of(motion), first, last, str(motion.name), MADE_MOTION)
         )
     return Plan(spans=out, notes=notes)
+
+
+def _in_time(motions) -> list:
+    # As plan() runs them: by start frame, ties in list order.
+    return sorted(motions, key=lambda motion: int(motion.frame_start))
+
+
+def _clash(before, before_last: int, motion, first: int) -> bool:
+    """Whether :func:`plan` refuses ``motion`` starting on ``first`` after
+    ``before`` ends on ``before_last``: it starts before then, or on that frame
+    at another waypoint, with no frames for the joint move across."""
+    return first < before_last or (
+        first == before_last and str(motion.start) != str(before.end)
+    )
+
+
+def clashes(motions) -> list[tuple]:
+    """``(earlier, later)`` for each motion :func:`plan` refuses for its frames,
+    against the one before it in time: see :func:`_clash`. In time order."""
+    laid = _in_time(motions)
+    return [
+        (before, motion)
+        for before, motion in zip(laid, laid[1:], strict=False)
+        if _clash(before, int(before.frame_end), motion, int(motion.frame_start))
+    ]
+
+
+@dataclass(frozen=True)
+class Pushed:
+    """What :func:`push_back` moves: each motion it moves, with its new frames,
+    and each joint move it leaves frames for, as ``(the motion before, the
+    motion after, the joint move's frames)``."""
+
+    moved: list
+    joint_moves: list
+
+
+def push_back(motions, joint_move_frames) -> Pushed:
+    """The frames that resolve every clash (:func:`clashes`), as a robot program
+    runs its moves: one after another.
+
+    In time order, a motion that clashes with the one before it is moved later,
+    to start as that one ends -- or, where it starts at another waypoint,
+    ``joint_move_frames(from_uid, to_uid)`` frames after, for the joint move
+    :func:`plan` adds across. Every motion after it moves by as much, so the
+    gaps between them stay as they were, and each keeps its duration, so its
+    speeds don't change. Nothing is written.
+    """
+    moved, joint_moves = [], []
+    shift, previous = 0, None
+    for motion in _in_time(motions):
+        first, last = int(motion.frame_start) + shift, int(motion.frame_end) + shift
+        if previous is not None:
+            before, before_last = previous
+            if _clash(before, before_last, motion, first):
+                earliest = before_last
+                if str(motion.start) != str(before.end):
+                    frames = max(1, int(joint_move_frames(before.end, motion.start)))
+                    earliest += frames
+                    joint_moves.append((before, motion, (before_last, earliest)))
+                shift += earliest - first
+                first, last = earliest, last + earliest - first
+        if shift:
+            moved.append((motion, (first, last)))
+        previous = (motion, last)
+    return Pushed(moved=moved, joint_moves=joint_moves)
 
 
 def ordered(waypoints) -> list:
