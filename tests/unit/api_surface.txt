@@ -33,3 +33,4 @@ def add_ik_target(rig) -> 'None'
 dataclass frozen eq Report(done: 'bool', level: 'str', message: 'str', flagged: 'int') -> None
 def generate(rig) -> 'Report'
 def check(rig) -> 'Report'
+def resolve_overlaps(rig) -> 'Report'

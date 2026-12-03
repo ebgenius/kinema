@@ -412,6 +412,49 @@ def _reads_a_wrapped_turn(armature_object, bone) -> bool:
     return variable.type == "TRANSFORMS" and variable.targets[0].transform_type.startswith("ROT")
 
 
+def mimic_rules(armature_object):
+    """``steps_to(bone)`` for ``armature_object``'s mimic bones, by data bone: the
+    actuated joint's bone its chain of mimics starts from, or None, and the
+    :class:`MimicStep` s from it down to the bone, as its drivers apply them --
+    each held to its limits, and reading a wrapped turn where its driver does.
+
+    A mimic records the URDF joint it follows, a mimic or not; the chain is by
+    bone. An external axis is never one, and could have taken a renamed joint's
+    name.
+    """
+    from ..rig import builder
+
+    bones = armature_object.data.bones
+    bone_of_joint = {
+        str(b.get(builder.PROP_JOINT_NAME, b.get(builder.PROP_MIMIC_JOINT))): b.name
+        for b in bones
+        if (builder.PROP_JOINT_NAME in b or builder.PROP_MIMIC_JOINT in b)
+        and builder.PROP_EXTERNAL not in b
+    }
+
+    def steps_to(bone) -> tuple[str | None, tuple[MimicStep, ...]]:
+        steps = []
+        seen = set()
+        while bone is not None and builder.PROP_MIMIC_JOINT in bone and bone.name not in seen:
+            seen.add(bone.name)
+            lower, upper = _enforced(armature_object.pose.bones[bone.name])
+            steps.append(
+                MimicStep(
+                    multiplier=float(bone.get(builder.PROP_MIMIC_MULTIPLIER, 1.0)),
+                    offset=float(bone.get(builder.PROP_MIMIC_OFFSET, 0.0)),
+                    is_revolute=bone.get(builder.PROP_JOINT_TYPE, "revolute") != "prismatic",
+                    lower=lower,
+                    upper=upper,
+                    wraps=_reads_a_wrapped_turn(armature_object, bone),
+                )
+            )
+            bone = bones.get(bone_of_joint.get(str(bone.get(builder.PROP_MIMIC_OF, ""))))
+        root = bone.name if bone is not None and builder.PROP_JOINT_NAME in bone else None
+        return root, tuple(reversed(steps))
+
+    return steps_to
+
+
 def chain_from_rig(armature_object, tip_bone_name: str) -> Chain | None:
     """Extract the chain of joint bones from the root down to ``tip_bone_name``.
 
@@ -444,38 +487,7 @@ def chain_from_rig(armature_object, tip_bone_name: str) -> Chain | None:
         if builder.PROP_JOINT_NAME in b or builder.PROP_MIMIC_JOINT in b
     ]
     index_of = {b.name: i for i, b in enumerate(joints)}
-    # A mimic records the URDF joint it follows, a mimic or not; the chain is by
-    # bone. An external axis is never one, and could have taken a renamed joint's
-    # name.
-    bones = armature_object.data.bones
-    bone_of_joint = {
-        str(b.get(builder.PROP_JOINT_NAME, b.get(builder.PROP_MIMIC_JOINT))): b.name
-        for b in bones
-        if (builder.PROP_JOINT_NAME in b or builder.PROP_MIMIC_JOINT in b)
-        and builder.PROP_EXTERNAL not in b
-    }
-
-    def steps_to(bone) -> tuple[str | None, tuple[MimicStep, ...]]:
-        """The actuated joint's bone a mimic bone's chain starts from, and the
-        steps from it down to the bone."""
-        steps = []
-        seen = set()
-        while bone is not None and builder.PROP_MIMIC_JOINT in bone and bone.name not in seen:
-            seen.add(bone.name)
-            lower, upper = _enforced(armature_object.pose.bones[bone.name])
-            steps.append(
-                MimicStep(
-                    multiplier=float(bone.get(builder.PROP_MIMIC_MULTIPLIER, 1.0)),
-                    offset=float(bone.get(builder.PROP_MIMIC_OFFSET, 0.0)),
-                    is_revolute=bone.get(builder.PROP_JOINT_TYPE, "revolute") != "prismatic",
-                    lower=lower,
-                    upper=upper,
-                    wraps=_reads_a_wrapped_turn(armature_object, bone),
-                )
-            )
-            bone = bones.get(bone_of_joint.get(str(bone.get(builder.PROP_MIMIC_OF, ""))))
-        root = bone.name if bone is not None and builder.PROP_JOINT_NAME in bone else None
-        return root, tuple(reversed(steps))
+    steps_to = mimic_rules(armature_object)
 
     rest_relative = np.empty((len(joints), 4, 4))
     mimics = []

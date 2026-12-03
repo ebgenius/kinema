@@ -964,6 +964,15 @@ class KINEMA_PT_motions(KinemaPanelBase, Panel):
                     frames.prop(motion, "frame_start")
                     frames.prop(motion, "frame_end")
                     layout.label(text=f"{motion.duration} frames", icon="TIME")
+                from ..ops.waypoints import clash_text, job_clashes
+
+                found = job_clashes(rig)
+                if found:
+                    clash = layout.box().column(align=True)
+                    clash.label(text=clash_text(*found[0]), icon="ERROR")
+                    if len(found) > 1:
+                        clash.label(text=f"and {len(found) - 1} more")
+                    clash.operator("kinema.resolve_overlaps", icon="NEXT_KEYFRAME")
 
         # The job's buttons in the order they are pressed, in a box as the quick
         # bar's are: made, checked, optimized, then baked to keys.

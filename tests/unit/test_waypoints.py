@@ -177,3 +177,167 @@ class TestPlan:
         assert _laid([Move("wait", "h", "h", 1, 10)]) == [
             ("wait", "home", "home", 1, 10, waypoints.MADE_MOTION)
         ]
+
+
+def _bridge(frames=10):
+    """A joint move between two different waypoints takes ``frames``."""
+    calls = []
+
+    def joint_move_frames(before, motion):
+        calls.append((before.end, motion.start))
+        return frames
+
+    joint_move_frames.calls = calls
+    return joint_move_frames
+
+
+def _frames(pushed):
+    """What moved, by name and in time order: a list, since two motions can share
+    a name."""
+    return [(motion.name, frames) for motion, frames in pushed.moved]
+
+
+class TestPushBack:
+    """#133: an overlap is resolved by moving the later motion, and every motion
+    after it, later, as a robot program runs its moves one after another."""
+
+    def test_the_later_motion_and_those_after_it_move_by_the_overlap(self):
+        motions = [
+            Move("out", "h", "p", 1, 30),
+            Move("back", "p", "h", 25, 50),
+            Move("again", "h", "p", 60, 80),
+        ]
+        pushed = waypoints.push_back(motions, _bridge())
+        assert _frames(pushed) == [("back", (30, 55)), ("again", (65, 85))]
+        assert not pushed.joint_moves, "it starts where the one before ends"
+
+    def test_each_keeps_its_duration_and_the_gaps_stay(self):
+        motions = [
+            Move("out", "h", "p", 1, 30),
+            Move("back", "p", "h", 10, 50),
+            Move("again", "h", "p", 62, 70),
+        ]
+        moved = dict(_frames(waypoints.push_back(motions, _bridge())))
+        assert moved["back"][1] - moved["back"][0] == 40
+        assert moved["again"][0] - moved["back"][1] == 12, "the gap after it stays"
+
+    def test_one_starting_elsewhere_gets_frames_for_a_joint_move(self):
+        bridge = _bridge(14)
+        motions = [Move("out", "h", "a", 1, 30), Move("down", "p", "h", 20, 50)]
+        pushed = waypoints.push_back(motions, bridge)
+        assert _frames(pushed) == [("down", (44, 74))]
+        ((before, after, frames),) = pushed.joint_moves
+        assert (before.name, after.name, frames) == ("out", "down", (30, 44))
+        assert bridge.calls == [("a", "p")], "from where one ends to where the next starts"
+        assert [s.made for s in waypoints.plan(_moved(motions, pushed), POSES).spans] == [
+            waypoints.MADE_MOTION, waypoints.MADE_BRIDGE, waypoints.MADE_MOTION
+        ]
+
+    def test_a_jump_with_no_frames_to_make_it_in_gets_them(self):
+        motions = [Move("out", "h", "a", 1, 30), Move("down", "p", "h", 30, 60)]
+        assert _frames(waypoints.push_back(motions, _bridge(8))) == [("down", (38, 68))]
+
+    def test_overlaps_that_follow_from_a_push_are_resolved_too(self):
+        motions = [
+            Move("out", "h", "p", 1, 30),
+            Move("back", "p", "h", 20, 40),
+            Move("again", "h", "p", 45, 60),
+        ]
+        pushed = waypoints.push_back(motions, _bridge())
+        assert _frames(pushed) == [("back", (30, 50)), ("again", (55, 70))]
+        waypoints.plan(_moved(motions, pushed), POSES)
+
+    def test_a_job_with_no_clash_is_left_as_it_is(self):
+        motions = [Move("out", "h", "p", 1, 30), Move("back", "p", "h", 30, 60)]
+        pushed = waypoints.push_back(motions, _bridge())
+        assert (pushed.moved, pushed.joint_moves) == ([], [])
+
+    def test_a_gap_already_given_is_kept_however_short(self):
+        """Only what plan() refuses is resolved: a gap the user chose stays."""
+        motions = [Move("out", "h", "a", 1, 30), Move("down", "p", "h", 32, 60)]
+        assert waypoints.push_back(motions, _bridge(20)).moved == []
+
+    def test_motions_sharing_a_name_each_move(self):
+        motions = [
+            Move("same", "h", "p", 1, 30),
+            Move("same", "p", "h", 25, 50),
+            Move("same", "h", "p", 50, 70),
+        ]
+        assert _frames(waypoints.push_back(motions, _bridge())) == [
+            ("same", (30, 55)), ("same", (55, 75))
+        ]
+
+    def test_in_time_order_not_list_order(self):
+        motions = [Move("back", "p", "h", 25, 50), Move("out", "h", "p", 1, 30)]
+        assert _frames(waypoints.push_back(motions, _bridge())) == [("back", (30, 55))]
+
+    def test_clashes_names_each_pair_plan_refuses(self):
+        motions = [
+            Move("out", "h", "a", 1, 30),
+            Move("down", "p", "h", 30, 50),
+            Move("back", "h", "p", 45, 60),
+        ]
+        assert [(a.name, b.name) for a, b in waypoints.clashes(motions)] == [
+            ("out", "down"), ("down", "back")
+        ]
+
+
+class TestPushBackTimed:
+    """Each joint move across timed again by what it measures at the frames the
+    push gives, until the frames hold."""
+
+    MOTIONS = staticmethod(lambda: [Move("out", "h", "a", 1, 30), Move("down", "p", "h", 20, 50)])
+
+    def test_a_first_guess_too_long_comes_down(self):
+        motions = self.MOTIONS()
+        pushed = waypoints.push_back_timed(
+            motions, _bridge(14), lambda pushed: {id(motions[1]): 3}
+        )
+        assert _frames(pushed) == [("down", (33, 63))]
+
+    def test_a_first_guess_too_short_goes_up(self):
+        motions = self.MOTIONS()
+        pushed = waypoints.push_back_timed(
+            motions, _bridge(1), lambda pushed: {id(motions[1]): 14}
+        )
+        assert _frames(pushed) == [("down", (44, 74))]
+
+    def test_a_measure_that_alternates_settles_on_the_longer(self):
+        """Needing 11 frames at 10, and 10 at 11, as a waypoint on a moving object
+        can: once only growing, 11 holds what it needs, and is taken."""
+        motions = self.MOTIONS()
+
+        def alternating(pushed):
+            ((_, motion, (first, last)),) = pushed.joint_moves
+            return {id(motion): 11 if last - first == 10 else 10}
+
+        pushed = waypoints.push_back_timed(motions, _bridge(10), alternating)
+        assert pushed is not None, "every joint move has what it needs"
+        assert _frames(pushed) == [("down", (41, 71))]
+
+    def test_one_that_never_holds_gives_none(self):
+        motions = self.MOTIONS()
+
+        def always_more(pushed):
+            ((_, motion, (first, last)),) = pushed.joint_moves
+            return {id(motion): last - first + 1}
+
+        assert waypoints.push_back_timed(motions, _bridge(10), always_more) is None
+
+    def test_with_no_joint_move_nothing_is_measured(self):
+        motions = [Move("out", "h", "p", 1, 30), Move("back", "p", "h", 25, 50)]
+
+        def never(pushed):
+            raise AssertionError("measured")
+
+        assert _frames(waypoints.push_back_timed(motions, _bridge(), never)) == [
+            ("back", (30, 55))
+        ]
+
+
+def _moved(motions, pushed):
+    frames = {id(motion): moved for motion, moved in pushed.moved}
+    return [
+        Move(m.name, m.start, m.end, *frames.get(id(m), (m.frame_start, m.frame_end)), m.move)
+        for m in motions
+    ]
