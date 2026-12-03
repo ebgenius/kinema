@@ -1540,7 +1540,7 @@ class TestMeshesAtFileOriginSkewed:
         assert pose.PROP_FILE_ORIGIN_SKEW not in obj
         _assert_same_points(_shown_points(obj), shown)
 
-    def test_it_waits_for_edit_mode_to_end(self, skewed, addon):
+    def test_it_refuses_in_edit_mode(self, skewed, addon):
         """Edit Mode writes its own copy of the geometry back on leaving, over
         whatever was put into the mesh meanwhile."""
         import bpy
@@ -1558,6 +1558,88 @@ class TestMeshesAtFileOriginSkewed:
         finally:
             bpy.ops.object.mode_set(mode="OBJECT")
         _assert_same_points(_shown_points(obj), shown)
+
+    def test_reset_meshes_refuses_in_edit_mode_on_a_skewed_mesh(self, skewed, addon):
+        import bpy
+
+        result, obj, written = skewed
+        pose = importlib.import_module(f"{addon.__name__}.ops.pose")
+        pose.set_meshes_at_file_origin(result.armature_object, True)
+        bpy.context.view_layer.objects.active = obj
+        bpy.ops.object.mode_set(mode="EDIT")
+        try:
+            assert bpy.ops.kinema.reset_link_meshes() == {"CANCELLED"}
+        finally:
+            bpy.ops.object.mode_set(mode="OBJECT")
+        assert pose.PROP_FILE_ORIGIN_SKEW in obj
+        _assert_same_points(_shown_points(obj), written)
+
+    def test_reset_meshes_goes_ahead_in_edit_mode_on_a_mesh_without_one(self, skewed, addon):
+        """Nothing to take out of its geometry, so only the transform is reset."""
+        import bpy
+
+        result, obj, _ = skewed
+        bpy.context.view_layer.update()
+        shown = _shown_points(obj)
+        obj.location.x += 0.5
+        bpy.context.view_layer.objects.active = obj
+        bpy.ops.object.mode_set(mode="EDIT")
+        try:
+            assert bpy.ops.kinema.reset_link_meshes() == {"FINISHED"}
+        finally:
+            bpy.ops.object.mode_set(mode="OBJECT")
+        _assert_same_points(_shown_points(obj), shown)
+
+    def test_a_shared_mesh_is_skewed_once_for_each_object(self, skewed, addon, builder):
+        """A linked duplicate on the rig shares the mesh and is a link mesh too;
+        another object using the mesh isn't on the rig at all. Each link mesh
+        is skewed on a mesh of its own, and the other keeps its shape."""
+        import bpy
+
+        result, obj, written = skewed
+        pose = importlib.import_module(f"{addon.__name__}.ops.pose")
+        rig = result.armature_object
+        twin = obj.copy()
+        for collection in obj.users_collection:
+            collection.objects.link(twin)
+        other = bpy.data.objects.new("other", obj.data)
+        bpy.context.scene.collection.objects.link(other)
+        assert twin in builder.link_meshes(rig), "precondition: the duplicate is on the rig"
+        assert obj.data.users == 3, "precondition: one mesh, three objects"
+        bpy.context.view_layer.update()
+        shown = {o.name: _shown_points(o) for o in (obj, twin)}
+        others = _shown_points(other)
+
+        assert pose.set_meshes_at_file_origin(rig, True) == (2, 0)
+        for o in (obj, twin):
+            _assert_same_points(_shown_points(o), written)
+        _assert_same_points(_shown_points(other), others)
+
+        pose.set_meshes_at_file_origin(rig, False)
+        bpy.context.view_layer.update()
+        for o in (obj, twin):
+            _assert_same_points(_shown_points(o), shown[o.name])
+        _assert_same_points(_shown_points(other), others)
+
+    def test_a_damaged_record_leaves_the_mesh_where_it_is(self, skewed, addon):
+        """What went into the geometry can't come out without it, so the
+        record is kept and the mesh left alone, and Reset Meshes says so."""
+        import bpy
+
+        result, obj, written = skewed
+        pose = importlib.import_module(f"{addon.__name__}.ops.pose")
+        rig = result.armature_object
+        pose.set_meshes_at_file_origin(rig, True)
+        obj[pose.PROP_FILE_ORIGIN_SKEW] = [1.0, 2.0]
+
+        assert pose.set_meshes_at_file_origin(rig, False) == (0, 1)
+        assert pose.PROP_FILE_ORIGIN_SKEW in obj
+        _assert_same_points(_shown_points(obj), written)
+
+        bpy.context.view_layer.objects.active = rig
+        assert bpy.ops.kinema.reset_link_meshes() == {"CANCELLED"}
+        assert pose.PROP_FILE_ORIGIN_SKEW in obj
+        _assert_same_points(_shown_points(obj), written)
 
 
 class TestLinkMeshRestore:
