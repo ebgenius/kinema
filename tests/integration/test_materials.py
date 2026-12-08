@@ -476,6 +476,9 @@ class TestDaeTextures:
             ("file://server/share/skin.png", "//server/share/skin.png"),
             # A drive letter is a drive only on Windows; elsewhere C: is a folder.
             pytest.param(
+                "file://C:/pictures/skin.png", "C:/pictures/skin.png", marks=_ON_WINDOWS,
+            ),
+            pytest.param(
                 "file://localhost/C:/pictures/skin.png", "C:/pictures/skin.png",
                 marks=_ON_WINDOWS,
             ),
@@ -488,6 +491,11 @@ class TestDaeTextures:
     def test_a_uri_names_its_file(self, dae, tmp_path, reference, expected):
         """A host other than localhost is a network share, not a local folder."""
         assert dae._image_file(reference, tmp_path) == Path(expected)
+
+    def test_a_localhost_uri_names_a_local_file(self, dae, tmp_path):
+        """``localhost`` is no host, on every platform."""
+        uri = tmp_path.as_uri().replace("file://", "file://localhost", 1)
+        assert dae._image_file(uri, tmp_path / "elsewhere") == tmp_path
 
     @pytest.mark.parametrize("written", ["pictures/my%20skin.png", "URI"])
     def test_the_file_is_found_as_written(

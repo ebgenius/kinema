@@ -40,11 +40,13 @@ import copy
 import io
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote
 
 import bpy
 import numpy as np
 from mathutils import Matrix
+
+from .resolve import file_uri_path
 
 # Rotations that bring each COLLADA up-axis into Blender's Z-up world.
 _UP_AXIS_TO_ZUP: dict[str, Matrix] = {
@@ -132,17 +134,11 @@ def _correction_matrix(document, *, apply_unit: bool, apply_up_axis: bool) -> Ma
 
 
 def _image_file(reference: str, folder: Path) -> Path:
-    """The file an ``<image><init_from>`` names: a path or a ``file:`` URI,
-    relative to the ``.dae``'s folder unless absolute, percent-escapes undone.
-    A URI's host other than ``localhost`` is a network share: //host/share/x."""
+    """The file an ``<image><init_from>`` names: a path or a ``file:`` URI, read
+    as a URDF's mesh URIs are, relative to the ``.dae``'s folder unless
+    absolute, percent-escapes undone."""
     if reference.lower().startswith("file:"):
-        parsed = urlparse(reference)
-        reference = parsed.path
-        if parsed.netloc and parsed.netloc.lower() != "localhost":
-            reference = f"//{parsed.netloc}{reference}"
-        # file:///C:/x parses to /C:/x.
-        elif len(reference) > 2 and reference[0] == "/" and reference[2] == ":":
-            reference = reference[1:]
+        return folder / file_uri_path(reference)
     return folder / unquote(reference)
 
 
