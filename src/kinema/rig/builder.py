@@ -194,7 +194,7 @@ PROP_ATTACH_SOURCE = "kinema_attach_source"
 PROP_LINK_NAME = "kinema_link"
 PROP_LINK_REST = "kinema_link_rest"
 #: The transform baked into this mesh's *data* at import -- the visual origin,
-#: the mesh scale and the file's own unit/up-axis correction, multiplied. Its
+#: the mesh scale and the file's own unit correction, multiplied. Its
 #: inverse is the only route back to the coordinates the .dae or .stl was
 #: authored in, which is what makes a link mesh editable and re-exportable as a
 #: drop-in replacement for the file the URDF points at.
@@ -823,9 +823,9 @@ def _bake_local_transform(
 
     Three things describe the mesh relative to its link rather than where the
     link goes: the URDF's ``<visual><origin>`` and ``<mesh scale>``, and
-    whatever correction the file itself called for -- a COLLADA's unit scale
-    and up-axis, which io/dae.py leaves in ``matrix_world`` because that is the
-    only place it can. All three act before the link frame, so baking them into
+    whatever correction the file itself called for -- a COLLADA's unit scale,
+    which io/dae.py leaves in ``matrix_world`` because that is the only place
+    it can. All three act before the link frame, so baking them into
     the vertices is exactly equivalent to multiplying them into the placement,
     and leaves the link frame alone as the object's transform.
 

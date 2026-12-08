@@ -8,7 +8,9 @@ native one.
 Every importer here is asked to leave the mesh in *file* coordinates. The URDF
 already says where the geometry belongs via the link frame, the ``<visual>``
 origin and the ``<mesh scale>`` attribute, so any extra "helpful" axis
-conversion by an importer has to be switched off or it fights the URDF.
+conversion by an importer has to be switched off or it fights the URDF. That
+includes a COLLADA file's ``<up_axis>``, which RViz and Gazebo ignore; its
+``<unit meter>`` they apply, and so does Kinema.
 
 glTF is the exception, because files disagree about which way is up. The
 format says Y: Blender's exporter, left as it is, writes a Z-up mesh turned
@@ -261,10 +263,13 @@ def load_mesh(
         raise MeshLoadError(f"unsupported mesh format '{suffix}': {path.name}")
 
     if suffix == ".dae":
-        # A URDF's <mesh scale> and the link frame fully determine placement,
-        # so the file's own unit/up-axis metadata must still be honoured (it
-        # describes the file's own coordinates) but nothing else applied.
-        result = dae.import_dae(path, collection=collection, name_prefix=name or path.stem)
+        # The file's <unit meter> describes its own coordinates and is
+        # honoured. Its <up_axis> is not: RViz and Gazebo ignore it, so a
+        # URDF's meshes are placed for coordinates as written (see io/dae.py).
+        result = dae.import_dae(
+            path, collection=collection, name_prefix=name or path.stem,
+            apply_up_axis=False,
+        )
         if not result.objects:
             raise MeshLoadError(f"{path.name}: no geometry ({'; '.join(result.warnings)})")
         return result.objects

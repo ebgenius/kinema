@@ -295,6 +295,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A COLLADA mesh that declares `Y_UP` landed 90° about X off its link** (#186). RViz and
+  Gazebo ignore a `.dae` file's `<up_axis>`, and a description's meshes are placed for what
+  they show, so a robot whose meshes declare `Y_UP` came apart: the ABB IRB 4600 in two
+  pieces, the Motoman SIA5D in three, the Laikago's thighs beside its hips. A robot import
+  now ignores the up axis of every `.dae` it loads, as they do, and still applies
+  `<unit meter>`. A robot built from such meshes is whole once imported again.
+  *File > Import > COLLADA (.dae)* still turns a file for its up axis, unless **Apply Up
+  Axis** is off.
 - **Meshes at File Origin misplaced a mesh with a non-uniform scale under a turned
   origin** (#183). Undoing a `<mesh scale>` that differs per axis under a turned
   `<visual><origin>` skews, and an object's location, rotation and scale can't. What they

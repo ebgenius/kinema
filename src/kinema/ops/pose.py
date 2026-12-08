@@ -211,7 +211,7 @@ def set_meshes_at_file_origin(rig, enabled: bool) -> tuple[int, int]:
     the geometry and writing it back in the coordinates that file uses --
     exporters write world space, so the mesh has to actually *be* there. On the
     rig it never is: the link frame, the visual origin, the mesh scale and the
-    file's own unit and up-axis all stand between the two. Their product is
+    file's own units all stand between the two. Their product is
     recorded on each object at import, so its inverse is the whole journey
     back, and the rest basis is the way home.
 
