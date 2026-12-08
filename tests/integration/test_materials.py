@@ -447,6 +447,38 @@ class TestDaeTextures:
         assert tuple(material.diffuse_color) == pytest.approx(PICTURE_MEAN, abs=0.03)
         assert [i.name for i in bpy.data.images if i.source == "FILE"] == ["skin.png"]
 
+    def test_a_striped_picture_is_seen_whole(self, dae, tmp_path, clean_scene, images):
+        """One-pixel stripes of red and blue average to half of each: a sample
+        that fell in step with them would see one colour."""
+        import bpy
+
+        size = 256
+        assert size * size // dae._MEAN_STRIDE >= dae._MEAN_LEAST, "precondition: sampled"
+        image = bpy.data.images.new("stripes", size, size)
+        pixels = np.zeros((size, size, 4), dtype=np.float32)
+        pixels[:, 0::2] = (1.0, 0.0, 0.0, 1.0)
+        pixels[:, 1::2] = (0.0, 0.0, 1.0, 1.0)
+        image.pixels.foreach_set(pixels.reshape(-1))
+        image.filepath_raw = str(tmp_path / "stripes.png")
+        image.file_format = "PNG"
+        image.save()
+        bpy.data.images.remove(image)
+        _textured_dae(tmp_path / "stripes.dae", "Stripes", "stripes.png")
+        material = dae.import_dae(tmp_path / "stripes.dae").objects[0].material_slots[0].material
+        assert tuple(material.diffuse_color) == pytest.approx((0.5, 0.0, 0.5, 1.0), abs=0.03)
+
+    @pytest.mark.parametrize(
+        ("reference", "expected"),
+        [
+            ("file://server/share/skin.png", "//server/share/skin.png"),
+            ("file://localhost/C:/pictures/skin.png", "C:/pictures/skin.png"),
+            ("file:///C:/pictures/my%20skin.png", "C:/pictures/my skin.png"),
+        ],
+    )
+    def test_a_uri_names_its_file(self, dae, tmp_path, reference, expected):
+        """A host other than localhost is a network share, not a local folder."""
+        assert dae._image_file(reference, tmp_path) == Path(expected)
+
     @pytest.mark.parametrize("written", ["pictures/my%20skin.png", "URI"])
     def test_the_file_is_found_as_written(
         self, dae, tmp_path, clean_scene, images, written
@@ -479,6 +511,10 @@ class TestDaeTextures:
         assert tuple(material.diffuse_color) == pytest.approx(grey)
         expected = "is not there" if problem == "missing" else "can't be read"
         assert any("skin.png" in w and expected in w for w in result.warnings), result.warnings
+        # Left, a later import would reuse the empty image after the file is mended.
+        import bpy
+
+        assert not [i.name for i in bpy.data.images if i.source == "FILE"]
 
     def test_one_picture_in_two_files_is_one_material(
         self, kin, builder, tmp_path, clean_scene, images

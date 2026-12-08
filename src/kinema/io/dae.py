@@ -133,19 +133,26 @@ def _correction_matrix(document, *, apply_unit: bool, apply_up_axis: bool) -> Ma
 
 def _image_file(reference: str, folder: Path) -> Path:
     """The file an ``<image><init_from>`` names: a path or a ``file:`` URI,
-    relative to the ``.dae``'s folder unless absolute, percent-escapes undone."""
+    relative to the ``.dae``'s folder unless absolute, percent-escapes undone.
+    A URI's host other than ``localhost`` is a network share: //host/share/x."""
     if reference.lower().startswith("file:"):
-        reference = urlparse(reference).path
+        parsed = urlparse(reference)
+        reference = parsed.path
+        if parsed.netloc and parsed.netloc.lower() != "localhost":
+            reference = f"//{parsed.netloc}{reference}"
         # file:///C:/x parses to /C:/x.
-        if len(reference) > 2 and reference[0] == "/" and reference[2] == ":":
+        elif len(reference) > 2 and reference[0] == "/" and reference[2] == ":":
             reference = reference[1:]
     return folder / unquote(reference)
 
 
-#: Pixels sampled for an image's mean colour: one in this many. The mean of a
-#: regular sample is the picture's to well under a percent, at a fraction of
-#: the cost of converting every pixel.
+#: Pixels sampled for an image's mean colour: one in this many, at least
+#: ``_MEAN_LEAST``, picked at random from a fixed seed. The mean of the sample
+#: is the picture's to well under a percent, at a fraction of the cost of
+#: converting every pixel; a regular stride could line up with a pattern in the
+#: picture, as one-pixel stripes, and see only one of its colours.
 _MEAN_STRIDE = 16
+_MEAN_LEAST = 4096
 #: Reading a picture's pixels takes 16 bytes each: 64 MB at 2048 x 2048, 1 GB
 #: at 8192 x 8192. A bigger one is averaged from a copy scaled down to this.
 _MEAN_PIXELS = 2048 * 2048
@@ -175,7 +182,11 @@ def _mean_colour(image: bpy.types.Image, path: Path) -> tuple[float, float, floa
         finally:
             if source is not image:
                 bpy.data.images.remove(source)
-        sample = pixels.reshape(-1, image.channels)[::_MEAN_STRIDE, :3].astype(np.float64)
+        every = pixels.reshape(-1, image.channels)
+        count = max(len(every) // _MEAN_STRIDE, _MEAN_LEAST)
+        if count < len(every):
+            every = every[np.random.default_rng(0).integers(0, len(every), count)]
+        sample = every[:, :3].astype(np.float64)
         if not image.is_float and image.colorspace_settings.name == "sRGB":
             sample = np.where(
                 sample <= 0.04045, sample / 12.92, ((sample + 0.055) / 1.055) ** 2.4
@@ -200,6 +211,7 @@ def _texture_image(diffuse, folder: Path, source: str, warnings: list[str]):
             f"{source}: texture image {reference} is not there; its material is left grey"
         )
         return None, None
+    known = len(bpy.data.images)
     try:
         image = bpy.data.images.load(str(path), check_existing=True)
     except RuntimeError as exc:
@@ -210,6 +222,10 @@ def _texture_image(diffuse, folder: Path, source: str, warnings: list[str]):
         return None, None
     # Blender reads the file lazily: a picture it can't decode loads, sized 0.
     if 0 in tuple(image.size):
+        if len(bpy.data.images) > known:
+            # This load made it: left, a later one would reuse it, still empty,
+            # after the file is mended.
+            bpy.data.images.remove(image)
         warnings.append(
             f"{source}: texture image {reference} can't be read; its material is left grey"
         )
