@@ -15,9 +15,22 @@ side" bugs seen in other importers, and both are handled here:
 
 * ``<unit meter="...">`` -- CAD exporters routinely emit millimetres. A file
   with ``meter="0.001"`` whose scale is ignored produces a robot 1000x too big.
-* ``<up_axis>`` -- COLLADA defaults to Y_UP, Blender is Z_UP. Ignoring this
-  lays the robot on its side. RViz and Gazebo both honour it, so Kinema does
-  too, and URDF authors have already accounted for it.
+* ``<up_axis>`` -- COLLADA defaults to Y_UP, Blender is Z_UP. A ``.dae``
+  opened on its own is turned to match, as Blender's old importer did.
+
+A mesh a robot description points at is read differently, because RViz and
+Gazebo, which URDF authors place their meshes by, ignore ``<up_axis>``:
+
+* RViz loads meshes through Assimp with
+  ``AI_CONFIG_IMPORT_COLLADA_IGNORE_UP_DIRECTION`` set (``ros2/rviz``,
+  ``rviz_rendering/src/rviz_rendering/mesh_loader_helpers/assimp_loader.cpp``,
+  Jazzy and Rolling alike).
+* Gazebo's ``gz-common`` (``graphics/src/ColladaLoader.cc``) reads
+  ``<unit meter>`` and scales the mesh by it, and reads no up axis at all.
+
+So the URDF path, ``io/meshes.py``, passes ``apply_up_axis=False``: the
+file's units, and its own node transforms, but never a turn for its up axis.
+A Y_UP-tagged mesh turned anyway lands 90 degrees about X off its link.
 """
 
 from __future__ import annotations
@@ -353,7 +366,8 @@ def import_dae(
         apply_unit_scale: honour ``<unit meter="...">``. Disable only if the
             caller has already accounted for the file's units.
         apply_up_axis: honour ``<up_axis>``. Disable for files known to be
-            authored Z-up despite declaring otherwise.
+            authored Z-up despite declaring otherwise, which includes every
+            mesh a robot description points at (see the module docstring).
         name_prefix: prepended to created object names, to keep link meshes
             from different robots distinguishable in the outliner.
     """

@@ -4,13 +4,15 @@
   visual elsewhere is a primitive, so <mesh scale> and a mesh file's own units
   were never exercised through build_rig.
 
-  triangle_yup_mm.dae is 2000 x 3000 units, declares <unit meter="0.001"> and
-  Y_UP, and so measures 2 m x 3 m once its own correction is honoured. Each
-  link below multiplies that by a different <mesh scale>.
+  triangle_yup_mm.dae is 2000 units along X by 3000 along Z, declares
+  <unit meter="0.001"> and Y_UP, and so measures 2 m x 3 m once its units are
+  honoured. Its Y_UP is not: a mesh a URDF points at is read as RViz and
+  Gazebo read it, with no turn for the up axis, so the 3 m edge stays on Z.
+  Each link below multiplies that by a different <mesh scale>.
 -->
 <robot name="mesh_scale">
 
-  <!-- No scale: the file's own millimetre/Y-up correction and nothing else. -->
+  <!-- No scale: the file's own millimetre correction and nothing else. -->
   <link name="base">
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>

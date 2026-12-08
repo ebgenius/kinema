@@ -925,20 +925,19 @@ class TestMeshScale:
     def test_the_files_own_units_survive_the_build(self, scale_rig):
         """Regression: the DAE correction was computed and then overwritten.
 
-        io/dae.py puts the file's millimetre scale and Y-up rotation into
-        matrix_world; the builder then assigned matrix_world outright and threw
-        it away, so this mesh came out 1000x too large and lying on its side.
-        test_dae.py proved the correction was computed; nothing proved it
-        survived a rig build, which is how it lived.
+        io/dae.py puts the file's millimetre scale into matrix_world; the
+        builder then assigned matrix_world outright and threw it away, so this
+        mesh came out 1000x too large. test_dae.py proved the correction was
+        computed; nothing proved it survived a rig build, which is how it lived.
         """
         meshes, _ = scale_rig
         extent = _world_extent(meshes["base"])
 
         assert extent[0] == pytest.approx(2.0, abs=1e-4), "millimetres were not applied"
-        # Y_UP -> Z_UP sends the file's +Z to Blender's -Y, so the 3 m edge
-        # lands on Y and the mesh is flat in Z.
-        assert extent[1] == pytest.approx(3.0, abs=1e-4), "up-axis was not corrected"
-        assert extent[2] == pytest.approx(0.0, abs=1e-4)
+        # The file's Y_UP is ignored, as RViz and Gazebo ignore it: the 3 m
+        # edge stays on Z, where the file wrote it, and the mesh is flat in Y.
+        assert extent[1] == pytest.approx(0.0, abs=1e-4), "the up axis was applied"
+        assert extent[2] == pytest.approx(3.0, abs=1e-4)
 
     def test_mesh_scale_lands_in_the_geometry(self, scale_rig):
         """scale="2 2 2" must double the mesh, not park 2.0 in obj.scale.
@@ -953,7 +952,7 @@ class TestMeshScale:
         assert tuple(round(v, 6) for v in obj.scale) == (1.0, 1.0, 1.0)
         extent = _world_extent(obj)
         assert extent[0] == pytest.approx(4.0, abs=1e-4)
-        assert extent[1] == pytest.approx(6.0, abs=1e-4)
+        assert extent[2] == pytest.approx(6.0, abs=1e-4)
 
     def test_single_value_scale_imports(self, scale_rig):
         """Regression: scale="0.5" aborted the entire rig build.
@@ -968,7 +967,7 @@ class TestMeshScale:
 
         extent = _world_extent(meshes["shorthand"])
         assert extent[0] == pytest.approx(1.0, abs=1e-4), "0.5 was not applied uniformly"
-        assert extent[1] == pytest.approx(1.5, abs=1e-4)
+        assert extent[2] == pytest.approx(1.5, abs=1e-4)
 
     def test_a_mirrored_mesh_keeps_its_normals(self, scale_rig):
         """A negative scale reverses winding; symmetric robots use it to reuse
@@ -982,9 +981,119 @@ class TestMeshScale:
         # polygon normals still face the way the unmirrored mesh's do.
         reference = meshes["base"]
         assert obj.data.polygons and reference.data.polygons
-        mirrored_z = obj.data.polygons[0].normal.z
-        reference_z = reference.data.polygons[0].normal.z
-        assert mirrored_z * reference_z > 0.0, "normals were left inside out"
+        mirrored = obj.data.polygons[0].normal
+        assert mirrored.dot(reference.data.polygons[0].normal) > 0.0, (
+            "normals were left inside out"
+        )
+
+
+#: An upright box, deliberately off every axis so a turn of any kind shows.
+_BOX_LOW, _BOX_HIGH = (0.1, 0.05, 0.2), (0.3, 0.15, 0.8)
+
+
+def _box_triangles():
+    """The box's 12 triangles, wound outward, as three corners each."""
+    corners = [
+        tuple((_BOX_LOW, _BOX_HIGH)[(index >> axis) & 1][axis] for axis in range(3))
+        for index in range(8)
+    ]
+    quads = [(0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)]
+    return [
+        [corners[i] for i in triangle]
+        for a, b, c, d in quads
+        for triangle in ((a, b, c), (a, c, d))
+    ]
+
+
+def _write_tagged_box(folder, up_axis):
+    """The box as a ``.dae`` that declares ``up_axis`` over Z-up coordinates,
+    as many ROS packages' meshes do, and as an ``.stl``: the same mesh, with no
+    up axis to declare. RViz draws the two in the same place."""
+    triangles = _box_triangles()
+    flat = " ".join(f"{v:.6f}" for triangle in triangles for corner in triangle for v in corner)
+    count = len(triangles) * 3
+    (folder / "box.dae").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">'
+        f'<asset><unit name="meter" meter="1"/><up_axis>{up_axis}</up_axis></asset>'
+        '<library_geometries><geometry id="box-mesh" name="box"><mesh>'
+        f'<source id="box-pos"><float_array id="box-pos-array" count="{count * 3}">{flat}'
+        '</float_array><technique_common>'
+        f'<accessor source="#box-pos-array" count="{count}" stride="3">'
+        '<param name="X" type="float"/><param name="Y" type="float"/>'
+        '<param name="Z" type="float"/></accessor></technique_common></source>'
+        '<vertices id="box-vtx"><input semantic="POSITION" source="#box-pos"/></vertices>'
+        f'<triangles count="{len(triangles)}">'
+        '<input semantic="VERTEX" source="#box-vtx" offset="0"/>'
+        f'<p>{" ".join(str(i) for i in range(count))}</p></triangles>'
+        '</mesh></geometry></library_geometries>'
+        '<library_visual_scenes><visual_scene id="Scene" name="Scene">'
+        '<node id="n" name="n" type="NODE"><instance_geometry url="#box-mesh"/></node>'
+        '</visual_scene></library_visual_scenes>'
+        '<scene><instance_visual_scene url="#Scene"/></scene></COLLADA>'
+    )
+    lines = ["solid box"]
+    for triangle in triangles:
+        lines += ["facet normal 0 0 0", "outer loop"]
+        lines += [f"vertex {x:.6f} {y:.6f} {z:.6f}" for x, y, z in triangle]
+        lines += ["endloop", "endfacet"]
+    (folder / "box.stl").write_text("\n".join(lines + ["endsolid box", ""]))
+
+
+def _world_bounds(obj) -> np.ndarray:
+    """The object's world-space bounding box, as (low corner, high corner)."""
+    points = np.array([tuple(p) for p in _world_points(obj)])
+    return np.array([points.min(axis=0), points.max(axis=0)])
+
+
+class TestColladaUpAxis:
+    """A mesh a URDF points at is read with its ``<up_axis>`` ignored.
+
+    RViz loads meshes through Assimp with the COLLADA up direction ignored, and
+    Gazebo's loader reads no up axis at all, so a URDF author places a Y_UP-tagged
+    mesh by its coordinates as written. Turned for its Y_UP, every such visual
+    lands 90 degrees about X off its link, which took the ABB IRB 4600 apart.
+    The link's ``.stl`` collision, which declares no up axis, is where RViz
+    draws the visual.
+    """
+
+    @pytest.mark.parametrize("up_axis", ["Y_UP", "Z_UP"])
+    def test_the_visual_lands_on_its_collision(
+        self, kin, builder, addon, tmp_path, clean_scene, up_axis
+    ):
+        yourdfpy = pytest.importorskip("yourdfpy")
+        resolve = importlib.import_module(f"{addon.__name__}.io.resolve")
+        _write_tagged_box(tmp_path, up_axis)
+        geometry = (
+            '<origin xyz="0.02 -0.01 0.03" rpy="0.3 0 0.2"/>'
+            '<geometry><mesh filename="box.{}"/></geometry>'
+        )
+        path = tmp_path / "box.urdf"
+        path.write_text(
+            '<robot name="box"><link name="base"/>'
+            '<link name="arm">'
+            f'<visual>{geometry.format("dae")}</visual>'
+            f'<collision>{geometry.format("stl")}</collision>'
+            "</link>"
+            '<joint name="j1" type="revolute"><parent link="base"/><child link="arm"/>'
+            '<origin xyz="0.5 0 0.3" rpy="0 0 0.7"/><axis xyz="0 0 1"/>'
+            '<limit lower="-3" upper="3" effort="1" velocity="1"/></joint>'
+            "</robot>"
+        )
+        model = kin.model_from_urdf(
+            yourdfpy.URDF.load(str(path)), resolve.make_mesh_resolver(path)
+        )
+        result = builder.build_rig(model, builder.RigBuildOptions(import_collisions=True))
+        assert not result.warnings, result.warnings
+
+        by_kind = _by_kind(builder, result)
+        (visual,) = by_kind[builder.KIND_VISUAL]
+        (collision,) = by_kind[builder.KIND_COLLISION]
+        collision_bounds = _world_bounds(collision)
+        # Upright and 0.6 m tall, nearly so after the origin's tilt: a turn
+        # about X for the file's Y_UP would lay the visual down.
+        assert np.ptp(collision_bounds[:, 2]) > 0.5
+        np.testing.assert_allclose(_world_bounds(visual), collision_bounds, atol=1e-5)
 
 
 @pytest.fixture

@@ -43,8 +43,9 @@ class KINEMA_OT_import_dae(Operator, ImportHelper):
     apply_up_axis: BoolProperty(
         name="Apply Up Axis",
         description=(
-            "Rotate the file's up axis to Blender's Z-up. Disable only for files "
-            "that declare Y-up but are authored Z-up"
+            "Rotate the file's up axis to Blender's Z-up. Disable for files "
+            "that declare Y-up but are authored Z-up, as the meshes of robot "
+            "descriptions are: RViz and Gazebo ignore the up axis"
         ),
         default=True,
     )
