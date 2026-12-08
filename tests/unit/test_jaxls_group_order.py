@@ -17,6 +17,9 @@ patches the sort to strip the addresses, which leaves the name to decide.
 
 from __future__ import annotations
 
+import dataclasses
+import re
+
 import pytest
 
 from ..conftest import load_addon_module
@@ -37,22 +40,45 @@ def residual_b(vals, var):
     return 2.0 * vals[var]
 
 
+class _Printed:
+    """A cost's residual function, printed as if it lived at ``address``.
+
+    It calls and disassembles as the lambda ``Cost.factory`` made -- jaxls reads
+    the bytecode and closure to share residuals that do the same thing -- and its
+    ``repr`` is that lambda's with the address swapped, so the order of the
+    printed addresses is fixed rather than left to the allocator.
+    """
+
+    def __init__(self, function, address):
+        self._function = function
+        self.__code__ = function.__code__
+        self.__closure__ = function.__closure__
+        self._repr = re.sub(r"0x[0-9a-fA-F]+", address, repr(function))
+
+    def __call__(self, *args, **kwargs):
+        return self._function(*args, **kwargs)
+
+    def __repr__(self):
+        return self._repr
+
+
+def _cost(residual, address):
+    cost = jaxls.Cost.factory(residual)(Joint(0))
+    return dataclasses.replace(cost, compute_residual=_Printed(cost.compute_residual, address))
+
+
 def _costs_addressed_against_their_names():
-    """Two costs whose lambdas sit in the opposite order to their names.
+    """Two costs whose residuals print in the opposite order to their names.
 
     Without the patch the addresses win, so this is the arrangement where the
-    order goes wrong. Built both ways round until the allocator obliges.
+    order goes wrong. The addresses are the same width, so comparing the text
+    compares the numbers.
     """
-    for _ in range(20):
-        a = jaxls.Cost.factory(residual_a)(Joint(0))
-        b = jaxls.Cost.factory(residual_b)(Joint(0))
-        if id(b.compute_residual) < id(a.compute_residual):
-            return a, b
-        b = jaxls.Cost.factory(residual_b)(Joint(0))
-        a = jaxls.Cost.factory(residual_a)(Joint(0))
-        if id(b.compute_residual) < id(a.compute_residual):
-            return a, b
-    pytest.skip("could not get the two lambdas allocated against their names")
+    a = _cost(residual_a, "0x00000000000000b0")
+    b = _cost(residual_b, "0x00000000000000a0")
+    unpatched = sorted([a, b], key=lambda cost: str(jax.tree.structure(cost)))
+    assert [cost.name for cost in unpatched] == ["residual_b", "residual_a"]
+    return a, b
 
 
 def test_cost_groups_are_ordered_by_name_not_by_address():
@@ -61,8 +87,6 @@ def test_cost_groups_are_ordered_by_name_not_by_address():
         # Elimination off: with one variable it would eliminate everything and
         # build a zero-size array, which Blender's jaxlib refuses outright. The
         # groups are ordered before elimination, so this changes nothing tested.
-        analyzed = jaxls.LeastSquaresProblem(given, [Joint(0)]).analyze(
-            schur_elimination="off"
-        )
+        analyzed = jaxls.LeastSquaresProblem(given, [Joint(0)]).analyze(schur_elimination="off")
         order = [stacked.name for stacked in analyzed._stacked_costs]
         assert order == ["residual_a", "residual_b"], f"given {[c.name for c in given]}"
