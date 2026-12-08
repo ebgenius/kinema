@@ -7,7 +7,8 @@ meshes -- so on Blender 5 an otherwise-valid URDF imports as a robot with no
 visible geometry.
 
 This module reads the subset of COLLADA that robot meshes actually use:
-triangles and polylists, per-vertex normals, UVs, and material diffuse colour.
+triangles and polylists, per-vertex normals, UVs, and a material's diffuse: a
+flat colour, or a texture whose image file is on disk.
 It deliberately does not attempt animation, skinning, or controllers.
 
 Two details cause most of the "imported robot is the wrong size / lying on its
@@ -39,10 +40,13 @@ import copy
 import io
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import unquote
 
 import bpy
 import numpy as np
 from mathutils import Matrix
+
+from .resolve import file_uri_path
 
 # Rotations that bring each COLLADA up-axis into Blender's Z-up world.
 _UP_AXIS_TO_ZUP: dict[str, Matrix] = {
@@ -129,8 +133,114 @@ def _correction_matrix(document, *, apply_unit: bool, apply_up_axis: bool) -> Ma
     return matrix
 
 
-def _material_for(primitive, cache: dict[str, bpy.types.Material]):
-    """Create (or reuse) a Blender material from a COLLADA effect."""
+def _image_file(reference: str, folder: Path) -> Path:
+    """The file an ``<image><init_from>`` names: a path or a ``file:`` URI, read
+    as a URDF's mesh URIs are, relative to the ``.dae``'s folder unless
+    absolute, percent-escapes undone."""
+    if reference.lower().startswith("file:"):
+        return folder / file_uri_path(reference)
+    return folder / unquote(reference)
+
+
+#: Pixels sampled for an image's mean colour: one in this many, at least
+#: ``_MEAN_LEAST``, picked at random from a fixed seed. The mean of the sample
+#: is the picture's to well under a percent, at a fraction of the cost of
+#: converting every pixel; a regular stride could line up with a pattern in the
+#: picture, as one-pixel stripes, and see only one of its colours.
+_MEAN_STRIDE = 16
+_MEAN_LEAST = 4096
+#: Reading a picture's pixels takes 16 bytes each: 64 MB at 2048 x 2048, 1 GB
+#: at 8192 x 8192. A bigger one is averaged from a copy scaled down to this.
+_MEAN_PIXELS = 2048 * 2048
+#: path, modification time and size -> the image's mean colour, so a picture
+#: several files share is read once.
+_MEANS: dict[tuple, tuple[float, float, float, float]] = {}
+
+
+def _mean_colour(image: bpy.types.Image, path: Path) -> tuple[float, float, float, float]:
+    """The picture's mean colour, scene-linear, as Solid view draws one.
+
+    An 8-bit image's pixels hold its colour space's values, as stored; sRGB is
+    undone pixel by pixel before averaging, since the mean of encoded values
+    is darker than the picture looks."""
+    stat = path.stat()
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    if key not in _MEANS:
+        width, height = image.size
+        source = image
+        if width * height > _MEAN_PIXELS:
+            shrink = (_MEAN_PIXELS / (width * height)) ** 0.5
+            source = image.copy()
+            source.scale(max(1, int(width * shrink)), max(1, int(height * shrink)))
+        try:
+            pixels = np.empty(len(source.pixels), dtype=np.float32)
+            source.pixels.foreach_get(pixels)
+        finally:
+            if source is not image:
+                bpy.data.images.remove(source)
+        every = pixels.reshape(-1, image.channels)
+        count = max(len(every) // _MEAN_STRIDE, _MEAN_LEAST)
+        if count < len(every):
+            every = every[np.random.default_rng(0).integers(0, len(every), count)]
+        sample = every[:, :3].astype(np.float64)
+        if not image.is_float and image.colorspace_settings.name == "sRGB":
+            sample = np.where(
+                sample <= 0.04045, sample / 12.92, ((sample + 0.055) / 1.055) ** 2.4
+            )
+        rgb = sample.mean(axis=0) if len(sample) else np.full(3, 0.8)
+        _MEANS[key] = (*(float(c) for c in rgb), 1.0)
+    return _MEANS[key]
+
+
+def _texture_image(diffuse, folder: Path, source: str, warnings: list[str]):
+    """The image a texture diffuse names, loaded from beside the ``.dae``, not
+    packed; one already loaded from that file is reused. None, with a warning,
+    when it can't be."""
+    surface = getattr(getattr(diffuse, "sampler", None), "surface", None)
+    reference = getattr(getattr(surface, "image", None), "path", None)
+    if not reference:
+        warnings.append(f"{source}: a texture names no image file; its material is left grey")
+        return None, None
+    path = _image_file(reference, folder)
+    if not path.is_file():
+        warnings.append(
+            f"{source}: texture image {reference} is not there; its material is left grey"
+        )
+        return None, None
+    known = len(bpy.data.images)
+    try:
+        image = bpy.data.images.load(str(path), check_existing=True)
+    except RuntimeError as exc:
+        warnings.append(
+            f"{source}: texture image {reference} can't be read ({exc}); "
+            f"its material is left grey"
+        )
+        return None, None
+    # Blender reads the file lazily: a picture it can't decode loads, sized 0.
+    if 0 in tuple(image.size):
+        if len(bpy.data.images) > known:
+            # This load made it: left, a later one would reuse it, still empty,
+            # after the file is mended.
+            bpy.data.images.remove(image)
+        warnings.append(
+            f"{source}: texture image {reference} can't be read; its material is left grey"
+        )
+        return None, None
+    return image, path
+
+
+def _material_for(
+    primitive,
+    cache: dict[str, bpy.types.Material],
+    folder: Path,
+    source: str,
+    warnings: list[str],
+):
+    """Create (or reuse) a Blender material from a COLLADA effect.
+
+    A texture diffuse becomes an Image Texture node on the mesh's UV map,
+    wired to Base Color, when its image is found from ``folder``; otherwise
+    the material keeps Blender's default grey and ``warnings`` says why."""
     material = getattr(primitive, "material", None)
     if isinstance(material, str):
         # Unbound fallback path: `material` is the raw symbol from
@@ -156,11 +266,19 @@ def _material_for(primitive, cache: dict[str, bpy.types.Material]):
     node_tree = blender_material.node_tree
     bsdf = node_tree.nodes.get("Principled BSDF") if node_tree else None
 
+    viewport_colour = None
     if bsdf is not None and effect is not None:
         diffuse = getattr(effect, "diffuse", None)
-        # diffuse is either an RGBA tuple or a Map (texture); only the flat
-        # colour is meaningful without also wiring up image nodes.
-        if isinstance(diffuse, (tuple, list)) and len(diffuse) >= 3:
+        # diffuse is either an RGBA tuple or a Map (texture).
+        if diffuse is not None and hasattr(diffuse, "sampler"):
+            image, path = _texture_image(diffuse, folder, source, warnings)
+            if image is not None:
+                texture = node_tree.nodes.new("ShaderNodeTexImage")
+                texture.image = image
+                texture.location = (bsdf.location.x - 320.0, bsdf.location.y)
+                node_tree.links.new(texture.outputs["Color"], bsdf.inputs["Base Color"])
+                viewport_colour = _mean_colour(image, path)
+        elif isinstance(diffuse, (tuple, list)) and len(diffuse) >= 3:
             rgba = tuple(diffuse[:3]) + (diffuse[3] if len(diffuse) > 3 else 1.0,)
             bsdf.inputs["Base Color"].default_value = rgba
             if len(diffuse) > 3 and diffuse[3] < 1.0:
@@ -174,7 +292,9 @@ def _material_for(primitive, cache: dict[str, bpy.types.Material]):
     if bsdf is not None:
         # Solid view draws the material's viewport settings, not its nodes;
         # without these a coloured file shows grey there.
-        blender_material.diffuse_color = bsdf.inputs["Base Color"].default_value
+        blender_material.diffuse_color = (
+            viewport_colour or bsdf.inputs["Base Color"].default_value
+        )
         blender_material.roughness = bsdf.inputs["Roughness"].default_value
         blender_material.metallic = bsdf.inputs["Metallic"].default_value
 
@@ -276,7 +396,7 @@ def _kept_faces(faces):
     return keep & (ordered[:, 0] != ordered[:, 1]) & (ordered[:, 1] != ordered[:, 2])
 
 
-def _build_mesh(name: str, triangle_set, material_cache) -> bpy.types.Mesh | None:
+def _build_mesh(name: str, triangle_set, material_for) -> bpy.types.Mesh | None:
     """Convert one bound triangle set into a Blender mesh."""
     vertices = getattr(triangle_set, "vertex", None)
     indices = getattr(triangle_set, "vertex_index", None)
@@ -343,7 +463,7 @@ def _build_mesh(name: str, triangle_set, material_cache) -> bpy.types.Mesh | Non
         except Exception:  # noqa: BLE001 - bad normals should not fail import
             pass
 
-    material = _material_for(triangle_set, material_cache)
+    material = material_for(triangle_set)
     if material is not None:
         mesh.materials.append(material)
 
@@ -389,12 +509,18 @@ def import_dae(
     )
     target = collection or bpy.context.scene.collection
     material_cache: dict[str, bpy.types.Material] = {}
+
+    def material_for(primitive):
+        return _material_for(
+            primitive, material_cache, path.parent, path.name, result.warnings
+        )
+
     stem = name_prefix or path.stem
 
     def emit(triangle_set, extra: Matrix) -> None:
         name = f"{stem}" if not result.objects else f"{stem}.{len(result.objects):03d}"
         try:
-            mesh = _build_mesh(name, triangle_set, material_cache)
+            mesh = _build_mesh(name, triangle_set, material_for)
         except Exception as exc:  # noqa: BLE001
             result.warnings.append(f"skipped a primitive in {path.name}: {exc}")
             return

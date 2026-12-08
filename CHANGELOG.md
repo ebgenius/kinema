@@ -295,6 +295,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A `.dae` mesh coloured by a texture imported grey** (#175). Its picture is now loaded
+  from the file it names, beside the `.dae`, not packed, into an Image Texture on the
+  mesh's UV map wired to Base Color, and Solid view shows the picture's mean colour.
+  The UR15, UR18, UR20, UR30 and UR8 Long, the ANYmal B, C and D, and the A1 and
+  Aliengo trunks are textured, but for ANYmal D's mount, pan and tilt, whose files
+  declare no image for their texture to use. A picture that isn't there, or can't be read, leaves the
+  material grey, as before, with a warning that names it. Each picture adds about 50 ms
+  to an import at 2048 × 2048: ANYmal D's 14 took it from 0.75 s to 1.5 s.
 - **A COLLADA mesh that declares `Y_UP` landed 90° about X off its link** (#186). RViz and
   Gazebo ignore a `.dae` file's `<up_axis>`, and a description's meshes are placed for what
   they show, so a robot whose meshes declare `Y_UP` came apart: the ABB IRB 4600 in two

@@ -243,6 +243,51 @@ def _search_roots(urdf_path: Path, extra: list[Path] | None) -> list[Path]:
     return roots
 
 
+def file_uri_path(uri: str) -> str:
+    r"""The path a ``file:`` URI names, escapes undone.
+
+    Three shapes arrive, and the authority is what separates them.
+
+    A well-formed URI has no authority and carries everything in ``path``:
+    ``file:///home/u/x``, or ``file:///C:/x`` keeping a leading slash urlparse
+    does not strip, and which is dropped on Windows. ``localhost`` is defined as
+    equivalent to empty.
+
+    A real authority means UNC: ``file://server/share/x`` is
+    ``\\server\share\x``, and dropping the leading slashes would turn it into a
+    relative path.
+
+    xacrodoc emits the third, in two spellings. Rendering a xacro with
+    resolve_packages=True rewrites every ``package://`` into
+    ``file://<absolute path>``, and on Windows the drive letter lands in the
+    authority either way::
+
+        file://C:\pkg\mesh.stl   netloc='C:\\pkg\\mesh.stl'  path=''
+        file://C:/pkg/mesh.stl   netloc='C:'  path='/pkg/mesh.stl'
+
+    Which one appears depends on how the package was registered: ``look_in``
+    keeps the native path, while ``update_package_cache`` normalises through
+    ``as_posix``. Measured on the current bundle, the path Kinema takes produces
+    the first -- but both are real, and this has to survive a change of
+    registration mechanism.
+
+    Reading ``path`` alone handled neither: it gave "" for the first and
+    silently dropped the drive from the second. Every mesh then resolved to the
+    URDF's own directory, which exists, so the robot imported in silence with no
+    geometry at all.
+    """
+    parsed = urlparse(uri)
+    authority = unquote(parsed.netloc)
+    path = unquote(parsed.path)
+    if _WINDOWS_DRIVE.match(authority):
+        path = authority + path
+    elif authority and authority.lower() != "localhost":
+        path = f"//{authority}{path}"
+    if os.name == "nt" and path.startswith("/") and len(path) > 2 and path[2] == ":":
+        path = path[1:]
+    return path
+
+
 def make_mesh_resolver(
     urdf_path: str | Path,
     *,
@@ -303,45 +348,7 @@ def make_mesh_resolver(
                 # directory is then the package root.
                 result = base_dir / relative
         elif parsed.scheme == "file":
-            # Three shapes arrive here, and the authority is what separates
-            # them.
-            #
-            # A well-formed URI has no authority and carries everything in
-            # ``path``: ``file:///home/u/x``, or ``file:///C:/x`` keeping a
-            # leading slash urlparse does not strip. ``localhost`` is defined as
-            # equivalent to empty.
-            #
-            # A real authority means UNC: ``file://server/share/x`` is
-            # ``\\server\share\x``, and dropping the leading slashes would turn
-            # it into a relative path.
-            #
-            # xacrodoc emits the third, in two spellings. Rendering a xacro
-            # with resolve_packages=True rewrites every ``package://`` into
-            # ``file://<absolute path>``, and on Windows the drive letter lands
-            # in the authority either way:
-            #
-            #   file://C:\pkg\mesh.stl   netloc='C:\\pkg\\mesh.stl'  path=''
-            #   file://C:/pkg/mesh.stl   netloc='C:'  path='/pkg/mesh.stl'
-            #
-            # Which one appears depends on how the package was registered:
-            # ``look_in`` keeps the native path, while ``update_package_cache``
-            # normalises through ``as_posix``. Measured on the current bundle,
-            # the path Kinema takes produces the first -- but both are real, and
-            # the branch has to survive a change of registration mechanism.
-            #
-            # Reading ``path`` alone handled neither: it gave "" for the first
-            # and silently dropped the drive from the second. Every mesh then
-            # resolved to the URDF's own directory, which exists, so the robot
-            # imported in silence with no geometry at all.
-            authority = unquote(parsed.netloc)
-            path = unquote(parsed.path)
-            if _WINDOWS_DRIVE.match(authority):
-                path = authority + path
-            elif authority and authority.lower() != "localhost":
-                path = f"//{authority}{path}"
-            if os.name == "nt" and path.startswith("/") and len(path) > 2 and path[2] == ":":
-                path = path[1:]
-            result = Path(path)
+            result = Path(file_uri_path(raw))
         else:
             candidate = Path(raw)
             result = candidate if candidate.is_absolute() else (relative_base / candidate)
