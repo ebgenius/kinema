@@ -10,6 +10,7 @@ import importlib
 import json
 import struct
 import zipfile
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -319,6 +320,195 @@ class TestPictures:
         edited.pixels.foreach_set(np.ones(len(edited.pixels), dtype=np.float32))
         assert edited.filepath == first.node_tree.nodes["Image Texture"].image.filepath
         assert materials.fingerprint(first) != materials.fingerprint(second)
+
+
+#: The picture ``_picture`` writes: its top half red, its bottom half grey at
+#: 128 of 255, as an 8-bit sRGB PNG stores them.
+_GREY = 128 / 255
+
+
+def _linear(value):
+    """An sRGB-encoded channel value, scene-linear."""
+    return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+
+
+#: Its mean colour in scene-linear, which Solid view draws: each half's colour
+#: undone from sRGB, then averaged.
+PICTURE_MEAN = (
+    (1.0 + _linear(_GREY)) / 2, _linear(_GREY) / 2, _linear(_GREY) / 2, 1.0
+)
+
+
+def _picture(path, size=64):
+    """Write ``path`` as an 8-bit sRGB PNG, top half red, bottom half grey."""
+    import bpy
+
+    image = bpy.data.images.new("picture", size, size)
+    pixels = np.empty((size, size, 4), dtype=np.float32)
+    pixels[: size // 2] = (_GREY, _GREY, _GREY, 1.0)
+    pixels[size // 2:] = (1.0, 0.0, 0.0, 1.0)
+    image.pixels.foreach_set(pixels.reshape(-1))
+    image.filepath_raw = str(path)
+    image.file_format = "PNG"
+    image.save()
+    bpy.data.images.remove(image)
+
+
+def _textured_dae(path, material, image):
+    """One UV-mapped triangle whose material's diffuse is a texture of the
+    file ``image`` names, as written in its ``<init_from>``."""
+    path.write_text(f"""<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset><unit name="meter" meter="1"/><up_axis>Z_UP</up_axis></asset>
+  <library_images><image id="pic" name="pic"><init_from>{image}</init_from></image>
+  </library_images>
+  <library_effects><effect id="fx"><profile_COMMON>
+    <newparam sid="pic-surface"><surface type="2D"><init_from>pic</init_from></surface>
+    </newparam>
+    <newparam sid="pic-sampler"><sampler2D><source>pic-surface</source></sampler2D>
+    </newparam>
+    <technique sid="common"><phong>
+      <diffuse><texture texture="pic-sampler" texcoord="UVMap"/></diffuse>
+    </phong></technique>
+  </profile_COMMON></effect></library_effects>
+  <library_materials><material id="{material}" name="{material}">
+    <instance_effect url="#fx"/></material></library_materials>
+  <library_geometries><geometry id="tri"><mesh>
+    <source id="pos"><float_array id="pos-a" count="9">0 0 0 0.1 0 0 0 0.1 0</float_array>
+      <technique_common><accessor source="#pos-a" count="3" stride="3">
+        <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+      </accessor></technique_common></source>
+    <source id="uv"><float_array id="uv-a" count="6">0 0 1 0 0 1</float_array>
+      <technique_common><accessor source="#uv-a" count="3" stride="2">
+        <param name="S" type="float"/><param name="T" type="float"/>
+      </accessor></technique_common></source>
+    <vertices id="vtx"><input semantic="POSITION" source="#pos"/></vertices>
+    <triangles count="1" material="paint">
+      <input semantic="VERTEX" source="#vtx" offset="0"/>
+      <input semantic="TEXCOORD" source="#uv" offset="1" set="0"/>
+      <p>0 0 1 1 2 2</p></triangles>
+  </mesh></geometry></library_geometries>
+  <library_visual_scenes><visual_scene id="Scene"><node id="n">
+    <instance_geometry url="#tri"><bind_material><technique_common>
+      <instance_material symbol="paint" target="#{material}"/>
+    </technique_common></bind_material></instance_geometry>
+  </node></visual_scene></library_visual_scenes>
+  <scene><instance_visual_scene url="#Scene"/></scene>
+</COLLADA>
+""", encoding="utf-8")
+
+
+def _base_colour_image(material):
+    """The image wired to the material's Base Color, or None."""
+    links = material.node_tree.nodes["Principled BSDF"].inputs["Base Color"].links
+    if not links:
+        return None
+    node = links[0].from_node
+    assert node.type == "TEX_IMAGE"
+    return node.image
+
+
+class TestDaeTextures:
+    """A ``.dae`` whose diffuse is a texture: its picture, from beside the file."""
+
+    @pytest.fixture
+    def dae(self, addon):
+        return importlib.import_module(f"{addon.__name__}.io.dae")
+
+    def test_the_picture_is_wired_to_base_color(self, dae, tmp_path, clean_scene, images):
+        _picture(tmp_path / "skin.png")
+        _textured_dae(tmp_path / "skin.dae", "Skin", "skin.png")
+        result = dae.import_dae(tmp_path / "skin.dae")
+
+        assert not result.warnings, result.warnings
+        obj = result.objects[0]
+        assert [layer.name for layer in obj.data.uv_layers] == ["UVMap"]
+        image = _base_colour_image(obj.material_slots[0].material)
+        assert image is not None, "the texture was dropped"
+        assert Path(image.filepath).resolve() == (tmp_path / "skin.png").resolve()
+        assert image.packed_file is None, "loaded, not packed"
+
+    def test_solid_view_shows_the_pictures_mean(self, dae, tmp_path, clean_scene, images):
+        _picture(tmp_path / "skin.png")
+        _textured_dae(tmp_path / "skin.dae", "Skin", "skin.png")
+        material = dae.import_dae(tmp_path / "skin.dae").objects[0].material_slots[0].material
+        assert tuple(material.diffuse_color) == pytest.approx(PICTURE_MEAN, abs=1e-3)
+
+    def test_a_big_picture_is_averaged_from_a_smaller_copy(
+        self, dae, tmp_path, clean_scene, images, monkeypatch
+    ):
+        """Its mean is still the picture's, and the copy doesn't stay behind."""
+        import bpy
+
+        monkeypatch.setattr(dae, "_MEAN_PIXELS", 16 * 16)
+        _picture(tmp_path / "skin.png")
+        _textured_dae(tmp_path / "skin.dae", "Skin", "skin.png")
+        material = dae.import_dae(tmp_path / "skin.dae").objects[0].material_slots[0].material
+        assert tuple(material.diffuse_color) == pytest.approx(PICTURE_MEAN, abs=0.03)
+        assert [i.name for i in bpy.data.images if i.source == "FILE"] == ["skin.png"]
+
+    @pytest.mark.parametrize("written", ["pictures/my%20skin.png", "URI"])
+    def test_the_file_is_found_as_written(
+        self, dae, tmp_path, clean_scene, images, written
+    ):
+        """Relative to the ``.dae``, with escapes undone, or a ``file:`` URI."""
+        (tmp_path / "pictures").mkdir()
+        _picture(tmp_path / "pictures" / "my skin.png")
+        if written == "URI":
+            written = (tmp_path / "pictures" / "my skin.png").as_uri()
+        _textured_dae(tmp_path / "skin.dae", "Skin", written)
+        result = dae.import_dae(tmp_path / "skin.dae")
+        assert not result.warnings, result.warnings
+        assert _base_colour_image(result.objects[0].material_slots[0].material) is not None
+
+    @pytest.mark.parametrize("problem", ["missing", "unreadable"])
+    def test_a_picture_that_cant_be_had_leaves_it_grey_with_a_warning(
+        self, dae, tmp_path, clean_scene, images, problem
+    ):
+        if problem == "unreadable":
+            (tmp_path / "skin.png").write_bytes(b"not a picture")
+        _textured_dae(tmp_path / "skin.dae", "Skin", "skin.png")
+        result = dae.import_dae(tmp_path / "skin.dae")
+
+        assert result.objects, "the geometry was lost with the picture"
+        material = result.objects[0].material_slots[0].material
+        assert _base_colour_image(material) is None
+        bsdf = material.node_tree.nodes["Principled BSDF"]
+        grey = tuple(bsdf.inputs["Base Color"].default_value)
+        assert grey == pytest.approx((0.8, 0.8, 0.8, 1.0))
+        assert tuple(material.diffuse_color) == pytest.approx(grey)
+        expected = "is not there" if problem == "missing" else "can't be read"
+        assert any("skin.png" in w and expected in w for w in result.warnings), result.warnings
+
+    def test_one_picture_in_two_files_is_one_material(
+        self, kin, builder, tmp_path, clean_scene, images
+    ):
+        """One finish (#106): the same name and picture, so one material and
+        one image."""
+        import bpy
+
+        _picture(tmp_path / "skin.png")
+        _textured_dae(tmp_path / "a.dae", "Skin", "skin.png")
+        _textured_dae(tmp_path / "b.dae", "Skin", "skin.png")
+        result = _build(kin, builder, tmp_path, {"base": ["a.dae"], "tool": ["b.dae"]})
+        (skin,) = _used(result)
+        assert skin.users == 2
+        assert [i.name for i in bpy.data.images if i.source == "FILE"] == ["skin.png"]
+
+    def test_the_same_name_on_another_picture_stays_apart(
+        self, kin, builder, tmp_path, clean_scene, images
+    ):
+        (tmp_path / "other").mkdir()
+        _picture(tmp_path / "skin.png")
+        _picture(tmp_path / "other" / "skin.png", size=32)
+        _textured_dae(tmp_path / "a.dae", "Skin", "skin.png")
+        _textured_dae(tmp_path / "b.dae", "Skin", "other/skin.png")
+        result = _build(kin, builder, tmp_path, {"base": ["a.dae"], "tool": ["b.dae"]})
+        used = _used(result)
+        assert len(used) == 2, sorted(m.name for m in used)
+        assert {Path(_base_colour_image(m).filepath).parent.name for m in used} == {
+            tmp_path.name, "other"
+        }
 
 
 def _showing(image):
