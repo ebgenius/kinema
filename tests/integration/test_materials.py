@@ -9,6 +9,7 @@ import base64
 import importlib
 import json
 import struct
+import sys
 import zipfile
 from pathlib import Path
 
@@ -322,6 +323,8 @@ class TestPictures:
         assert materials.fingerprint(first) != materials.fingerprint(second)
 
 
+_ON_WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="drive letters")
+
 #: The picture ``_picture`` writes: its top half red, its bottom half grey at
 #: 128 of 255, as an 8-bit sRGB PNG stores them.
 _GREY = 128 / 255
@@ -471,8 +474,15 @@ class TestDaeTextures:
         ("reference", "expected"),
         [
             ("file://server/share/skin.png", "//server/share/skin.png"),
-            ("file://localhost/C:/pictures/skin.png", "C:/pictures/skin.png"),
-            ("file:///C:/pictures/my%20skin.png", "C:/pictures/my skin.png"),
+            # A drive letter is a drive only on Windows; elsewhere C: is a folder.
+            pytest.param(
+                "file://localhost/C:/pictures/skin.png", "C:/pictures/skin.png",
+                marks=_ON_WINDOWS,
+            ),
+            pytest.param(
+                "file:///C:/pictures/my%20skin.png", "C:/pictures/my skin.png",
+                marks=_ON_WINDOWS,
+            ),
         ],
     )
     def test_a_uri_names_its_file(self, dae, tmp_path, reference, expected):
