@@ -1074,7 +1074,7 @@ def _draw_motion_check(layout, context, rig) -> None:
     if outdated:
         body.label(text=outdated, icon="ERROR")
     column = body.column(align=True)
-    for check, its in zip(checks, found):
+    for check, its in zip(checks, found, strict=True):
         kind = "Linear" if check.move == MOVE_LINEAR else "Joint"
         heading = f"{check.name}: {kind}, {check.start_frame}–{check.end_frame}"
         column.label(

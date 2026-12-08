@@ -375,8 +375,6 @@ class TestBlendersOwnLimits:
     ):
         """grip_mirror narrowed to [-0.02, 0]: at grip 0.03 it is held at -0.02, and
         grip_tip, 2 * grip_mirror + 0.01, follows it to -0.03, not to -0.05."""
-        import bpy
-
         text = (fixture_dir / "gripper_mimic.urdf").read_text(encoding="utf-8")
         text = text.replace(
             '<limit lower="-0.04" upper="0" effort="5" velocity="0.5"/>',
@@ -387,8 +385,9 @@ class TestBlendersOwnLimits:
         _, rig = _built(addon, tmp_path, "narrow.urdf")
         _set(rig, grip=0.03)
         chain_mod = importlib.import_module(f"{addon.__name__}.solver.chain")
+        mirror = chain_mod.displayed_value(rig.pose.bones["grip_mirror"], revolute=False)
         shown = chain_mod.displayed_value(rig.pose.bones["grip_tip"], revolute=False)
-        assert chain_mod.displayed_value(rig.pose.bones["grip_mirror"], False) == pytest.approx(-0.02)
+        assert mirror == pytest.approx(-0.02)
         assert shown == pytest.approx(-0.03)
 
     def test_a_constraint_taken_off_after_import_lets_the_mimic_follow(self, gripper):
