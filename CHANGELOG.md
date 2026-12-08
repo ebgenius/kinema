@@ -301,8 +301,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pieces, the Motoman SIA5D in three, the Laikago's thighs beside its hips. A robot import
   now ignores the up axis of every `.dae` it loads, as they do, and still applies
   `<unit meter>`. A robot built from such meshes is whole once imported again.
-  *File > Import > COLLADA* still turns a file for its up axis, unless **Apply Up Axis** is
-  off.
+  *File > Import > COLLADA (.dae)* still turns a file for its up axis, unless **Apply Up
+  Axis** is off.
 - **Meshes at File Origin misplaced a mesh with a non-uniform scale under a turned
   origin** (#183). Undoing a `<mesh scale>` that differs per axis under a turned
   `<visual><origin>` skews, and an object's location, rotation and scale can't. What they
