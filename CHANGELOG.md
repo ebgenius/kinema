@@ -86,8 +86,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   links, their frames at rest and the chain, or it is refused with what differs; position,
   speed and effort limits that differ are listed, and the rig keeps its own. The next solve
   builds from the new file, without reopening the .blend.
-- **Retime a motion from the NLA editor** (#96). The motions' strips are on two *Kinema
-  Motions* tracks of their own, taking turns, so each can be moved or scaled. The next
+- **Retime a motion from the NLA editor** (#96). Each motion's strip is on a *Kinema
+  Motions* track of its own, so each can be moved or scaled. The next
   Generate or Motion Check takes the new frames into the Motions list, and Generate lays the
   job out at them.
 - **The job on the NLA, one strip per motion** (#96). Generate Motion lays the job out as a
@@ -295,6 +295,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The Graph Editor and Action Editor showed nothing after Generate Motion.** With the job
+  laid out as NLA strips, no action is active, and those editors list only the active
+  action's keys. **Graph Editor** now opens the job in NLA tweak mode on the last motion's
+  strip, alone on the top Kinema track, where the job plays as before, and both editors list
+  its keys. An action the robot has active, hand keys say, is what they list instead, and
+  Graph Editor leaves it. **Done Editing Keys**, in the Motions panel, ends it, as Tab in the
+  NLA editor does; so does Generate, Optimize or Bake when it writes the job, but not one
+  that is refused. Check Motion reads the job as it plays.
 - **A `.dae` mesh coloured by a texture imported grey** (#175). Its picture is now loaded
   from the file it names, beside the `.dae`, not packed, into an Image Texture on the
   mesh's UV map wired to Base Color, and Solid view shows the picture's mean colour.

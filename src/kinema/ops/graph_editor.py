@@ -22,6 +22,14 @@ own filter, so selecting another bone shows its curves as it always would. The
 rig's live-IK switch is a channel of the object's own and stays listed. It
 shows where a job hands the joints to IK.
 
+**The job's keys.** A job laid out as NLA strips is no action's active keys,
+and the editor lists only those. So Graph Editor puts the rig in Blender's NLA
+tweak mode on a strip of the job (``strips.tweak``), which lists all its keys
+in the Graph Editor and the Action Editor alike. **Done Editing Keys**, under
+Graph Editor in the Motions panel, ends it, as Tab in the NLA editor does, and
+so do Generate, Optimize and Bake when they write the job. One refused leaves
+it, and Check reads the job as it plays, which the tweak leaves as it was.
+
 **Undo.** Graph Editor and Kinema View change the selection, so each has an
 undo step: Ctrl+Z straight after puts the selection back. Without the step,
 that Ctrl+Z would take the edit before it too. The layout and the editor's
@@ -42,6 +50,7 @@ from bpy.types import Operator, Panel
 
 from ..rig import builder
 from ..ui.panel import active_rig
+from . import strips
 
 #: How much of the 3D viewport's height is split off for the Graph Editor.
 SHARE = 1.0 / 3.0
@@ -225,7 +234,8 @@ class KINEMA_OT_graph_editor(Operator):
     bl_label = "Graph Editor"
     bl_description = (
         "Show this robot's joint curves in a Graph Editor, set up as Kinema's "
-        "preferences say: normalised, with sliders, the sidebar following playback"
+        "preferences say: normalised, with sliders, the sidebar following playback. "
+        "A job on NLA strips is opened for editing in NLA tweak mode"
     )
     # UNDO for the selection it changes. See "Undo" above.
     bl_options = {"REGISTER", "UNDO"}
@@ -254,7 +264,29 @@ class KINEMA_OT_graph_editor(Operator):
 
         shown = set_up(context, rig, window, area, chosen, pressed_in)
         what = f"{shown} joint curves of '{rig.name}'" if shown is not None else f"'{rig.name}'"
+        tweaked = strips.tweak(rig, context.scene.frame_current)
+        if tweaked is not None:
+            what += f", its job's keys open in NLA tweak mode on '{tweaked.name}'"
         self.report({"INFO"}, f"{what} in {where}")
+        return {"FINISHED"}
+
+
+class KINEMA_OT_done_editing_keys(Operator):
+    bl_idname = "kinema.done_editing_keys"
+    bl_label = "Done Editing Keys"
+    bl_description = (
+        "End NLA tweak mode on the job's strip, as Tab in the NLA editor does. The "
+        "keys stay as edited, and the job plays from its strips"
+    )
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context: bpy.types.Context) -> bool:
+        rig = active_rig(context)
+        return rig is not None and strips.tweaking(rig)
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        strips.leave_tweak(active_rig(context))
         return {"FINISHED"}
 
 
@@ -327,5 +359,6 @@ classes = (
     KINEMA_OT_graph_editor,
     KINEMA_OT_graph_view,
     KINEMA_OT_graph_defaults,
+    KINEMA_OT_done_editing_keys,
     KINEMA_PT_graph_editor,
 )

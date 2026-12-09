@@ -4,10 +4,11 @@ Generate Motion writes the job's keys into one action, as it always has, and
 this lays that action out on the rig's NLA as strips, all showing that action,
 each its own frames:
 
-* one per motion, named after it and covering its frames, on two tracks of
-  their own, "Kinema Motions", taking turns -- so any one can be moved or
-  scaled in the NLA editor without running into the next, which a strip on
-  the same track refuses to do;
+* one per motion, named after it and covering its frames, each on a
+  "Kinema Motions" track of its own, in frame order -- so any one can be
+  moved or scaled in the NLA editor without running into the next, which a
+  strip on the same track refuses to do, and any one can be tweaked with the
+  rest still playing, which tweak mode does only for strips on other tracks;
 * under them, on the "Kinema Job" track, one for each pause between motions
   and each joint move bridging a gap, and a "Before" and an "After" for
   whatever the action holds outside the job, hand keys included, out to the
@@ -31,6 +32,13 @@ next operator that reads the job takes its new frames into the Motions list
 (:func:`catch_up`), and the next Generate lays the job out at them. Until then
 the stretch a strip left plays the job's track under it, which holds the pose
 before.
+
+Blender's Action Editor and Graph Editor list the active action's keys, and
+no strip's, so with the job on strips they show nothing until a strip is
+tweaked. **Graph Editor** tweaks one: :func:`tweak`. Generate and Optimize end
+that tweak when they write the job (:func:`editing`), and Bake when it bakes
+(:func:`baking`); one refused leaves it. Everything else reads the job as it
+plays, which the tweak leaves as it was.
 
 Keys are written with the action made active again and the NLA off, which plays
 the same: :func:`editing`. Hand keys made in the active action since the last
@@ -271,16 +279,164 @@ def _activate(rig, action, slot) -> None:
             pass
 
 
+def tweaking(rig) -> bool:
+    """Whether ``rig`` is in NLA tweak mode on one of its job's strips: the job's
+    action tweaked, on one of the job's tracks. A strip of the user's that shows
+    the job's action, on a track of their own, isn't one."""
+    anim = rig.animation_data
+    job = getattr(rig, "kinema_job_action", None)
+    if anim is None or job is None or not anim.use_tweak_mode or anim.action != job:
+        return False
+    return anim.nla_tracks.active in _job_tracks(rig)
+
+
+def _tweaked(rig):
+    """The job's ``(track, strip)`` being tweaked, or None."""
+    if not tweaking(rig):
+        return None
+    track = rig.animation_data.nla_tracks.active
+    strip = next((s for s in track.strips if s.active), None) or next(
+        (s for s in track.strips if s.select), None
+    )
+    return (track, strip) if strip is not None else None
+
+
+def _enter(anim, track, strip) -> None:
+    """NLA tweak mode on ``strip``, of ``track``: the two made the active ones, and
+    the only ones selected, which is what Blender tweaks."""
+    anim.nla_tracks.active = track
+    for each_track in anim.nla_tracks:
+        each_track.select = each_track == track
+        for each in each_track.strips:
+            each.select = each == strip
+    anim.use_tweak_mode = True
+    _scene_flag(anim.id_data, True)
+
+
+def _scene_flag(rig, on: bool) -> None:
+    """The scene's NLA tweak-mode flag set ``on``, to agree with ``rig``'s.
+
+    Blender's NLA editor reads the scene's flag, not the rig's, to lock its editing
+    tools while a strip is tweaked and to decide what Tab does, and a script can't
+    set it: only Blender's own operators do. Tweak mode set on the rig alone left
+    Delete and Split working on a tweaked rig and Tab unable to end it, and the
+    flag left on after a native Tab locked the editor with nothing tweaked.
+
+    So the flag is set by those operators, run from an NLA editor lent for the
+    call: entering on ``rig`` alone, which keeps its strip, and leaving only once
+    nothing else is tweaked, since leaving ends every tweak. Without a window,
+    with no editor to lend, the flag is left."""
+    scene = bpy.context.scene
+    if scene is None or scene.is_nla_tweakmode == on:
+        return
+    if not on and _others_tweaked(rig):
+        return
+    _in_nla_editor(rig, "tweakmode_enter" if on else "tweakmode_exit")
+
+
+def _others_tweaked(rig) -> bool:
+    """Whether anything but ``rig`` that the scene's NLA editor lists is in NLA
+    tweak mode: the scene, its world, and its objects with their data, shape keys
+    and materials. A tweak in another scene has that scene's flag, not this one's."""
+    scene = bpy.context.scene
+    blocks = [scene, scene.world]
+    for obj in scene.objects:
+        data = obj.data
+        blocks += [obj, data, getattr(data, "shape_keys", None)]
+        blocks += [slot.material for slot in obj.material_slots]
+    for block in blocks:
+        anim = getattr(block, "animation_data", None)
+        if block != rig and anim is not None and anim.use_tweak_mode:
+            return True
+    return False
+
+
+def _in_nla_editor(rig, name: str) -> None:
+    """Run the NLA operator ``name`` on ``rig`` alone: the smallest area of the
+    window turned into an NLA editor for the call, listing only a collection
+    holding ``rig``, then put back as it was."""
+    window = bpy.context.window or next(iter(bpy.context.window_manager.windows), None)
+    if window is None:
+        return
+    area = min(window.screen.areas, key=lambda each: each.width * each.height)
+    kind = area.ui_type
+    area.type = "NLA_EDITOR"
+    sheet = area.spaces.active.dopesheet
+    kept = sheet.show_only_selected, sheet.filter_collection
+    only = bpy.data.collections.new("Kinema NLA")
+    only.objects.link(rig)
+    sheet.show_only_selected, sheet.filter_collection = False, only
+    region = next(each for each in area.regions if each.type == "WINDOW")
+    try:
+        with bpy.context.temp_override(window=window, area=area, region=region):
+            getattr(bpy.ops.nla, name)()
+    finally:
+        sheet.show_only_selected, sheet.filter_collection = kept
+        bpy.data.collections.remove(only)
+        area.ui_type = kind
+
+
+def tweak(rig, frame: float):
+    """Put ``rig`` in NLA tweak mode on a strip of its job, so the Action Editor and
+    the Graph Editor list the job's keys. Returns the strip, or None where the job
+    isn't laid out as strips, the rig is in tweak mode already, or an action is
+    active, which the editors list instead.
+
+    Every strip shows the one action, so whichever is tweaked, the editors list
+    every key of the job, in that strip's time. Tweak mode plays the tweaked strip
+    and the tracks under its track, and nothing else: not the other strips on its
+    track, nor the tracks above. So it is the strip on the job's top track, the
+    last motion's, alone there, where nothing of the job is left out and the job
+    plays as it did. A bake, or a track of the user's, above the job may not play
+    until the tweak ends: Blender keeps the tracks above playing only if they
+    were the last time the rig was tweaked from the NLA editor.
+
+    ``frame`` picks among the top track's strips, should it hold more than one --
+    the one playing there, or else the nearest.
+    """
+    anim = rig.animation_data
+    if anim is None or anim.use_tweak_mode or anim.action is not None:
+        # An action of its own active, hand keys say, is what the editors list.
+        return None
+    tracks = _job_tracks(rig)
+    if not tracks:
+        return None
+    top = tracks[-1]
+
+    def distance(strip) -> float:
+        return max(strip.frame_start - frame, frame - strip.frame_end, 0.0)
+
+    _enter(anim, top, min(top.strips, key=distance))
+    # The strip Blender tweaked: an active strip of the track wins over the
+    # selected one, and a strip can't be made active from Python.
+    found = _tweaked(rig)
+    return found[1] if found is not None else None
+
+
+def leave_tweak(rig) -> bool:
+    """End NLA tweak mode on a strip of ``rig``'s job, as Done Editing Keys does,
+    and writing the job: Generate and Optimize write it, and Bake copies it.
+    Tweak mode on a strip of the user's is left alone. Returns whether it ended
+    one."""
+    if not tweaking(rig):
+        return False
+    rig.animation_data.use_tweak_mode = False
+    _scene_flag(rig, False)
+    return True
+
+
 @contextmanager
 def editing(rig, context=None):
     """The job's action active and the NLA off, to write keys into; laid out after.
 
     Yields whether it was laid out as strips. With the preference off, or the rig
-    in NLA tweak mode, the active action is what is written, as before strips --
-    and a rig laid out as strips is first put back in its active action.
+    in NLA tweak mode on a strip of the user's, the active action is what is
+    written, as before strips -- and a rig laid out as strips is first put back in
+    its active action. Tweak mode on a strip of the job (:func:`tweak`) ends here,
+    and nowhere earlier, so an operator refused before writing leaves it.
     """
     anim = rig.animation_data_create()
-    if anim.use_tweak_mode:
+    if anim.use_tweak_mode and not leave_tweak(rig):
         yield False
         return
     job = rig.kinema_job_action
@@ -396,14 +552,14 @@ def _tracks_for_job(rig, count: int) -> tuple:
 
 def _tile(rig, spans, slot) -> None:
     """The job laid out: each motion of ``spans`` -- ``(name, start, end, is a
-    motion)``, in frame order -- on the motions' tracks, taking turns, and the
+    motion)``, in frame order -- on a track of its own, the first lowest, and the
     rest on the job's track, with a Before and an After out past what the
     action holds, a frame past the job's ends at least. The active action is
     then left empty."""
     anim = rig.animation_data
     job = rig.kinema_job_action
     moves = sum(1 for *_, motion in spans if motion)
-    base, *motions = _tracks_for_job(rig, 1 + min(2, moves))
+    base, *motions = _tracks_for_job(rig, 1 + moves)
     start, end = _reach(job)
     first, last = spans[0][1], spans[-1][2]
     # A frame past each end at least, so the job's track holds back before the
@@ -419,7 +575,7 @@ def _tile(rig, spans, slot) -> None:
     for index, (name, a, b) in enumerate(
         (name, a, b) for name, a, b, motion in spans if motion
     ):
-        strip = _new_strip(motions[index % 2], name, a, b, job, slot)
+        strip = _new_strip(motions[index], name, a, b, job, slot)
         strip.extrapolation = "NOTHING"
     shown = getattr(base.strips[0].action_slot, "handle", None)
     if shown is not None:
@@ -503,10 +659,13 @@ def _cover(rig, slot) -> None:
 
 def bakes_to_strip(rig) -> bool:
     """Whether Bake IK goes into a strip: with the job laid out as strips, out of
-    tweak mode. Whatever the preference: it says how the next Generate lays the
-    job out, and until then the job is where it is."""
+    tweak mode or in it on a strip of the job (:func:`tweak`), which the bake
+    ends. Whatever the preference: it says how the next Generate lays the job
+    out, and until then the job is where it is."""
     anim = rig.animation_data
-    return anim is not None and not anim.use_tweak_mode and laid_out(rig)
+    return (
+        anim is not None and (not anim.use_tweak_mode or tweaking(rig)) and laid_out(rig)
+    )
 
 
 def bake_refusal(rig, first: int, last: int) -> str:
@@ -577,7 +736,9 @@ def catch_up(rig) -> tuple[list, list]:
     its frames from the motions around it, so a move of it goes, and is said.
     """
     anim = rig.animation_data
-    if anim is None or anim.use_tweak_mode or rig.library is not None:
+    # In tweak mode on a strip of the job, the strips are where they were: Graph
+    # Editor's tweak doesn't stop a move made in the NLA editor from counting.
+    if anim is None or (anim.use_tweak_mode and not tweaking(rig)) or rig.library is not None:
         return [], []
     tracks = _job_tracks(rig)
     if not tracks:
@@ -746,6 +907,10 @@ def baking(rig, first: int, last: int, context=None):
         yield Bake(False)
         return
     anim = rig.animation_data
+    # A strip of the job tweaked from Graph Editor: ended for the bake, and
+    # tweaked again if it isn't kept, since a bake that isn't changes nothing.
+    tweaked = _tweaked(rig)
+    leave_tweak(rig)
     job = rig.kinema_job_action
     slot = _slot(rig)
     hand, hand_slot = anim.action, getattr(anim, "action_slot", None)
@@ -787,6 +952,8 @@ def baking(rig, first: int, last: int, context=None):
             bpy.data.actions.remove(baked)
             if hand is not None:
                 _activate(rig, hand, hand_slot)
+            elif tweaked is not None:
+                _enter(anim, *tweaked)
     if state.keep:
         if hand is not None:
             _merge(hand, hand_slot, job, slot)

@@ -186,7 +186,7 @@ class TestSettings:
         """
         space, opened = _editor()
         pressed = SimpleNamespace(screen=SimpleNamespace(use_play_properties_editors=not follows))
-        context = SimpleNamespace(window=pressed)
+        context = SimpleNamespace(window=pressed, scene=SimpleNamespace(frame_current=1))
 
         def new_window(context):
             context.window = SimpleNamespace(screen=opened)
@@ -196,7 +196,9 @@ class TestSettings:
         chosen.graph_open_in = "WINDOW"
         chosen.graph_joints_only = False
         chosen.graph_playback_sidebar = follows
-        monkeypatch.setattr(graph, "active_rig", lambda context: SimpleNamespace(name="robot"))
+        monkeypatch.setattr(
+            graph, "active_rig", lambda context: SimpleNamespace(name="robot", animation_data=None)
+        )
         monkeypatch.setattr(graph, "settings", lambda context: chosen)
         monkeypatch.setattr(graph, "_graph_editor", lambda window: None)
         monkeypatch.setattr(graph, "_new_window", new_window)
