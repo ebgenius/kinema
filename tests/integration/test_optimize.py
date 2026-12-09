@@ -440,10 +440,15 @@ class TestWhileSolving:
             "after strip moved",
         ],
     )
-    def test_a_robot_changed_meanwhile_gets_nothing_written(self, arm6, builder, modules, change):
+    def test_a_robot_changed_meanwhile_gets_nothing_written(
+        self, arm6, builder, modules, change, monkeypatch
+    ):
         import bpy
 
         optimize = modules("ops.optimize")
+        if "strip" in change:
+            # A strip to move: the job on the NLA, which is off by default.
+            monkeypatch.setattr(modules("prefs").get_prefs(), "job_as_strips", True)
         _job(builder, arm6, ROOMY)
         held = builder.joint_bones(arm6)[0]
         if change.startswith("held"):

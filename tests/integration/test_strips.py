@@ -135,6 +135,22 @@ def _mute_job(strips, rig, mute=True) -> None:
 
 
 class TestLayout:
+    def test_off_by_default_the_job_stays_in_the_active_action(
+        self, arm6, builder, strips, prefs
+    ):
+        """Job as NLA Strips is off unless turned on: the job's keys are the robot's
+        active action, which the Graph Editor and Action Editor list, and nothing of
+        Kinema's is on its NLA."""
+        import bpy
+
+        prefs.property_unset("job_as_strips")
+        assert not prefs.job_as_strips and not strips.enabled()
+        _job(builder, arm6)
+        assert "FINISHED" in bpy.ops.kinema.generate_motion()
+        anim = arm6.animation_data
+        assert anim.action is not None, "the job's keys, active"
+        assert not strips._job_tracks(arm6)
+
     def test_one_strip_per_motion_tiling_the_job(self, arm6, builder, strips, prefs):
         import bpy
 

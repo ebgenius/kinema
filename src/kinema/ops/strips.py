@@ -80,11 +80,11 @@ PROP_SLOT = "kinema_job_slot"
 
 
 def enabled(context=None) -> bool:
-    """Whether jobs are laid out as NLA strips: the add-on preference, on by default."""
+    """Whether jobs are laid out as NLA strips: the add-on preference, off by default."""
     from ..prefs import get_prefs
 
     prefs = get_prefs(context)
-    return bool(getattr(prefs, "job_as_strips", True)) if prefs is not None else True
+    return bool(getattr(prefs, "job_as_strips", False)) if prefs is not None else False
 
 
 def _job_tracks(rig) -> list:

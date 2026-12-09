@@ -86,19 +86,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   links, their frames at rest and the chain, or it is refused with what differs; position,
   speed and effort limits that differ are listed, and the rig keeps its own. The next solve
   builds from the new file, without reopening the .blend.
-- **Retime a motion from the NLA editor** (#96). Each motion's strip is on a *Kinema
+- **Retime a motion from the NLA editor** (#96), with the job on the NLA. Each motion's strip is on a *Kinema
   Motions* track of its own, so each can be moved or scaled. The next
   Generate or Motion Check takes the new frames into the Motions list, and Generate lays the
   job out at them.
-- **The job on the NLA, one strip per motion** (#96). Generate Motion lays the job out as a
-  strip per motion, named after it, over a *Kinema Job* track with the pauses, the bridging
+- **The job on the NLA, one strip per motion** (#96), with **Job as NLA Strips** on in the
+  add-on's preferences; it is off by default, and the job's keys stay in the active action.
+  Generate Motion then lays the job out as a strip per motion, named after it, over a *Kinema Job* track with the pauses, the bridging
   joint moves, and *Before* and *After* strips for what is animated outside the job. They
   all show one action, so the robot plays exactly as before, hand keys included; keys set
   by hand since are moved into it on the next Generate. Bake IK writes a *Kinema Baked* strip above the
   job over the baked range and leaves the job's keys as they were; a bake over an earlier
   one goes above it, and the next Generate with the job on the NLA mutes the bakes it
-  replaces. The **Job as NLA Strips** preference keeps the job in the active
-  action instead.
+  replaces.
 - **Add External Axis previews where the TCP will be** (#149). For an axis on the tool, the
   dialog draws the TCP where OK will put it, as a bright triad, and where it is now, as a
   faint one. They follow the offset fields as you edit them, slider drags included, and
