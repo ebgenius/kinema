@@ -435,7 +435,8 @@ are left as they were: mute the *Kinema Baked* tracks to go back to the live job
   they show the job as it was, and says so. With **Job as NLA Strips** off, the job in the
   active action plays over them.
 - A bake onto a new NLA strip needs two frames or more, since a strip needs a length. In
-  NLA tweak mode, Bake keys the tweaked action, and one frame is enough.
+  NLA tweak mode on a strip of your own, Bake keys the tweaked action, and one frame is
+  enough. In the job's tweak, from **Graph Editor**, Bake still bakes onto a strip.
 - A bake onto a strip is refused while the robot's NLA is off or one of its tracks is
   soloed: the strip wouldn't play, and a soloed track would hide what is baked.
 
