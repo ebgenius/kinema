@@ -9,6 +9,12 @@ scene's frames as playback does and keys an empty with the tool's pose on each:
 * **Its speed and acceleration**, linear and angular, as properties keyed on
   every frame (``rig/trace.py`` measures them), to compare in the Graph Editor
   in real units.
+* **Every joint's value, speed and acceleration**, as properties named after
+  the joint, keyed on every frame: as playback has the joint, so a linear move,
+  which live IK drives and nothing keys, is recorded too. A mimic joint follows
+  the joint it mimics, and isn't recorded. Their curves, and the tool's rates',
+  take the trace's colour, so two traces' curves tell apart in the Graph
+  Editor.
 * **Its path in the viewport,** a Blender motion path in the trace's colour,
   with a dot on every frame, shown whether the trace is selected or not.
 
@@ -34,6 +40,7 @@ from ..rig import builder
 from ..rig import trace as rates_of
 from ..ui.panel import active_rig
 from .outcome import Outcome, reported
+from .velocity import joint_value
 
 #: The colours traces take in turn, so two side by side tell apart.
 COLOURS = (
@@ -58,11 +65,15 @@ def frames(scene) -> tuple[int, int]:
     return scene.frame_start, scene.frame_end
 
 
-def tool_poses(context, rig, first: int, last: int) -> list[np.ndarray]:
+def tool_poses(context, rig, first: int, last: int, joints=None) -> list[np.ndarray]:
     """The tool's pose in world space on each frame from ``first`` to ``last``, as
-    playback shows it: the frame set with the handlers live, so live IK solves it."""
+    playback shows it: the frame set with the handlers live, so live IK solves it.
+
+    With ``joints``, a list, each frame's values of the rig's joints are added to
+    it too, a row a frame, in :func:`traced_joints`'s order."""
     scene = context.scene
     tool = builder.tool_bone_name(rig)
+    bones = traced_joints(rig)
     poses = []
     # The subframe too: tracing leaves the scene at the time it found it.
     original, subframe = scene.frame_current, scene.frame_subframe
@@ -78,11 +89,35 @@ def tool_poses(context, rig, first: int, last: int) -> list[np.ndarray]:
             poses.append(np.array(
                 Matrix.Translation(location) @ rotation.to_matrix().to_4x4(), dtype=float
             ))
+            if joints is not None:
+                joints.append([joint_value(pose_bone) for pose_bone in bones])
             window.progress_update(frame)
     finally:
         window.progress_end()
         scene.frame_set(original, subframe=subframe)
     return poses
+
+
+def traced_joints(rig) -> list:
+    """The joints a trace records, in rig order: every one but the mimics, which
+    follow another."""
+    return builder.joint_bones(rig)
+
+
+def _joint_properties(pose_bone) -> list[tuple[str, str, str]]:
+    """A traced joint's three properties, ``(name, description, subtype)``, for its
+    value, speed and acceleration: in radians, or metres for a prismatic joint."""
+    joint = pose_bone.bone.get(builder.PROP_JOINT_NAME, pose_bone.name)
+    if pose_bone.bone.get(builder.PROP_JOINT_TYPE) == "prismatic":
+        kinds = (("Position", "m", "DISTANCE"), ("Speed", "m/s", "VELOCITY"),
+                 ("Acceleration", "m/s²", "ACCELERATION"))
+    else:
+        kinds = (("Angle", "rad", "ANGLE"), ("Speed", "rad/s", "NONE"),
+                 ("Acceleration", "rad/s²", "NONE"))
+    return [
+        (f"{joint} {kind}", f"{joint}'s {kind.lower()} as traced, in {unit}", subtype)
+        for kind, unit, subtype in kinds
+    ]
 
 
 def traces_of(scene, rig) -> list:
@@ -99,9 +134,11 @@ def trace_tool(context, rig) -> Outcome:
     first, last = frames(scene)
     if last <= first:
         return Outcome(False, "ERROR", "A trace needs at least two frames to measure")
-    poses = tool_poses(context, rig, first - 1, last + 1)
+    values = []
+    poses = tool_poses(context, rig, first - 1, last + 1, joints=values)
     fps = scene.render.fps / scene.render.fps_base
     measured = rates_of.rates(poses, fps)
+    joints = _joints_measured(rig, values, fps)
 
     index = 1 + max((obj.get(PROP_INDEX, 0) for obj in traces_of(scene, rig)), default=0)
     colour = COLOURS[(index - 1) % len(COLOURS)]
@@ -114,7 +151,7 @@ def trace_tool(context, rig) -> Outcome:
     empty[PROP_INDEX] = index
     _collection(context.view_layer, rig).objects.link(empty)
 
-    _key(empty, first, poses[1:-1], measured)
+    _key(empty, first, poses[1:-1], measured, joints)
     _path(context, empty, first, last)
     # Its update colours the empty and both sides of its path.
     empty.kinema_trace_colour = colour
@@ -123,14 +160,40 @@ def trace_tool(context, rig) -> Outcome:
     )
 
 
-def _key(empty, first: int, poses, measured) -> None:
-    """Key ``empty`` with ``poses`` and the rates, one key a frame from ``first``."""
+def _joints_measured(rig, values, fps: float) -> list:
+    """Each traced joint's properties, ``(name, description, subtype, keys)``, for
+    its value, speed and acceleration on the frames between the first and last
+    row of ``values``."""
+    bones = traced_joints(rig)
+    if not bones:
+        return []
+    values = np.asarray(values, dtype=float)
+    speeds, accelerations = rates_of.joint_rates(values, fps)
+    measured = []
+    for column, pose_bone in enumerate(bones):
+        series = (values[1:-1, column], speeds[:, column], accelerations[:, column])
+        for (name, description, subtype), keys in zip(
+            _joint_properties(pose_bone), series, strict=True
+        ):
+            measured.append((name, description, subtype, keys))
+    return measured
+
+
+def _key(empty, first: int, poses, measured, joints=()) -> None:
+    """Key ``empty`` with ``poses``, the tool's rates and the joints', one key a
+    frame from ``first``."""
     for name, unit in rates_of.UNITS.items():
         empty[name] = 0.0
         ui = empty.id_properties_ui(name)
         ui.update(description=f"The traced tool's {name.lower()}, in {unit}", min=0.0)
         if unit in ("m/s", "m/s²"):
             ui.update(subtype="VELOCITY" if unit == "m/s" else "ACCELERATION")
+    for name, description, subtype, _ in joints:
+        empty[name] = 0.0
+        ui = empty.id_properties_ui(name)
+        ui.update(description=description)
+        if subtype != "NONE":
+            ui.update(subtype=subtype)
     action = bpy.data.actions.new(empty.name)
     empty.animation_data_create()
     empty.animation_data.action = action
@@ -149,6 +212,7 @@ def _key(empty, first: int, poses, measured) -> None:
     channels = [("location", i, [v[i] for v in locations]) for i in range(3)]
     channels += [("rotation_quaternion", i, [q[i] for q in rotations]) for i in range(4)]
     channels += [(f'["{name}"]', 0, measured[name]) for name in rates_of.UNITS]
+    channels += [(f'["{name}"]', 0, keyed) for name, _, _, keyed in joints]
     for path, index, values in channels:
         curve = action.fcurve_ensure_for_datablock(empty, path, index=index)
         curve.keyframe_points.add(len(values))
@@ -208,10 +272,25 @@ def _recoloured(empty, _context) -> None:
     so it reads as one trace however its colour was changed."""
     colour = tuple(empty.kinema_trace_colour)
     empty.color = (*colour, 1.0)
+    for curve in _property_curves(empty):
+        curve.color_mode = "CUSTOM"
+        curve.color = colour
     path = empty.motion_path
     if path is not None:
         path.use_custom_color = True
         path.color = path.color_post = colour
+
+
+def _property_curves(empty) -> list:
+    """The curves of the trace's properties -- the tool's rates and the joints' --
+    not its location's or rotation's, which keep Blender's colour an axis."""
+    anim = empty.animation_data
+    if anim is None or anim.action is None or not anim.action.layers:
+        return []
+    bag = anim.action.layers[0].strips[0].channelbag(anim.action_slot)
+    if bag is None:
+        return []
+    return [curve for curve in bag.fcurves if curve.data_path.startswith('["')]
 
 
 def remove_trace(obj) -> None:

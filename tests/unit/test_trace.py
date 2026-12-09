@@ -86,3 +86,33 @@ def test_more_than_a_half_turn_is_the_short_way_round():
 def test_a_rate_needs_a_pose_either_side():
     with pytest.raises(ValueError):
         trace.rates([_pose(), _pose()], FPS)
+
+
+def test_a_joints_speed_is_over_the_frame_before_and_its_acceleration_from_either_side():
+    # Two joints, one easing up, one turning back, a row a frame.
+    values = np.array([[0.0, 1.0], [0.01, 1.03], [0.04, 1.04], [0.09, 1.03], [0.16, 1.0]])
+    speeds, accelerations = trace.joint_rates(values, FPS)
+    assert speeds.shape == accelerations.shape == (3, 2)
+    np.testing.assert_allclose(speeds[:, 0], [0.01 * FPS, 0.03 * FPS, 0.05 * FPS])
+    # Sizes, without a sign: the second joint moving back reads as a speed.
+    np.testing.assert_allclose(speeds[:, 1], [0.03 * FPS, 0.01 * FPS, 0.01 * FPS])
+    np.testing.assert_allclose(accelerations[:, 0], 0.02 * FPS**2)
+    np.testing.assert_allclose(accelerations[:, 1], [0.02 * FPS**2, 0.02 * FPS**2, 0.02 * FPS**2])
+
+
+def test_a_joints_rates_agree_with_the_motion_checks():
+    """The trace measures a joint as the Motion Check does (rig/velocity.py): the
+    speed over the frame before, and the acceleration through three frames."""
+    velocity = load_addon_module("rig.velocity")
+    values = np.array([[0.2], [0.25], [0.37], [0.41]])
+    speeds, accelerations = trace.joint_rates(values, FPS)
+    for row in (1, 2):
+        now, before = values[row, 0], values[row - 1, 0]
+        assert speeds[row - 1, 0] == pytest.approx(velocity.speed(now, before, 1, FPS))
+        points = [(row + d, values[row + d, 0]) for d in (-1, 0, 1)]
+        assert accelerations[row - 1, 0] == pytest.approx(velocity.acceleration(points, FPS))
+
+
+def test_a_joints_rate_needs_a_value_either_side():
+    with pytest.raises(ValueError):
+        trace.joint_rates([[0.0], [1.0]], FPS)

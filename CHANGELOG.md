@@ -44,6 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - the tool's pose on every frame, in its own frame, with quaternion rotations;
   - its speed, acceleration, angular speed and angular acceleration, keyed in real units
     for the Graph Editor;
+  - every joint's angle, or position, speed and acceleration, as playback has the joint,
+    linear moves included (#195), in the trace's colour in the Graph Editor;
   - a motion path in the trace's own colour, with a dot a frame.
 
   Traces keep their keys when the job changes. The panel lists them, and removing one

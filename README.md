@@ -412,6 +412,12 @@ quaternion rotations that turn smoothly where Euler angles would jump.
   and *Acceleration* (m/s²) from the frames either side, so it counts a change of direction
   too. *Angular Speed* (rad/s) and *Angular Acceleration* (rad/s²) are measured the same
   way.
+- **Joints.** Each joint has three more, named after it: its *Angle* (rad), or *Position*
+  (m) for a prismatic joint, and its *Speed* and *Acceleration*, measured as above and as
+  the Motion Check measures a joint against its limits. They are the joints as playback
+  has them, so a linear move, which live IK drives and no key covers, is recorded too. A
+  mimic joint follows the one it mimics and isn't recorded. With two traces selected, the
+  Graph Editor shows each joint before and after, every trace's curves in its own colour.
 - **Path.** Its motion path shows in the viewport, in the trace's own colour, with a dot a
   frame: the further apart the dots, the faster the tool. It shows whether the trace is
   selected or not.
@@ -422,7 +428,9 @@ quaternion rotations that turn smoothly where Euler angles would jump.
 
 On arm6 in the tests, optimizing leaves the linear move at its steady 0.129 m/s. The tool
 still enters and leaves the line at full speed, but changes speed there much less hard: 0.35
-m/s² entering it, from 7.9, and 2.9 leaving it, from 5.8.
+m/s² entering it, from 7.9, and 2.9 leaving it, from 5.8. The joints' traces show the same:
+entering the line, no joint changes speed by more than 0.38 rad/s², from up to 9.2, and the
+hardest anywhere is 5.7 rad/s², inside the 6 rad/s² limit, from 9.2.
 
 When the shot is right, **Bake IK to Keyframes** turns the whole thing into plain joint
 curves that render with Kinema uninstalled. Joint moves bake as they play, and linear moves

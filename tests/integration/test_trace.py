@@ -166,6 +166,80 @@ class TestTracing:
         turning = _keys(empty, '["Angular Speed"]')
         assert max(turning.values()) > 0.1, "precondition: the tool turns on the joint moves"
 
+    def test_it_records_every_joint_as_playback_has_it(self, job, builder, modules, trace):
+        """Each joint's value on every frame, as it plays: on the linear move too,
+        which live IK drives and no joint's keys cover."""
+        import bpy
+
+        ik, velocity = modules("ops.ik"), modules("ops.velocity")
+        inside = range(LINE[0] + 1, LINE[1])
+        for curve in ik.joint_curves(job).values():
+            keyed = {int(point.co[0]) for point in curve.keyframe_points}
+            assert not keyed & set(inside), "precondition: nothing keys the line"
+        empty = _traced(trace, job)
+        bones = builder.joint_bones(job)
+        names = [bone.bone[builder.PROP_JOINT_NAME] for bone in bones]
+        frames = range(TIGHT[0], TIGHT[-1] + 1)
+        recorded = {name: _keys(empty, f'["{name} Angle"]') for name in names}
+        moved = 0.0
+        for frame in (TIGHT[0], 30, LINE[0], *inside[::7], LINE[1], 150, TIGHT[-1]):
+            bpy.context.scene.frame_set(frame)
+            for name, bone in zip(names, bones, strict=True):
+                assert recorded[name][frame] == pytest.approx(
+                    velocity.joint_value(bone), abs=1e-6
+                ), (name, frame)
+        for name in names:
+            assert sorted(recorded[name]) == list(frames), name
+            moved = max(moved, abs(recorded[name][LINE[1]] - recorded[name][LINE[0]]))
+        assert moved > 0.1, "precondition: the line moves the joints"
+        ui = empty.id_properties_ui(f"{names[1]} Angle").as_dict()
+        assert ui["subtype"] == "ANGLE" and "in rad" in ui["description"]
+        assert "in rad/s²" in empty.id_properties_ui(f"{names[1]} Acceleration").as_dict()[
+            "description"
+        ]
+
+    def test_its_joint_rates_agree_with_its_joint_values(self, job, builder, trace):
+        import bpy
+
+        empty = _traced(trace, job)
+        fps = bpy.context.scene.render.fps
+        name = builder.joint_bones(job)[1].bone[builder.PROP_JOINT_NAME]
+        angle = _keys(empty, f'["{name} Angle"]')
+        speed = _keys(empty, f'["{name} Speed"]')
+        acceleration = _keys(empty, f'["{name} Acceleration"]')
+        for frame in range(TIGHT[0] + 1, TIGHT[-1]):
+            moved = abs(angle[frame] - angle[frame - 1]) * fps
+            assert speed[frame] == pytest.approx(moved, abs=1e-4), frame
+            change = abs(angle[frame + 1] - 2.0 * angle[frame] + angle[frame - 1]) * fps**2
+            assert acceleration[frame] == pytest.approx(change, abs=1e-2), frame
+        assert max(speed.values()) > 0.2, "precondition: the joint moves"
+
+    def test_its_property_curves_take_its_colour(self, job, trace):
+        """The tool's rates and the joints' take the trace's colour, so two traces'
+        tell apart; its location and rotation keep Blender's colour an axis."""
+        empty = _traced(trace, job)
+        empty.kinema_trace_colour = (0.2, 0.3, 0.4)
+        anim = empty.animation_data
+        bag = anim.action.layers[0].strips[0].channelbag(anim.action_slot)
+        properties = [c for c in bag.fcurves if c.data_path.startswith('["')]
+        assert len(properties) == 4 + 3 * 6
+        for curve in properties:
+            assert curve.color_mode == "CUSTOM", curve.data_path
+            assert tuple(curve.color) == pytest.approx((0.2, 0.3, 0.4)), curve.data_path
+        located = bag.fcurves.find("location", index=0)
+        assert located.color_mode != "CUSTOM"
+
+    def test_a_new_trace_colours_its_curves_from_the_start(self, job, trace):
+        empty = _traced(trace, job)
+        second = _traced(trace, job)
+        for made in (empty, second):
+            anim = made.animation_data
+            bag = anim.action.layers[0].strips[0].channelbag(anim.action_slot)
+            curve = bag.fcurves.find('["Speed"]')
+            assert curve.color_mode == "CUSTOM"
+            assert tuple(curve.color) == pytest.approx(tuple(made.kinema_trace_colour))
+        assert tuple(empty.kinema_trace_colour) != pytest.approx(tuple(second.kinema_trace_colour))
+
     def test_it_keeps_its_keys_when_the_job_changes(self, job, builder, trace):
         import bpy
 
@@ -312,6 +386,16 @@ class TestTracing:
         entering = {name: _keys(e, '["Acceleration"]')[LINE[0]] for name, e in
                     (("b", before), ("a", after))}
         assert entering["b"] > 5.0 and entering["a"] < 1.0
+        # The joints, smoothed: entering the line each changes speed far less hard,
+        # and none is over its 6 rad/s² anywhere, where one was before.
+        joints = [bone.bone[builder.PROP_JOINT_NAME] for bone in builder.joint_bones(job)]
+        peak = {}
+        for name, e in (("b", before), ("a", after)):
+            rates = [_keys(e, f'["{joint} Acceleration"]') for joint in joints]
+            peak[name] = max(max(r.values()) for r in rates)
+            entering[name] = max(r[LINE[0]] for r in rates)
+        assert entering["b"] > 5.0 and entering["a"] < 0.5, entering
+        assert peak["b"] > 6.0 > peak["a"], peak
 
 
 

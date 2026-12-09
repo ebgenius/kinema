@@ -16,6 +16,11 @@ frame, measured as the Motion Check measures a joint's (``rig/velocity.py``):
 Each needs the frame before, and the accelerations the frame after too, so a
 trace over frames ``first..last`` is measured from poses over
 ``first - 1..last + 1``.
+
+The joints are measured the same way, each from its own value on every frame
+(:func:`joint_rates`): its speed over the frame before and its acceleration
+from the frames either side, both as sizes, without a sign, as the Motion
+Check reads a joint's against its limits.
 """
 
 from __future__ import annotations
@@ -71,3 +76,18 @@ def rates(poses, fps: float) -> dict[str, np.ndarray]:
         ANGULAR_SPEED: np.linalg.norm(turns[:-1], axis=1),
         ANGULAR_ACCELERATION: np.linalg.norm(np.diff(turns, axis=0), axis=1) * fps,
     }
+
+
+def joint_rates(values, fps: float) -> tuple[np.ndarray, np.ndarray]:
+    """Each joint's speed and acceleration on each frame but the first and last,
+    from ``values``, a row of the joints' values a frame, in radians or metres.
+
+    Returns two arrays a row shorter at each end: the speed over the frame
+    before, and the acceleration from the frames either side, per second and
+    per second squared.
+    """
+    values = np.asarray(values, dtype=float)
+    if len(values) < 3:
+        raise ValueError("A rate needs a value either side of each frame it is measured on")
+    steps = np.diff(values, axis=0) * fps
+    return np.abs(steps[:-1]), np.abs(np.diff(steps, axis=0)) * fps
