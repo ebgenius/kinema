@@ -27,7 +27,8 @@ and the editor lists only those. So Graph Editor puts the rig in Blender's NLA
 tweak mode on a strip of the job (``strips.tweak``), which lists all its keys
 in the Graph Editor and the Action Editor alike. **Done Editing Keys**, under
 Graph Editor in the Motions panel, ends it, as Tab in the NLA editor does, and
-so does every operator that works on the job.
+so do Generate, Optimize and Bake when they write the job. One refused leaves
+it, and Check reads the job as it plays, which the tweak leaves as it was.
 
 **Undo.** Graph Editor and Kinema View change the selection, so each has an
 undo step: Ctrl+Z straight after puts the selection back. Without the step,

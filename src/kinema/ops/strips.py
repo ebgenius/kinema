@@ -34,8 +34,10 @@ before.
 
 Blender's Action Editor and Graph Editor list the active action's keys, and
 no strip's, so with the job on strips they show nothing until a strip is
-tweaked. **Graph Editor** tweaks one: :func:`tweak`. Every operator that works
-on the job leaves that tweak first (:func:`leave_tweak`).
+tweaked. **Graph Editor** tweaks one: :func:`tweak`. Generate and Optimize end
+that tweak when they write the job (:func:`editing`), and Bake when it bakes
+(:func:`baking`); one refused leaves it. Everything else reads the job as it
+plays, which the tweak leaves as it was.
 
 Keys are written with the action made active again and the NLA off, which plays
 the same: :func:`editing`. Hand keys made in the active action since the last
@@ -277,10 +279,36 @@ def _activate(rig, action, slot) -> None:
 
 
 def tweaking(rig) -> bool:
-    """Whether ``rig`` is in NLA tweak mode on one of its job's strips."""
+    """Whether ``rig`` is in NLA tweak mode on one of its job's strips: the job's
+    action tweaked, on one of the job's tracks. A strip of the user's that shows
+    the job's action, on a track of their own, isn't one."""
     anim = rig.animation_data
     job = getattr(rig, "kinema_job_action", None)
-    return anim is not None and job is not None and anim.use_tweak_mode and anim.action == job
+    if anim is None or job is None or not anim.use_tweak_mode or anim.action != job:
+        return False
+    return anim.nla_tracks.active in _job_tracks(rig)
+
+
+def _tweaked(rig):
+    """The job's ``(track, strip)`` being tweaked, or None."""
+    if not tweaking(rig):
+        return None
+    track = rig.animation_data.nla_tracks.active
+    strip = next((s for s in track.strips if s.active), None) or next(
+        (s for s in track.strips if s.select), None
+    )
+    return (track, strip) if strip is not None else None
+
+
+def _enter(anim, track, strip) -> None:
+    """NLA tweak mode on ``strip``, of ``track``: the two made the active ones, and
+    the only ones selected, which is what Blender tweaks."""
+    anim.nla_tracks.active = track
+    for each_track in anim.nla_tracks:
+        each_track.select = each_track == track
+        for each in each_track.strips:
+            each.select = each == strip
+    anim.use_tweak_mode = True
 
 
 def tweak(rig, frame: float):
@@ -309,20 +337,15 @@ def tweak(rig, frame: float):
         return max(strip.frame_start - frame, frame - strip.frame_end, 0.0)
 
     strip = min(top.strips, key=distance)
-    anim.nla_tracks.active = top
-    for track in anim.nla_tracks:
-        track.select = track == top
-        for each in track.strips:
-            each.select = each == strip
-    anim.use_tweak_mode = True
+    _enter(anim, top, strip)
     return strip if tweaking(rig) else None
 
 
 def leave_tweak(rig) -> bool:
-    """End NLA tweak mode on a strip of ``rig``'s job, as every operator that works
-    on the job does first: Generate and Optimize write the job, and Bake copies
-    it. Tweak mode on a strip of the user's is left alone. Returns whether it
-    ended one."""
+    """End NLA tweak mode on a strip of ``rig``'s job, as Done Editing Keys does,
+    and writing the job: Generate and Optimize write it, and Bake copies it.
+    Tweak mode on a strip of the user's is left alone. Returns whether it ended
+    one."""
     if not tweaking(rig):
         return False
     rig.animation_data.use_tweak_mode = False
@@ -334,11 +357,13 @@ def editing(rig, context=None):
     """The job's action active and the NLA off, to write keys into; laid out after.
 
     Yields whether it was laid out as strips. With the preference off, or the rig
-    in NLA tweak mode, the active action is what is written, as before strips --
-    and a rig laid out as strips is first put back in its active action.
+    in NLA tweak mode on a strip of the user's, the active action is what is
+    written, as before strips -- and a rig laid out as strips is first put back in
+    its active action. Tweak mode on a strip of the job (:func:`tweak`) ends here,
+    and nowhere earlier, so an operator refused before writing leaves it.
     """
     anim = rig.animation_data_create()
-    if anim.use_tweak_mode:
+    if anim.use_tweak_mode and not leave_tweak(rig):
         yield False
         return
     job = rig.kinema_job_action
@@ -561,10 +586,13 @@ def _cover(rig, slot) -> None:
 
 def bakes_to_strip(rig) -> bool:
     """Whether Bake IK goes into a strip: with the job laid out as strips, out of
-    tweak mode. Whatever the preference: it says how the next Generate lays the
-    job out, and until then the job is where it is."""
+    tweak mode or in it on a strip of the job (:func:`tweak`), which the bake
+    ends. Whatever the preference: it says how the next Generate lays the job
+    out, and until then the job is where it is."""
     anim = rig.animation_data
-    return anim is not None and not anim.use_tweak_mode and laid_out(rig)
+    return (
+        anim is not None and (not anim.use_tweak_mode or tweaking(rig)) and laid_out(rig)
+    )
 
 
 def bake_refusal(rig, first: int, last: int) -> str:
@@ -635,7 +663,9 @@ def catch_up(rig) -> tuple[list, list]:
     its frames from the motions around it, so a move of it goes, and is said.
     """
     anim = rig.animation_data
-    if anim is None or anim.use_tweak_mode or rig.library is not None:
+    # In tweak mode on a strip of the job, the strips are where they were: Graph
+    # Editor's tweak doesn't stop a move made in the NLA editor from counting.
+    if anim is None or (anim.use_tweak_mode and not tweaking(rig)) or rig.library is not None:
         return [], []
     tracks = _job_tracks(rig)
     if not tracks:
@@ -804,6 +834,10 @@ def baking(rig, first: int, last: int, context=None):
         yield Bake(False)
         return
     anim = rig.animation_data
+    # A strip of the job tweaked from Graph Editor: ended for the bake, and
+    # tweaked again if it isn't kept, since a bake that isn't changes nothing.
+    tweaked = _tweaked(rig)
+    leave_tweak(rig)
     job = rig.kinema_job_action
     slot = _slot(rig)
     hand, hand_slot = anim.action, getattr(anim, "action_slot", None)
@@ -845,6 +879,8 @@ def baking(rig, first: int, last: int, context=None):
             bpy.data.actions.remove(baked)
             if hand is not None:
                 _activate(rig, hand, hand_slot)
+            elif tweaked is not None:
+                _enter(anim, *tweaked)
     if state.keep:
         if hand is not None:
             _merge(hand, hand_slot, job, slot)

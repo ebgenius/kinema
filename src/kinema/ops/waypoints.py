@@ -439,11 +439,7 @@ def prepare_job(rig) -> list[str]:
     that plans one does: a rig saved before motions converted, and each
     waypoint's frame of reference caught up with where its marker is parented.
     Returns a note for each caught up; raises :class:`WaypointError` for a
-    marker no operator can place (:func:`refusal`).
-
-    It ends NLA tweak mode on a strip of the job first (``strips.leave_tweak``),
-    so the job is read and written where it plays."""
-    strips.leave_tweak(rig)
+    marker no operator can place (:func:`refusal`)."""
     convert_saved_before_motions(rig)
     for waypoint in rig.kinema_waypoints:
         refused = refusal(rig, waypoint)

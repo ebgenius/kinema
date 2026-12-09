@@ -258,8 +258,10 @@ its own frames, so the robot plays exactly as it would from that action alone.
   then list every key of the job. The job plays as before, since nothing of it is above that
   track, but a bake or a track of your own above the job doesn't play until the tweak ends.
   **Done Editing Keys**, under Graph Editor in the Motions panel, ends it, as Tab in the NLA
-  editor does, and so does Generate, Optimize or Bake. With an action of its own active,
-  hand keys say, the editors list that, and Graph Editor leaves it.
+  editor does, and so does Generate, Optimize or Bake when it writes the job; one that is
+  refused leaves it. Check Motion reads the job as it plays, which the tweak leaves as it
+  was. With an action of its own active, hand keys say, the editors list that, and Graph
+  Editor leaves it.
 - Regenerating replaces the job's strips. In NLA tweak mode on a strip of your own, Generate
   writes into that strip's action, as it always has, and leaves the job's strips as they are.
 - The strips replace what is under them at full strength, whatever the blend and influence
