@@ -252,8 +252,16 @@ its own frames, so the robot plays exactly as it would from that action alone.
 - Nothing is left in the robot's active action. Keys you set by hand afterwards land in a
   new active action, on top of the job, and the next Generate moves them into the job's
   action.
-- Regenerating replaces the job's strips. In NLA tweak mode, Generate writes into the strip
-  being tweaked, as it always has, and leaves the job's strips as they are.
+- **The job's keys in the editors.** Blender's Action Editor and Graph Editor list the active
+  action's keys, not a strip's, so after Generate they show nothing. **Graph Editor** opens
+  the job in Blender's NLA tweak mode, on a strip of the top Kinema track, and both editors
+  then list every key of the job. The job plays as before, since nothing of it is above that
+  track, but a bake or a track of your own above the job doesn't play until the tweak ends.
+  **Done Editing Keys**, under Graph Editor in the Motions panel, ends it, as Tab in the NLA
+  editor does, and so does Generate, Optimize or Bake. With an action of its own active,
+  hand keys say, the editors list that, and Graph Editor leaves it.
+- Regenerating replaces the job's strips. In NLA tweak mode on a strip of your own, Generate
+  writes into that strip's action, as it always has, and leaves the job's strips as they are.
 - The strips replace what is under them at full strength, whatever the blend and influence
   set for the active action.
 - A track of your own named like Kinema's is left alone: Kinema knows its tracks by what
@@ -320,6 +328,8 @@ curves:
 - **How.** The curves are normalised, so a rail's metres and a wrist's radians share one
   scale. The sidebar is redrawn during playback, so the joint sliders and Motion Limits
   follow the animation.
+- **The job.** A job on the NLA opens in NLA tweak mode, so its keys are listed: see *The
+  job on the NLA*.
 - **Undo.** Ctrl+Z puts the selection back as it was. The editor stays as it is, since
   Blender never undoes a change to the layout or to an editor's settings. **View › Area ›
   Close Area** closes it.

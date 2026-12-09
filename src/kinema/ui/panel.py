@@ -997,6 +997,12 @@ class KINEMA_PT_motions(KinemaPanelBase, Panel):
         # What live IK plays, as keys: with the job it is made of.
         actions.operator("kinema.bake_ik", text="Bake to Keyframes", icon="RENDER_ANIMATION")
         layout.operator("kinema.graph_editor", text="Graph Editor", icon="GRAPH")
+        from ..ops import strips
+
+        if strips.tweaking(rig):
+            # Opened by Graph Editor: Blender has no button for it outside the
+            # NLA editor.
+            layout.operator("kinema.done_editing_keys", text="Done Editing Keys", icon="CHECKMARK")
         layout.operator("kinema.trace_tool", text="Trace Tool", icon="CURVE_PATH")
 
         # The same test the operator makes, not a truthier one: a rig whose IK

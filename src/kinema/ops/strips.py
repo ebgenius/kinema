@@ -32,6 +32,11 @@ next operator that reads the job takes its new frames into the Motions list
 the stretch a strip left plays the job's track under it, which holds the pose
 before.
 
+Blender's Action Editor and Graph Editor list the active action's keys, and
+no strip's, so with the job on strips they show nothing until a strip is
+tweaked. **Graph Editor** tweaks one: :func:`tweak`. Every operator that works
+on the job leaves that tweak first (:func:`leave_tweak`).
+
 Keys are written with the action made active again and the NLA off, which plays
 the same: :func:`editing`. Hand keys made in the active action since the last
 Generate are moved into the job's action then, so nothing plays on top of it.
@@ -269,6 +274,59 @@ def _activate(rig, action, slot) -> None:
             anim.action_slot = slot
         except (AttributeError, TypeError, RuntimeError):
             pass
+
+
+def tweaking(rig) -> bool:
+    """Whether ``rig`` is in NLA tweak mode on one of its job's strips."""
+    anim = rig.animation_data
+    job = getattr(rig, "kinema_job_action", None)
+    return anim is not None and job is not None and anim.use_tweak_mode and anim.action == job
+
+
+def tweak(rig, frame: float):
+    """Put ``rig`` in NLA tweak mode on a strip of its job, so the Action Editor and
+    the Graph Editor list the job's keys. Returns the strip, or None where the job
+    isn't laid out as strips, the rig is in tweak mode already, or an action is
+    active, which the editors list instead.
+
+    Every strip shows the one action, so whichever is tweaked, the editors list
+    every key of the job, in that strip's time. Tweak mode turns off the tracks
+    above the tweaked strip, so it is one on the job's top track -- the one playing
+    at ``frame``, or else the nearest -- where nothing of the job is above it and
+    the job plays as it did. A bake, or a track of the user's, above the job
+    doesn't play until the tweak ends.
+    """
+    anim = rig.animation_data
+    if anim is None or anim.use_tweak_mode or anim.action is not None:
+        # An action of its own active, hand keys say, is what the editors list.
+        return None
+    tracks = _job_tracks(rig)
+    if not tracks:
+        return None
+    top = tracks[-1]
+
+    def distance(strip) -> float:
+        return max(strip.frame_start - frame, frame - strip.frame_end, 0.0)
+
+    strip = min(top.strips, key=distance)
+    anim.nla_tracks.active = top
+    for track in anim.nla_tracks:
+        track.select = track == top
+        for each in track.strips:
+            each.select = each == strip
+    anim.use_tweak_mode = True
+    return strip if tweaking(rig) else None
+
+
+def leave_tweak(rig) -> bool:
+    """End NLA tweak mode on a strip of ``rig``'s job, as every operator that works
+    on the job does first: Generate and Optimize write the job, and Bake copies
+    it. Tweak mode on a strip of the user's is left alone. Returns whether it
+    ended one."""
+    if not tweaking(rig):
+        return False
+    rig.animation_data.use_tweak_mode = False
+    return True
 
 
 @contextmanager

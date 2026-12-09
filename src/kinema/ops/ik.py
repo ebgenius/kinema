@@ -1016,6 +1016,9 @@ class KINEMA_OT_bake_ik(KinemaRigOperator):
         # solves and writes the pose -- and then this loop solves the same frame
         # again. With a keyed tip the two can disagree, and whichever ran last
         # wins.
+        # A strip of the job tweaked from Graph Editor: the bake copies the job,
+        # so the tweak ends first, as for Generate.
+        strips.leave_tweak(rig)
         refused = strips.bake_refusal(rig, self.frame_start, self.frame_end)
         if refused:
             self.report({"ERROR"}, refused)

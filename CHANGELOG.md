@@ -295,6 +295,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The Graph Editor and Action Editor showed nothing after Generate Motion.** With the job
+  laid out as NLA strips, no action is active, and those editors list only the active
+  action's keys. **Graph Editor** now opens the job in NLA tweak mode on a strip of the top
+  Kinema track, where the job plays as before, and both editors list its keys. **Done
+  Editing Keys**, in the Motions panel, ends it; so does Generate, Optimize or Bake, which
+  work on the job where it plays.
 - **A `.dae` mesh coloured by a texture imported grey** (#175). Its picture is now loaded
   from the file it names, beside the `.dae`, not packed, into an Image Texture on the
   mesh's UV map wired to Base Color, and Solid view shows the picture's mean colour.
