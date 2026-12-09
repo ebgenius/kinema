@@ -335,14 +335,19 @@ def _scene_flag(rig, on: bool) -> None:
 
 
 def _others_tweaked(rig) -> bool:
-    """Whether anything animated but ``rig`` is in NLA tweak mode."""
-    for prop in bpy.data.bl_rna.properties:
-        if prop.type != "COLLECTION" or "animation_data" not in prop.fixed_type.bl_rna.properties:
-            continue
-        for block in getattr(bpy.data, prop.identifier):
-            anim = block.animation_data
-            if block != rig and anim is not None and anim.use_tweak_mode:
-                return True
+    """Whether anything but ``rig`` that the scene's NLA editor lists is in NLA
+    tweak mode: the scene, its world, and its objects with their data, shape keys
+    and materials. A tweak in another scene has that scene's flag, not this one's."""
+    scene = bpy.context.scene
+    blocks = [scene, scene.world]
+    for obj in scene.objects:
+        data = obj.data
+        blocks += [obj, data, getattr(data, "shape_keys", None)]
+        blocks += [slot.material for slot in obj.material_slots]
+    for block in blocks:
+        anim = getattr(block, "animation_data", None)
+        if block != rig and anim is not None and anim.use_tweak_mode:
+            return True
     return False
 
 
