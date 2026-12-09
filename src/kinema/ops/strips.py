@@ -4,10 +4,11 @@ Generate Motion writes the job's keys into one action, as it always has, and
 this lays that action out on the rig's NLA as strips, all showing that action,
 each its own frames:
 
-* one per motion, named after it and covering its frames, on two tracks of
-  their own, "Kinema Motions", taking turns -- so any one can be moved or
-  scaled in the NLA editor without running into the next, which a strip on
-  the same track refuses to do;
+* one per motion, named after it and covering its frames, each on a
+  "Kinema Motions" track of its own, in frame order -- so any one can be
+  moved or scaled in the NLA editor without running into the next, which a
+  strip on the same track refuses to do, and any one can be tweaked with the
+  rest still playing, which tweak mode does only for strips on other tracks;
 * under them, on the "Kinema Job" track, one for each pause between motions
   and each joint move bridging a gap, and a "Before" and an "After" for
   whatever the action holds outside the job, hand keys included, out to the
@@ -318,11 +319,16 @@ def tweak(rig, frame: float):
     active, which the editors list instead.
 
     Every strip shows the one action, so whichever is tweaked, the editors list
-    every key of the job, in that strip's time. Tweak mode turns off the tracks
-    above the tweaked strip, so it is one on the job's top track -- the one playing
-    at ``frame``, or else the nearest -- where nothing of the job is above it and
-    the job plays as it did. A bake, or a track of the user's, above the job
-    doesn't play until the tweak ends.
+    every key of the job, in that strip's time. Tweak mode plays the tweaked strip
+    and the tracks under its track, and nothing else: not the other strips on its
+    track, nor the tracks above. So it is the strip on the job's top track, the
+    last motion's, alone there, where nothing of the job is left out and the job
+    plays as it did. A bake, or a track of the user's, above the job may not play
+    until the tweak ends: Blender keeps the tracks above playing only if they
+    were the last time the rig was tweaked from the NLA editor.
+
+    ``frame`` picks among the top track's strips, should it hold more than one --
+    the one playing there, or else the nearest.
     """
     anim = rig.animation_data
     if anim is None or anim.use_tweak_mode or anim.action is not None:
@@ -336,9 +342,11 @@ def tweak(rig, frame: float):
     def distance(strip) -> float:
         return max(strip.frame_start - frame, frame - strip.frame_end, 0.0)
 
-    strip = min(top.strips, key=distance)
-    _enter(anim, top, strip)
-    return strip if tweaking(rig) else None
+    _enter(anim, top, min(top.strips, key=distance))
+    # The strip Blender tweaked: an active strip of the track wins over the
+    # selected one, and a strip can't be made active from Python.
+    found = _tweaked(rig)
+    return found[1] if found is not None else None
 
 
 def leave_tweak(rig) -> bool:
@@ -479,14 +487,14 @@ def _tracks_for_job(rig, count: int) -> tuple:
 
 def _tile(rig, spans, slot) -> None:
     """The job laid out: each motion of ``spans`` -- ``(name, start, end, is a
-    motion)``, in frame order -- on the motions' tracks, taking turns, and the
+    motion)``, in frame order -- on a track of its own, the first lowest, and the
     rest on the job's track, with a Before and an After out past what the
     action holds, a frame past the job's ends at least. The active action is
     then left empty."""
     anim = rig.animation_data
     job = rig.kinema_job_action
     moves = sum(1 for *_, motion in spans if motion)
-    base, *motions = _tracks_for_job(rig, 1 + min(2, moves))
+    base, *motions = _tracks_for_job(rig, 1 + moves)
     start, end = _reach(job)
     first, last = spans[0][1], spans[-1][2]
     # A frame past each end at least, so the job's track holds back before the
@@ -502,7 +510,7 @@ def _tile(rig, spans, slot) -> None:
     for index, (name, a, b) in enumerate(
         (name, a, b) for name, a, b, motion in spans if motion
     ):
-        strip = _new_strip(motions[index % 2], name, a, b, job, slot)
+        strip = _new_strip(motions[index], name, a, b, job, slot)
         strip.extrapolation = "NOTHING"
     shown = getattr(base.strips[0].action_slot, "handle", None)
     if shown is not None:

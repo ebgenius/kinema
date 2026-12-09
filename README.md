@@ -233,8 +233,8 @@ motion's own frames again, so the Motions list is where a retime belongs if you 
 stick.)
 
 **The job on the NLA.** Generate Motion lays the job out on the robot's NLA: one strip per
-motion, named after it and covering its frames, on two *Kinema Motions* tracks that take
-turns. Under them, the *Kinema Job* track has a strip for each pause and each joint move
+motion, named after it and covering its frames, each on a *Kinema Motions* track of its
+own, the first motion's lowest. Under them, the *Kinema Job* track has a strip for each pause and each joint move
 bridging a gap, and *Before* and *After* strips holding whatever is animated outside the
 job, hand keys included. All the strips show the one action that holds the job's keys, each
 its own frames, so the robot plays exactly as it would from that action alone.
@@ -254,9 +254,10 @@ its own frames, so the robot plays exactly as it would from that action alone.
   action.
 - **The job's keys in the editors.** Blender's Action Editor and Graph Editor list the active
   action's keys, not a strip's, so after Generate they show nothing. **Graph Editor** opens
-  the job in Blender's NLA tweak mode, on a strip of the top Kinema track, and both editors
-  then list every key of the job. The job plays as before, since nothing of it is above that
-  track, but a bake or a track of your own above the job doesn't play until the tweak ends.
+  the job in Blender's NLA tweak mode, on the last motion's strip, alone on the top Kinema
+  track, and both editors then list every key of the job. The job plays as before, since
+  nothing of it is above that track, but a bake or a track of your own above the job may not
+  play until the tweak ends.
   **Done Editing Keys**, under Graph Editor in the Motions panel, ends it, as Tab in the NLA
   editor does, and so does Generate, Optimize or Bake when it writes the job; one that is
   refused leaves it. Check Motion reads the job as it plays, which the tweak leaves as it

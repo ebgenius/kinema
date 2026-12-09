@@ -2,8 +2,8 @@
 
 The claims:
 
-* Generate Motion lays the job out as one strip per motion, on two tracks of
-  their own taking turns, over a "Kinema Job" track holding the pauses, the
+* Generate Motion lays the job out as one strip per motion, each on a track of
+  its own, over a "Kinema Job" track holding the pauses, the
   bridging joint moves, and Before and After strips for what the action holds
   outside the job -- together tiling its frames;
 * a motion's strip moved or scaled in the NLA editor retimes the motion, on the
@@ -148,13 +148,14 @@ class TestLayout:
         assert job is not None and job[strips.PROP_JOB] == arm6.name
         tracks = strips._job_tracks(arm6)
         assert [t.name for t in tracks] == [
-            strips.JOB_TRACK, strips.MOTIONS_TRACK, strips.MOTIONS_TRACK
+            strips.JOB_TRACK, strips.MOTIONS_TRACK, strips.MOTIONS_TRACK, strips.MOTIONS_TRACK
         ]
         assert list(anim.nla_tracks).index(tracks[0]) < list(anim.nla_tracks).index(tracks[1])
-        base, first, second = ([s.name for s in t.strips] for t in tracks)
-        # The pause at b the plan adds is the job's track's; the motions take turns.
+        base, *motions = ([s.name for s in t.strips] for t in tracks)
+        # The pause at b the plan adds is the job's track's; each motion has its
+        # own, in frame order, the last on top.
         assert base == [strips.BEFORE, "hold at b", strips.AFTER], base
-        assert (first, second) == (["a", "back"], ["b"]), (first, second)
+        assert motions == [["a"], ["b"], ["back"]], motions
         laid = [(s.name, s.frame_start, s.frame_end) for s in _job_strips(strips, arm6)]
         names = [name for name, _, _ in laid]
         assert names == [strips.BEFORE, "a", "b", "hold at b", "back", strips.AFTER], names
@@ -821,7 +822,7 @@ class TestRetime:
             anim.nla_tracks.remove(track)
         base.mute = True
         assert "FINISHED" in bpy.ops.kinema.generate_motion()
-        assert [t.mute for t in strips._job_tracks(arm6)] == [True, True, True]
+        assert [t.mute for t in strips._job_tracks(arm6)] == [True, True, True, True]
 
     def test_cover_reads_the_jobs_own_track(self, arm6, builder, strips, prefs):
         """A motion's strip moved out past After holds nothing past itself, so a key
@@ -887,9 +888,9 @@ class TestRetime:
             anim.nla_tracks.remove(track)
         assert "FINISHED" in bpy.ops.kinema.generate_motion()
         names = [t.name for t in anim.nla_tracks]
-        assert names == [
-            strips.JOB_TRACK, strips.MOTIONS_TRACK, strips.MOTIONS_TRACK, strips.BAKED_TRACK
-        ], names
+        assert names == [strips.JOB_TRACK] + [strips.MOTIONS_TRACK] * 3 + [strips.BAKED_TRACK], (
+            names
+        )
 
 
 class TestTweakMode:
@@ -942,12 +943,53 @@ class TestEditingKeys:
         assert anim.use_tweak_mode and anim.action == arm6.kinema_job_action
         assert strips.tweaking(arm6)
         assert _worst(played, _played(builder, arm6, wrist)) < 1e-6, "it plays as before"
-        assert strip.name == "b", "the top track's strip nearest frame 70"
+        assert strip.name == "back", "the last motion's, alone on the top track"
 
         assert strips.tweak(arm6, 70) is None, "already tweaking"
         assert "FINISHED" in bpy.ops.kinema.done_editing_keys()
         assert not anim.use_tweak_mode and anim.action is None
         assert _worst(played, _played(builder, arm6, wrist)) < 1e-6
+
+    def test_with_four_motions_every_one_plays_while_tweaked(
+        self, arm6, builder, strips, prefs
+    ):
+        """Tweak mode plays the tweaked strip alone of its track. Two motions to a
+        track, as the job had them, and tweaking one stopped the other: 0.4 rad
+        off. Each on its own track, the last alone on top, every one plays."""
+        import bpy
+
+        prefs.job_as_strips = True
+        wrist = _job(builder, arm6)
+        by = {waypoint.name: waypoint for waypoint in arm6.kinema_waypoints}
+        again = arm6.kinema_motions.add()
+        again.name, again.start, again.end = "again", by["home"].uid, by["a"].uid
+        again.frame_start, again.frame_end, again.move = 91, 111, "JOINT"
+        assert "FINISHED" in bpy.ops.kinema.generate_motion()
+        played = _played(builder, arm6, wrist)
+
+        assert strips.tweak(arm6, 1) is not None, "precondition: tweaking"
+        assert _worst(played, _played(builder, arm6, wrist)) < 1e-6
+
+    def test_a_tweak_through_another_slot_of_the_job_isnt_the_jobs(
+        self, arm6, builder, strips, prefs
+    ):
+        """One action can hold several slots: a track of the user's showing the
+        job's through another isn't the job's, and its tweak is left."""
+        import bpy
+
+        prefs.job_as_strips = True
+        _job(builder, arm6)
+        assert "FINISHED" in bpy.ops.kinema.generate_motion()
+        anim = arm6.animation_data
+        job = arm6.kinema_job_action
+        track = anim.nla_tracks.new()
+        mine = strips._new_strip(track, "mine", 300.0, 320.0, job, job.slots.new("OBJECT", "Other"))
+        strips._enter(anim, track, mine)
+        assert anim.use_tweak_mode and anim.action == job, "precondition: tweaking it"
+
+        assert not strips.tweaking(arm6)
+        assert "FINISHED" in bpy.ops.kinema.generate_motion()
+        assert anim.use_tweak_mode, "Generate ended a tweak of the user's"
 
     def test_an_active_action_is_left_for_the_editors_to_list(
         self, arm6, builder, strips, prefs
@@ -1119,7 +1161,7 @@ class TestEditingKeys:
 
         assert graph.KINEMA_OT_graph_editor.execute(operator, context) == {"FINISHED"}
         assert arm6.animation_data.use_tweak_mode
-        assert "NLA tweak mode on 'b'" in reports[0], reports
+        assert "NLA tweak mode on 'back'" in reports[0], reports
 
 
 class TestBake:
@@ -1276,7 +1318,7 @@ class TestBake:
         tracks = strips._job_tracks(arm6)
         tracks[1].mute = True
         assert "FINISHED" in bpy.ops.kinema.bake_ik(frame_start=1, frame_end=81)
-        assert [t.mute for t in tracks] == [False, True, False]
+        assert [t.mute for t in tracks] == [False, True, False, False]
 
     def test_rebaking_part_of_a_bake_keeps_the_rest(self, arm6, builder, strips, prefs):
         """A bake over part of another goes above it, and the other plays on either
