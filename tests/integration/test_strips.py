@@ -148,8 +148,13 @@ class TestLayout:
         _job(builder, arm6)
         assert "FINISHED" in bpy.ops.kinema.generate_motion()
         anim = arm6.animation_data
-        assert anim.action is not None, "the job's keys, active"
-        assert not strips._job_tracks(arm6)
+        # The second joint has no hand keys: its keys at the waypoints are the job's.
+        second = builder.joint_bones(arm6)[1].path_from_id("rotation_euler")
+        keyed = {round(frame) for frame, _ in _keys(anim.action).get((second, 1), [])}
+        assert {1, 21, 41, 61, 81} <= keyed, sorted(keyed)
+        # By name: finding the job's tracks needs the marker Generate leaves.
+        kinema = (strips.JOB_TRACK, strips.MOTIONS_TRACK, strips.BAKED_TRACK)
+        assert not [t.name for t in anim.nla_tracks if t.name in kinema]
 
     def test_one_strip_per_motion_tiling_the_job(self, arm6, builder, strips, prefs):
         import bpy
