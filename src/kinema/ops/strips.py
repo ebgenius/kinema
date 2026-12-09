@@ -310,6 +310,65 @@ def _enter(anim, track, strip) -> None:
         for each in each_track.strips:
             each.select = each == strip
     anim.use_tweak_mode = True
+    _scene_flag(anim.id_data, True)
+
+
+def _scene_flag(rig, on: bool) -> None:
+    """The scene's NLA tweak-mode flag set ``on``, to agree with ``rig``'s.
+
+    Blender's NLA editor reads the scene's flag, not the rig's, to lock its editing
+    tools while a strip is tweaked and to decide what Tab does, and a script can't
+    set it: only Blender's own operators do. Tweak mode set on the rig alone left
+    Delete and Split working on a tweaked rig and Tab unable to end it, and the
+    flag left on after a native Tab locked the editor with nothing tweaked.
+
+    So the flag is set by those operators, run from an NLA editor lent for the
+    call: entering on ``rig`` alone, which keeps its strip, and leaving only once
+    nothing else is tweaked, since leaving ends every tweak. Without a window,
+    with no editor to lend, the flag is left."""
+    scene = bpy.context.scene
+    if scene is None or scene.is_nla_tweakmode == on:
+        return
+    if not on and _others_tweaked(rig):
+        return
+    _in_nla_editor(rig, "tweakmode_enter" if on else "tweakmode_exit")
+
+
+def _others_tweaked(rig) -> bool:
+    """Whether anything animated but ``rig`` is in NLA tweak mode."""
+    for prop in bpy.data.bl_rna.properties:
+        if prop.type != "COLLECTION" or "animation_data" not in prop.fixed_type.bl_rna.properties:
+            continue
+        for block in getattr(bpy.data, prop.identifier):
+            anim = block.animation_data
+            if block != rig and anim is not None and anim.use_tweak_mode:
+                return True
+    return False
+
+
+def _in_nla_editor(rig, name: str) -> None:
+    """Run the NLA operator ``name`` on ``rig`` alone: the smallest area of the
+    window turned into an NLA editor for the call, listing only a collection
+    holding ``rig``, then put back as it was."""
+    window = bpy.context.window or next(iter(bpy.context.window_manager.windows), None)
+    if window is None:
+        return
+    area = min(window.screen.areas, key=lambda each: each.width * each.height)
+    kind = area.ui_type
+    area.type = "NLA_EDITOR"
+    sheet = area.spaces.active.dopesheet
+    kept = sheet.show_only_selected, sheet.filter_collection
+    only = bpy.data.collections.new("Kinema NLA")
+    only.objects.link(rig)
+    sheet.show_only_selected, sheet.filter_collection = False, only
+    region = next(each for each in area.regions if each.type == "WINDOW")
+    try:
+        with bpy.context.temp_override(window=window, area=area, region=region):
+            getattr(bpy.ops.nla, name)()
+    finally:
+        sheet.show_only_selected, sheet.filter_collection = kept
+        bpy.data.collections.remove(only)
+        area.ui_type = kind
 
 
 def tweak(rig, frame: float):
@@ -357,6 +416,7 @@ def leave_tweak(rig) -> bool:
     if not tweaking(rig):
         return False
     rig.animation_data.use_tweak_mode = False
+    _scene_flag(rig, False)
     return True
 
 

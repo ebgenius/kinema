@@ -257,7 +257,7 @@ its own frames, so the robot plays exactly as it would from that action alone.
   the job in Blender's NLA tweak mode, on the last motion's strip, alone on the top Kinema
   track, and both editors then list every key of the job. The job plays as before, since
   nothing of it is above that track, but a bake or a track of your own above the job may not
-  play until the tweak ends.
+  play until the tweak ends. The NLA editor locks its strips meanwhile, as for any tweak.
   **Done Editing Keys**, under Graph Editor in the Motions panel, ends it, as Tab in the NLA
   editor does, and so does Generate, Optimize or Bake when it writes the job; one that is
   refused leaves it. Check Motion reads the job as it plays, which the tweak leaves as it
