@@ -168,6 +168,9 @@ def play_before(rig) -> Outcome:
         return Outcome(False, "ERROR", "There's no job kept from before Optimize to play")
     if playing_before(rig):
         return Outcome(False, "INFO", "The job before Optimize is already playing")
+    # What an earlier playing, taken off by hand, left changed: set back first,
+    # refused or not, or this one would record it as how things were.
+    play_optimized(rig)
     if anim.use_tweak_mode:
         return Outcome(
             False, "WARNING",
@@ -180,9 +183,6 @@ def play_before(rig) -> Outcome:
             "longer plays at the frames it was optimized at: Generate Motion to lay it out",
         )
     slot = _slot(copy, copy.get(PROP_SLOT))
-    # What an earlier playing, taken off by hand, left changed: set back first, or
-    # this one would record it as how things were.
-    play_optimized(rig)
     if strips.laid_out(rig):
         # A track plays only with the NLA on, and alone if soloed, as Bake finds.
         if not anim.use_nla:

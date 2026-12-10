@@ -551,6 +551,37 @@ class TestPlayingBefore:
         assert not arm6.kinema_ik_enabled
         _assert_same(_played(modules, builder, arm6), optimized)
 
+    @pytest.mark.parametrize("refused", ["a strip tweaked", "a track soloed"])
+    def test_a_refused_play_before_still_unmutes_what_a_copy_taken_off_left(
+        self, arm6, builder, modules, before, monkeypatch, refused
+    ):
+        import bpy
+
+        monkeypatch.setattr(modules("prefs").get_prefs(), "job_as_strips", True)
+        strips = modules("ops.strips")
+        _job(builder, arm6, TIGHT)
+        _optimize()
+        assert "FINISHED" in bpy.ops.kinema.play_before_optimize()
+        anim = arm6.animation_data
+        anim.nla_tracks.remove(before._track(arm6))
+        jobs = strips._job_tracks(arm6)
+        assert all(job.mute for job in jobs), "precondition: left muted"
+        if refused == "a strip tweaked":
+            anim.nla_tracks.active = jobs[0]
+            jobs[0].strips[0].select = True
+            anim.use_tweak_mode = True
+            assert anim.use_tweak_mode, "precondition: tweaking"
+        else:
+            jobs[-1].is_solo = True
+        try:
+            assert bpy.ops.kinema.play_before_optimize() == {"CANCELLED"}
+            assert not before.playing_before(arm6)
+            assert not any(job.mute for job in strips._job_tracks(arm6))
+        finally:
+            anim.use_tweak_mode = False
+            for track in anim.nla_tracks:
+                track.is_solo = False
+
     def test_on_strips_job_tracks_renamed_meanwhile_are_unmuted(
         self, arm6, builder, modules, before, monkeypatch
     ):
