@@ -117,6 +117,9 @@ def _assert_rates_agree(empty, name, value, frames):
     keyed = _keys(empty, f'["{name} {value}"]')
     speed = _keys(empty, f'["{name} Speed"]')
     acceleration = _keys(empty, f'["{name} Acceleration"]')
+    # A key on every frame the value has, the first and last included.
+    assert set(speed) == set(acceleration) == set(keyed), name
+    assert {frames[0] - 1, frames[-1] + 1} <= set(keyed), name
     for frame in frames:
         moved = abs(keyed[frame] - keyed[frame - 1]) * fps
         assert speed[frame] == pytest.approx(moved, abs=1e-4), (name, frame)
@@ -308,6 +311,61 @@ class TestTracing:
             ui = empty.id_properties_ui(f"rail {kind}").as_dict()
             assert ui["subtype"] == subtype, kind
             assert ui["description"].endswith(unit), kind
+
+    def test_any_joint_name_makes_properties_blender_takes(
+        self, rail6, builder, modules, trace, monkeypatch
+    ):
+        """A joint named like a tool rate, one with a quote and a backslash, and two
+        too long for Blender that start the same: each gets its own three
+        properties, its curves reach them, and the tool's rates are its own."""
+        import bpy
+
+        velocity = modules("ops.velocity")
+        bones = builder.joint_bones(rail6)
+        long = "x" * 60
+        renamed = {"joint1": "Angular", "joint2": 'a"b\\c', "joint3": long, "joint4": long + "y"}
+        for bone in bones:
+            joint = bone.bone[builder.PROP_JOINT_NAME]
+            if joint in renamed:
+                bone.bone[builder.PROP_JOINT_NAME] = renamed[joint]
+        quoted = next(b for b in bones if b.bone[builder.PROP_JOINT_NAME] == 'a"b\\c')
+        quoted.keyframe_insert("rotation_euler", index=1, frame=1)
+        quoted.rotation_euler[1] = 0.5
+        quoted.keyframe_insert("rotation_euler", index=1, frame=11)
+        scene = bpy.context.scene
+        monkeypatch.setattr(scene, "frame_start", 1)
+        monkeypatch.setattr(scene, "frame_end", 11)
+        empty = _traced(trace, rail6)
+
+        names = [key for key in empty.keys() if isinstance(empty[key], float)]
+        assert len(names) == len(set(names)) == 4 + 3 * len(bones)
+        assert all(len(name.encode()) <= 63 for name in names)
+        # The tool's rates keep their names and descriptions; the joint has its own.
+        assert empty.id_properties_ui("Angular Speed").as_dict()["description"].startswith(
+            "The traced tool's"
+        )
+        assert empty.id_properties_ui("Angular 2 Speed").as_dict()["description"].startswith(
+            "Angular's"
+        )
+        longs = [n for n in names if n.startswith("x") and n.endswith(" Angle")]
+        assert len(longs) == 2
+        described = {empty.id_properties_ui(n).as_dict()["description"] for n in longs}
+        assert described == {
+            f"{long}'s angle as traced, in rad", f"{long}y's angle as traced, in rad"
+        }
+
+        anim = empty.animation_data
+        bag = anim.action.layers[0].strips[0].channelbag(anim.action_slot)
+        properties = [c for c in bag.fcurves if c.data_path.startswith('["')]
+        assert len(properties) == len(names)
+        for curve in properties:
+            empty.path_resolve(curve.data_path)  # raises where the path is malformed
+        path = f'["{bpy.utils.escape_identifier(quoted.bone[builder.PROP_JOINT_NAME])} Angle"]'
+        angle = {int(p.co[0]): p.co[1] for p in bag.fcurves.find(path).keyframe_points}
+        for frame in range(1, 12):
+            scene.frame_set(frame)
+            assert angle[frame] == pytest.approx(velocity.joint_value(quoted), abs=1e-6), frame
+        assert angle[11] - angle[1] == pytest.approx(0.5, abs=1e-6), "precondition: it turns"
 
     def test_joint_speeds_and_accelerations_never_go_below_zero(self, job, builder, trace):
         """They are magnitudes; a joint's value can go either way."""

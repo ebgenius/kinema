@@ -104,11 +104,20 @@ def traced_joints(rig) -> list:
     return builder.joint_bones(rig)
 
 
-def _joint_properties(pose_bone) -> list[tuple[str, str, str, float | None]]:
+#: The most bytes a property's name may have: Blender refuses a longer one.
+NAME_BYTES = 63
+
+
+def _joint_properties(pose_bone, taken: set) -> list[tuple[str, str, str, float | None]]:
     """A traced joint's three properties, ``(name, description, subtype, minimum)``,
     for its value, speed and acceleration: in radians, or metres for a prismatic
     joint. Speed and acceleration are magnitudes, so their minimum is 0; the value
-    has none."""
+    has none.
+
+    Each is named ``"<joint> <kind>"``, as :func:`_joint_label` makes it fit:
+    ``taken`` holds the names already used, the tool's rates' among them, and gets
+    these three. The description has the joint's whole name.
+    """
     joint = pose_bone.bone.get(builder.PROP_JOINT_NAME, pose_bone.name)
     if pose_bone.bone.get(builder.PROP_JOINT_TYPE) == "prismatic":
         kinds = (("Position", "m", "DISTANCE"), ("Speed", "m/s", "VELOCITY"),
@@ -116,10 +125,34 @@ def _joint_properties(pose_bone) -> list[tuple[str, str, str, float | None]]:
     else:
         kinds = (("Angle", "rad", "ANGLE"), ("Speed", "rad/s", "NONE"),
                  ("Acceleration", "rad/s²", "NONE"))
+    label = _joint_label(joint, [kind for kind, _, _ in kinds], taken)
+    names = [f"{label} {kind}" for kind, _, _ in kinds]
+    taken.update(names)
     return [
-        (f"{joint} {kind}", f"{joint}'s {kind.lower()} as traced, in {unit}", subtype, minimum)
-        for (kind, unit, subtype), minimum in zip(kinds, (None, 0.0, 0.0), strict=True)
+        (name, f"{joint}'s {kind.lower()} as traced, in {unit}", subtype, minimum)
+        for name, (kind, unit, subtype), minimum in zip(
+            names, kinds, (None, 0.0, 0.0), strict=True
+        )
     ]
+
+
+def _joint_label(joint: str, kinds, taken: set) -> str:
+    """What a joint's property names start with: its name, unless that makes one
+    too long for Blender, or the same as a name in ``taken``.
+
+    Too long, it is cut to fit, at a whole character. Taken, as a joint named
+    *Angular* would take the tool's *Angular Speed*, it gets `` 2``, `` 3`` and so on.
+    The same joints in the same rig get the same names every time.
+    """
+    room = NAME_BYTES - max(len(f" {kind}".encode()) for kind in kinds)
+    number = 1
+    while True:
+        suffix = "" if number == 1 else f" {number}"
+        cut = joint.encode()[: room - len(suffix.encode())].decode("utf-8", errors="ignore")
+        label = cut + suffix
+        if not {f"{label} {kind}" for kind in kinds} & taken:
+            return label
+        number += 1
 
 
 def traces_of(scene, rig) -> list:
@@ -172,9 +205,10 @@ def _joints_measured(rig, values, fps: float) -> list:
     values = np.asarray(values, dtype=float)
     speeds, accelerations = rates_of.joint_rates(values, fps)
     measured = []
+    taken = set(rates_of.UNITS)
     for column, pose_bone in enumerate(bones):
         series = (values[1:-1, column], speeds[:, column], accelerations[:, column])
-        for properties, keys in zip(_joint_properties(pose_bone), series, strict=True):
+        for properties, keys in zip(_joint_properties(pose_bone, taken), series, strict=True):
             measured.append((*properties, keys))
     return measured
 
@@ -214,7 +248,10 @@ def _key(empty, first: int, poses, measured, joints=()) -> None:
     channels = [("location", i, [v[i] for v in locations]) for i in range(3)]
     channels += [("rotation_quaternion", i, [q[i] for q in rotations]) for i in range(4)]
     channels += [(f'["{name}"]', 0, measured[name]) for name in rates_of.UNITS]
-    channels += [(f'["{name}"]', 0, keyed) for name, *_, keyed in joints]
+    # Escaped: a quote or backslash in a joint's name would end the path early.
+    channels += [
+        (f'["{bpy.utils.escape_identifier(name)}"]', 0, keyed) for name, *_, keyed in joints
+    ]
     for path, index, values in channels:
         curve = action.fcurve_ensure_for_datablock(empty, path, index=index)
         curve.keyframe_points.add(len(values))

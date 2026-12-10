@@ -329,7 +329,8 @@ curves:
   edited or painted. *Only Show Selected* is on, so the editor lists the joint curves, each
   with a slider, plus the live-IK switch where a job keys it.
 - **Traces.** The robot's traces are selected with it, so their curves are listed beside
-  the joints', each in its trace's colour: see *Trace Tool*. A hidden trace is left out.
+  the joints': their speed and joint curves in the trace's colour, their location and
+  rotation in Blender's colour an axis. See *Trace Tool*. A hidden trace is left out.
   With traces to list, the robot goes from Pose Mode to Object Mode, since in Pose Mode
   the Graph Editor lists only objects in Pose Mode. Of the robot's own curves, it still
   lists only the joints'.
@@ -422,9 +423,11 @@ quaternion rotations that turn smoothly where Euler angles would jump.
   (m/s) and *Acceleration* (m/s²). Speed and acceleration are measured as above, and as
   the Motion Check measures a joint against its limits. They are the joints as playback
   has them, so a linear move, which live IK drives and no key covers, is recorded too. A
-  mimic joint follows the one it mimics and isn't recorded. **Graph Editor** lists the
-  robot's traces beside its joints, so each joint shows before and after, every trace's
-  curves in its own colour. Hide a trace to leave it out.
+  mimic joint follows the one it mimics and isn't recorded. A joint name too long for a
+  Blender property is shortened, and one that would repeat another property's name, such
+  as a joint named *Angular*, gets a number: *Angular 2 Speed*. **Graph Editor** lists the
+  robot's traces beside its joints, so each joint shows before and after, each trace's
+  speed and joint curves in its own colour. Hide a trace to leave it out.
 - **Path.** Its motion path shows in the viewport, in the trace's own colour, with a dot a
   frame: the further apart the dots, the faster the tool. It shows whether the trace is
   selected or not.
