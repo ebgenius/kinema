@@ -104,9 +104,11 @@ def traced_joints(rig) -> list:
     return builder.joint_bones(rig)
 
 
-def _joint_properties(pose_bone) -> list[tuple[str, str, str]]:
-    """A traced joint's three properties, ``(name, description, subtype)``, for its
-    value, speed and acceleration: in radians, or metres for a prismatic joint."""
+def _joint_properties(pose_bone) -> list[tuple[str, str, str, float | None]]:
+    """A traced joint's three properties, ``(name, description, subtype, minimum)``,
+    for its value, speed and acceleration: in radians, or metres for a prismatic
+    joint. Speed and acceleration are magnitudes, so their minimum is 0; the value
+    has none."""
     joint = pose_bone.bone.get(builder.PROP_JOINT_NAME, pose_bone.name)
     if pose_bone.bone.get(builder.PROP_JOINT_TYPE) == "prismatic":
         kinds = (("Position", "m", "DISTANCE"), ("Speed", "m/s", "VELOCITY"),
@@ -115,8 +117,8 @@ def _joint_properties(pose_bone) -> list[tuple[str, str, str]]:
         kinds = (("Angle", "rad", "ANGLE"), ("Speed", "rad/s", "NONE"),
                  ("Acceleration", "rad/s²", "NONE"))
     return [
-        (f"{joint} {kind}", f"{joint}'s {kind.lower()} as traced, in {unit}", subtype)
-        for kind, unit, subtype in kinds
+        (f"{joint} {kind}", f"{joint}'s {kind.lower()} as traced, in {unit}", subtype, minimum)
+        for (kind, unit, subtype), minimum in zip(kinds, (None, 0.0, 0.0), strict=True)
     ]
 
 
@@ -161,7 +163,7 @@ def trace_tool(context, rig) -> Outcome:
 
 
 def _joints_measured(rig, values, fps: float) -> list:
-    """Each traced joint's properties, ``(name, description, subtype, keys)``, for
+    """Each traced joint's properties, ``(name, description, subtype, minimum, keys)``, for
     its value, speed and acceleration on the frames between the first and last
     row of ``values``."""
     bones = traced_joints(rig)
@@ -172,10 +174,8 @@ def _joints_measured(rig, values, fps: float) -> list:
     measured = []
     for column, pose_bone in enumerate(bones):
         series = (values[1:-1, column], speeds[:, column], accelerations[:, column])
-        for (name, description, subtype), keys in zip(
-            _joint_properties(pose_bone), series, strict=True
-        ):
-            measured.append((name, description, subtype, keys))
+        for properties, keys in zip(_joint_properties(pose_bone), series, strict=True):
+            measured.append((*properties, keys))
     return measured
 
 
@@ -188,10 +188,12 @@ def _key(empty, first: int, poses, measured, joints=()) -> None:
         ui.update(description=f"The traced tool's {name.lower()}, in {unit}", min=0.0)
         if unit in ("m/s", "m/s²"):
             ui.update(subtype="VELOCITY" if unit == "m/s" else "ACCELERATION")
-    for name, description, subtype, _ in joints:
+    for name, description, subtype, minimum, _ in joints:
         empty[name] = 0.0
         ui = empty.id_properties_ui(name)
         ui.update(description=description)
+        if minimum is not None:
+            ui.update(min=minimum)
         if subtype != "NONE":
             ui.update(subtype=subtype)
     action = bpy.data.actions.new(empty.name)
@@ -212,7 +214,7 @@ def _key(empty, first: int, poses, measured, joints=()) -> None:
     channels = [("location", i, [v[i] for v in locations]) for i in range(3)]
     channels += [("rotation_quaternion", i, [q[i] for q in rotations]) for i in range(4)]
     channels += [(f'["{name}"]', 0, measured[name]) for name in rates_of.UNITS]
-    channels += [(f'["{name}"]', 0, keyed) for name, _, _, keyed in joints]
+    channels += [(f'["{name}"]', 0, keyed) for name, *_, keyed in joints]
     for path, index, values in channels:
         curve = action.fcurve_ensure_for_datablock(empty, path, index=index)
         curve.keyframe_points.add(len(values))

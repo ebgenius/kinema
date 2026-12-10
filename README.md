@@ -328,6 +328,11 @@ curves:
   selected and none of its other bones. Other objects are deselected, except one being
   edited or painted. *Only Show Selected* is on, so the editor lists the joint curves, each
   with a slider, plus the live-IK switch where a job keys it.
+- **Traces.** The robot's traces are selected with it, so their curves are listed beside
+  the joints', each in its trace's colour: see *Trace Tool*. A hidden trace is left out.
+  With traces to list, the robot goes from Pose Mode to Object Mode, since in Pose Mode
+  the Graph Editor lists only objects in Pose Mode. Of the robot's own curves, it still
+  lists only the joints'.
 - **How.** The curves are normalised, so a rail's metres and a wrist's radians share one
   scale. The sidebar is redrawn during playback, so the joint sliders and Motion Limits
   follow the animation.
@@ -412,12 +417,14 @@ quaternion rotations that turn smoothly where Euler angles would jump.
   and *Acceleration* (m/s²) from the frames either side, so it counts a change of direction
   too. *Angular Speed* (rad/s) and *Angular Acceleration* (rad/s²) are measured the same
   way.
-- **Joints.** Each joint has three more, named after it: its *Angle* (rad), or *Position*
-  (m) for a prismatic joint, and its *Speed* and *Acceleration*, measured as above and as
+- **Joints.** Each joint has three more, named after it: its *Angle* (rad), *Speed*
+  (rad/s) and *Acceleration* (rad/s²), or for a prismatic joint its *Position* (m), *Speed*
+  (m/s) and *Acceleration* (m/s²). Speed and acceleration are measured as above, and as
   the Motion Check measures a joint against its limits. They are the joints as playback
   has them, so a linear move, which live IK drives and no key covers, is recorded too. A
-  mimic joint follows the one it mimics and isn't recorded. With two traces selected, the
-  Graph Editor shows each joint before and after, every trace's curves in its own colour.
+  mimic joint follows the one it mimics and isn't recorded. **Graph Editor** lists the
+  robot's traces beside its joints, so each joint shows before and after, every trace's
+  curves in its own colour. Hide a trace to leave it out.
 - **Path.** Its motion path shows in the viewport, in the trace's own colour, with a dot a
   frame: the further apart the dots, the faster the tool. It shows whether the trace is
   selected or not.
