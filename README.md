@@ -412,19 +412,22 @@ is never retimed.
 
 **Optimize keeps the job as it was.** Before it writes, it copies the job's action to one
 named for the robot, such as *arm6 Job (before Optimize)*, with a fake user, so saving the
-file keeps it. Only the latest is kept: the next Optimize replaces it, and Generate Motion
-drops it, since a job generated again is a new job. Two buttons under Optimize Motion use
-it:
+file keeps it. Only the latest is kept: the next Optimize replaces it, and a Generate
+Motion that isn't refused drops it, since a job generated again is a new job. Renaming the
+robot keeps it. Two buttons under Optimize Motion use it:
 - **Revert Optimize** puts back what Optimize wrote: the free joints' keys over the job's
   frames, and live IK's switch over them and a frame either side. Every other key stays as
   it is, edited since or not, such as a gripper's or a key past the job's end. Then it
-  checks the job again and removes the copy. Ctrl+Z does the same only while Optimize is
+  checks the job again and removes the copy. It writes only into the action Optimize wrote
+  into, so not into a strip of yours being tweaked in the NLA editor. Ctrl+Z does the same only while Optimize is
   the latest step.
 - **Play Before Optimize** plays the copy in place of the optimized job, to compare them by
   eye, clearances included, and pressed again plays the optimized job exactly as before.
   It changes which keys play and nothing else: with the job in the robot's active action,
   the copy becomes the active action, so keys made by hand meanwhile go into it. With the
-  job on NLA strips, the copy plays on a *Kinema Before Optimize* track above them.
+  job on NLA strips, the copy plays on a *Kinema Before Optimize* track above them, which
+  needs the robot's NLA on and no track soloed. Where nothing keys live IK's switch, it is
+  set as it was before Optimize while the copy plays.
 - Generate, Check and Optimize Motion, Bake IK to Keyframes and Revert Optimize turn Play
   Before Optimize off first, so they work on the optimized job. Trace Tool and Graph
   Editor don't: they show what plays.

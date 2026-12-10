@@ -4,20 +4,27 @@ Optimize Motion replaces the job's keys, and Ctrl+Z brings them back only while
 it is the latest step. So before it writes, it keeps a copy of the job's action,
 named for the rig, e.g. ``arm6 Job (before Optimize)``, with a fake user so
 that saving the file keeps it. Only the latest is kept: the next Optimize
-replaces it, and Generate Motion drops it, since a job generated again is a new
-job and the copy isn't its "before".
+replaces it, and a Generate Motion that isn't refused drops it, since a job
+generated again is a new job and the copy isn't its "before". The copy belongs
+to the rig object, not its name, so renaming the rig keeps it, and a duplicate
+of the rig doesn't share it.
 
 * **Revert Optimize** puts back what Optimize wrote, from the copy: the free
-  joints' keys over the job's frames, and the live IK switch's over them and a
-  frame either side. Every other key stays as it is, edited since or not: a
-  gripper's, a held joint's, or any key outside the job. Then it checks the job
-  again, and drops the copy.
+  joints' keys over the job's frames, and the live IK switch's over them and on
+  the frame either side, each key as it was, handles and easing included. Every
+  other key stays as it is, edited since or not: a gripper's, a held joint's,
+  or any key outside those frames. Then it checks the job again, and drops the
+  copy. It writes only into the action Optimize wrote into, so not into a strip
+  of the user's being tweaked in the NLA editor.
 * **Play Before Optimize**, a toggle, plays the copy in place of the optimised
   job, and back. It changes which action plays and nothing else. With the job
   in the rig's active action, the copy becomes the active action, and the one
-  it replaced comes back when it is turned off; keys made by hand meanwhile go
-  into the copy. With the job laid out as NLA strips, the copy plays on a
-  track of its own above them, which turning it off removes.
+  it replaced, in the slot it played, comes back when it is turned off; keys
+  made by hand meanwhile go into the copy. With the job laid out as NLA strips,
+  the copy plays on a track of its own above them, over the frames the job's
+  strips cover, which turning it off removes. Where nothing keys live IK's
+  switch, the switch is set as it was before Optimize while the copy plays, and
+  as Optimize left it afterwards.
 
 Every operator that writes or checks the job turns Play Before Optimize off
 first, so it always works on the optimised job: Generate, Check and Optimize
@@ -36,26 +43,35 @@ from ..ui.panel import active_rig
 from . import strips
 from .outcome import Outcome, reported
 
-#: On the copy: the rig it is the job of, by name.
+#: On the copy: the rig it is the job of, the object itself, so it survives a rename.
 PROP_KEPT = "kinema_kept_job"
+#: On the copy: the action Optimize wrote into, the only one Revert writes into.
+PROP_FROM = "kinema_kept_from"
 #: On the copy: the job's first and last frames, which Optimize wrote.
 PROP_FRAMES = "kinema_kept_frames"
 #: On the copy: the channels Optimize keyed, ``"<data path>|<index>"`` a line.
 PROP_CHANNELS = "kinema_kept_channels"
 #: On the copy: live IK's switch as it was set, for a rig whose switch nothing keys.
 PROP_IK = "kinema_kept_ik_enabled"
-#: On the copy: the slot of the job's it shows, by identifier.
+#: On the copy: the handle of its slot showing the job.
 PROP_SLOT = "kinema_kept_slot"
-#: On the copy, while it is the active action in place of another: that one.
+#: On the copy, while it is the active action in place of another: that one, and
+#: the handle of the slot it played.
 PROP_OVER = "kinema_kept_over"
+PROP_OVER_SLOT = "kinema_kept_over_slot"
+#: On the copy, while it plays with live IK's switch set as it was before: the
+#: switch as Optimize left it, to set back.
+PROP_IK_OVER = "kinema_kept_ik_over"
 #: The track the copy plays on, over a job laid out as strips.
 TRACK = "Kinema Before Optimize"
+#: How near a key must be to a boundary frame to be the one Optimize keyed there.
+NEAR = 1e-4
 
 
 def kept(rig):
     """The copy of ``rig``'s job as it was before the last Optimize, or None."""
     copy = getattr(rig, "kinema_before_optimize", None)
-    return copy if copy is not None and copy.get(PROP_KEPT) == rig.name else None
+    return copy if copy is not None and copy.get(PROP_KEPT) == rig else None
 
 
 def keep(rig, first: int, last: int, channels) -> None:
@@ -74,13 +90,15 @@ def keep(rig, first: int, last: int, channels) -> None:
     for mark in (strips.PROP_JOB, strips.PROP_BAKED):
         if mark in copy:
             del copy[mark]
-    copy[PROP_KEPT] = rig.name
+    copy[PROP_KEPT] = rig
+    copy[PROP_FROM] = action
     copy[PROP_FRAMES] = (int(first), int(last))
     copy[PROP_CHANNELS] = "\n".join(f"{path}|{index}" for path, index in channels)
     copy[PROP_IK] = bool(rig.kinema_ik_enabled)
-    slot = getattr(anim, "action_slot", None)
-    if slot is not None:
-        copy[PROP_SLOT] = slot.identifier
+    # The copy's own slot, by handle: its identifier changes if it is renamed.
+    same = strips._same_slot(copy, getattr(anim, "action_slot", None))
+    if same is not None:
+        copy[PROP_SLOT] = same.handle
     rig.kinema_before_optimize = copy
 
 
@@ -94,13 +112,11 @@ def drop(rig) -> None:
     bpy.data.actions.remove(copy)
 
 
-def _slot_of(copy):
-    """The copy's slot showing the job, or None for an action without slots."""
-    identifier = copy.get(PROP_SLOT)
-    slots = getattr(copy, "slots", None)
-    if identifier is None or not slots:
+def _slot(action, handle):
+    """``action``'s slot with ``handle``, or None."""
+    if handle is None or not getattr(action, "slots", None):
         return None
-    return next((s for s in slots if s.identifier == identifier), None)
+    return next((s for s in action.slots if s.handle == handle), None)
 
 
 def _track(rig):
@@ -122,6 +138,14 @@ def playing_before(rig) -> bool:
     return anim.action == copy or _track(rig) is not None
 
 
+def _keys_switch(action, slot) -> bool:
+    """Whether ``action`` keys live IK's switch, in ``slot``'s curves."""
+    return any(
+        curve.data_path == builder.PROP_IK_ENABLED and not curve.mute
+        for curve in _curves(action, slot) or ()
+    )
+
+
 def play_before(rig) -> Outcome:
     """Play the copy in place of the optimised job."""
     copy, anim = kept(rig), rig.animation_data
@@ -140,19 +164,39 @@ def play_before(rig) -> Outcome:
             "A strip of the job was moved or scaled in the NLA editor, so the job no "
             "longer plays at the frames it was optimized at: Generate Motion to lay it out",
         )
-    slot = _slot_of(copy)
+    slot = _slot(copy, copy.get(PROP_SLOT))
     if strips.laid_out(rig):
+        # A track plays only with the NLA on, and alone if soloed, as Bake finds.
+        if not anim.use_nla:
+            return Outcome(
+                False, "WARNING",
+                "The robot's NLA is off, so a track can't play the job before Optimize: "
+                "turn it on",
+            )
+        if any(track.is_solo for track in anim.nla_tracks):
+            return Outcome(
+                False, "WARNING",
+                "An NLA track of the robot's is soloed, so the job before Optimize can't "
+                "play over it: un-solo it",
+            )
         track = anim.nla_tracks.new()
         track.name = TRACK
-        low, high = (float(frame) for frame in copy.frame_range)
+        # Over all the job's strips cover: a curve plays on past its keys.
+        low, high = strips._reach(copy)
         strip = strips._new_strip(track, TRACK, low, high, copy, slot)
-        # Out to either end, as the job's own strips are.
         strip.extrapolation = "HOLD"
     else:
         copy[PROP_OVER] = anim.action
+        playing = getattr(anim, "action_slot", None)
+        if playing is not None:
+            copy[PROP_OVER_SLOT] = playing.handle
         anim.action = copy
         if slot is not None and getattr(anim, "action_slot", None) != slot:
             anim.action_slot = slot
+    if not _keys_switch(copy, slot):
+        # Nothing in the copy keys the switch: set as it was before Optimize.
+        copy[PROP_IK_OVER] = bool(rig.kinema_ik_enabled)
+        rig.kinema_ik_enabled = bool(copy.get(PROP_IK, True))
     return Outcome(True, "INFO", f"Playing '{copy.name}' in place of the optimized job")
 
 
@@ -169,15 +213,16 @@ def play_optimized(rig) -> bool:
         was = True
     if anim.action == copy:
         over = copy.get(PROP_OVER)
-        slot = copy.get(PROP_SLOT)
         anim.action = over
-        if over is not None and slot is not None and getattr(over, "slots", None):
-            same = next((s for s in over.slots if s.identifier == slot), None)
-            if same is not None and getattr(anim, "action_slot", None) != same:
-                anim.action_slot = same
+        same = _slot(over, copy.get(PROP_OVER_SLOT))
+        if same is not None and getattr(anim, "action_slot", None) != same:
+            anim.action_slot = same
         was = True
-    if PROP_OVER in copy:
-        del copy[PROP_OVER]
+    if was and PROP_IK_OVER in copy:
+        rig.kinema_ik_enabled = bool(copy[PROP_IK_OVER])
+    for prop in (PROP_OVER, PROP_OVER_SLOT, PROP_IK_OVER):
+        if prop in copy:
+            del copy[prop]
     return was
 
 
@@ -190,10 +235,13 @@ def _channels(copy) -> list[tuple[str, int]]:
 
 
 def _copy_key(curve, point) -> None:
-    """Key ``curve`` as ``point`` is keyed: its value, handles and interpolation."""
+    """Key ``curve`` as ``point`` is keyed: its value, handles, interpolation and
+    easing, with what a Back or Elastic easing is shaped by."""
     added = curve.keyframe_points.insert(point.co[0], point.co[1], options={"FAST"})
     added.interpolation = point.interpolation
     added.easing = point.easing
+    added.back = point.back
+    added.amplitude, added.period = point.amplitude, point.period
     added.handle_left_type, added.handle_right_type = (
         point.handle_left_type, point.handle_right_type
     )
@@ -201,16 +249,22 @@ def _copy_key(curve, point) -> None:
     added.type = point.type
 
 
-def _put_back(destinations, source, path: str, index: int, low: float, high: float) -> None:
-    """``path[index]``'s keys from ``low`` to ``high`` in ``destinations`` as
-    ``source`` has them there; outside that, as it is."""
+def _owned(frame: float, first: int, last: int, edges) -> bool:
+    """Whether a key at ``frame`` is one Optimize wrote: from ``first`` to ``last``
+    exactly, as it clears them, or on one of ``edges``, where it keys."""
+    return first <= frame <= last or any(abs(frame - edge) < NEAR for edge in edges)
+
+
+def _put_back(destinations, source, path: str, index: int, first, last, edges=()) -> None:
+    """``path[index]``'s keys that Optimize wrote, in ``destinations``, as ``source``
+    has them there (see :func:`_owned`); every other key as it is."""
     curve = destinations.find(path, index=index)
     if curve is not None:
         for point in reversed(list(curve.keyframe_points)):
-            if low - 1e-4 <= point.co[0] <= high + 1e-4:
+            if _owned(point.co[0], first, last, edges):
                 curve.keyframe_points.remove(point)
     points = [] if source is None else [
-        p for p in source.keyframe_points if low - 1e-4 <= p.co[0] <= high + 1e-4
+        p for p in source.keyframe_points if _owned(p.co[0], first, last, edges)
     ]
     if points and curve is None:
         group = source.group.name if source.group is not None else ""
@@ -226,15 +280,22 @@ def _put_back(destinations, source, path: str, index: int, low: float, high: flo
     curve.update()
 
 
-def _containers(action, slot_identifier):
-    """``action``'s curves for the slot named ``slot_identifier``: one collection,
-    or None for a slotted action without that slot."""
-    if getattr(action, "layers", None) is not None and getattr(action, "slots", None):
-        slot = next((s for s in action.slots if s.identifier == slot_identifier), None)
+def _curves(action, slot):
+    """``action``'s curves for ``slot``, one collection; None for a slotted action
+    without it."""
+    if getattr(action, "slots", None) and getattr(action, "layers", None) is not None:
         if slot is None or not action.layers:
             return None
         return action.layers[0].strips[0].channelbag(slot, ensure=True).fcurves
     return action.fcurves
+
+
+def _target(rig):
+    """The action Revert would write into: what :func:`strips.editing` makes active."""
+    anim = rig.animation_data
+    if anim is not None and anim.use_tweak_mode and not strips.tweaking(rig):
+        return anim.action
+    return strips.job_action(rig)
 
 
 def revert(context, rig) -> Outcome:
@@ -242,6 +303,7 @@ def revert(context, rig) -> Outcome:
     what Revert Optimize does."""
     from .. import handlers
     from . import waypoints as wp
+    from .ik import ik_switch_is_animated
 
     copy = kept(rig)
     if copy is None:
@@ -253,9 +315,16 @@ def revert(context, rig) -> Outcome:
             "A strip of the job was moved or scaled in the NLA editor since: Generate "
             "Motion to lay the job out, which drops what Optimize kept",
         )
+    written = copy.get(PROP_FROM)
+    if written is None or _target(rig) != written:
+        return Outcome(
+            False, "WARNING",
+            f"Optimize wrote into '{written.name if written else 'an action now gone'}', "
+            "which isn't the one being edited: Done Editing Keys in the NLA editor, or "
+            "make it the robot's action again, then revert",
+        )
     first, last = (int(frame) for frame in copy[PROP_FRAMES])
-    identifier = copy.get(PROP_SLOT)
-    source = _containers(copy, identifier)
+    source = _curves(copy, _slot(copy, copy.get(PROP_SLOT)))
     try:
         plan = wp.job_plan(rig).spans
     except Exception:  # noqa: BLE001 - a job that no longer plans is still reverted
@@ -263,20 +332,17 @@ def revert(context, rig) -> Outcome:
     original = context.scene.frame_current
     with handlers.suspended(), strips.editing(rig, context):
         anim = rig.animation_data
-        job = anim.action
-        if job is None:
-            return Outcome(False, "ERROR", "The rig has no job to revert")
-        slot = getattr(anim, "action_slot", None)
-        destinations = _containers(job, slot.identifier if slot is not None else identifier)
-        if destinations is None or source is None:
+        destinations = _curves(anim.action, getattr(anim, "action_slot", None))
+        if anim.action != written or destinations is None or source is None:
             return Outcome(False, "ERROR", "The job's keys can't be matched with those kept")
         for path, index in _channels(copy):
-            _put_back(
-                destinations, source.find(path, index=index), path, index, first, last
-            )
+            _put_back(destinations, source.find(path, index=index), path, index, first, last)
+        # Optimize keys the switch over the job, and on the frame either side.
         switch = builder.PROP_IK_ENABLED
-        _put_back(destinations, source.find(switch), switch, 0, first - 1, last + 1)
-        if destinations.find(switch) is None:
+        _put_back(
+            destinations, source.find(switch), switch, 0, first, last, (first - 1, last + 1)
+        )
+        if not ik_switch_is_animated(rig):
             # Nothing keys the switch: as it was set.
             rig.kinema_ik_enabled = bool(copy.get(PROP_IK, True))
         muted = strips.lay_out(rig, plan) if plan else 0
@@ -288,7 +354,12 @@ def revert(context, rig) -> Outcome:
     if plan:
         checks = wp.check_job(context, rig, plan)
         flagged = wp.store_check(rig, checks)
-        message += f"; {flagged} flagged in the Motion Check" if flagged else "; within every limit"
+        if checks is None:
+            message += "; not checked: this rig has no tool bone to measure the job by"
+        elif flagged:
+            message += f"; {flagged} flagged in the Motion Check"
+        else:
+            message += "; within every limit"
     if muted:
         message += f". {strips.muted_text(muted)}"
     return Outcome(True, "INFO", message)

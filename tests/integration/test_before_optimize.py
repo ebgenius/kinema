@@ -92,7 +92,7 @@ def _keys(action):
     return {
         (curve.data_path, curve.array_index): [
             (tuple(p.co), tuple(p.handle_left), tuple(p.handle_right), p.interpolation,
-             p.handle_left_type, p.handle_right_type)
+             p.handle_left_type, p.handle_right_type, p.easing, p.back, p.amplitude, p.period)
             for p in curve.keyframe_points
         ]
         for curve in curves
@@ -208,6 +208,120 @@ class TestReverting:
         assert _keys(_job_action(modules, arm6)) == generated
 
 
+def _switch_curve(builder, action):
+    """``action``'s curve on live IK's switch, or None."""
+    curves = (
+        [c for layer in action.layers for strip in layer.strips for bag in strip.channelbags
+         for c in bag.fcurves]
+        if action.layers else list(action.fcurves)
+    )
+    return next((c for c in curves if c.data_path == builder.PROP_IK_ENABLED), None)
+
+
+class TestRevertingWhatsAround:
+    """What Revert leaves alone, and where it refuses."""
+
+    def test_back_and_elastic_keys_come_back_as_they_were(
+        self, arm6, builder, modules, before, layout
+    ):
+        import bpy
+
+        _job(builder, arm6, TIGHT)
+        curve = modules("ops.ik").joint_curves(arm6)[builder.joint_bones(arm6)[1].name]
+        back, elastic = curve.keyframe_points[0], curve.keyframe_points[1]
+        assert FIRST <= back.co[0] < elastic.co[0] <= LAST, "precondition: inside the job"
+        back.interpolation, back.easing, back.back = "BACK", "EASE_IN_OUT", 3.0
+        elastic.interpolation, elastic.amplitude, elastic.period = "ELASTIC", 0.4, 2.5
+        shaped = _keys(_job_action(modules, arm6))
+        _optimize()
+        assert "FINISHED" in bpy.ops.kinema.revert_optimize()
+        assert _keys(_job_action(modules, arm6)) == shaped
+
+    def test_a_renamed_robot_keeps_its_copy_and_a_duplicate_has_none(
+        self, arm6, builder, modules, before
+    ):
+        import bpy
+
+        _job(builder, arm6, TIGHT)
+        generated = _keys(_job_action(modules, arm6))
+        _optimize()
+        arm6.name = "renamed"
+        assert before.kept(arm6) is not None
+        twin = arm6.copy()
+        bpy.context.scene.collection.objects.link(twin)
+        assert before.kept(twin) is None
+        assert "FINISHED" in bpy.ops.kinema.revert_optimize()
+        assert _keys(_job_action(modules, arm6)) == generated
+
+    def test_switch_keys_beside_the_job_are_kept(self, arm6, builder, modules, before, layout):
+        """Optimize keys the switch on the frame after the job, and nothing between."""
+        import bpy
+
+        _job(builder, arm6, TIGHT)
+        _optimize()
+        switch = _switch_curve(builder, _job_action(modules, arm6))
+        assert switch is not None, "precondition: the job keys the switch"
+        switch.keyframe_points.insert(LAST + 0.5, 1.0)
+        assert "FINISHED" in bpy.ops.kinema.revert_optimize()
+        switch = _switch_curve(builder, _job_action(modules, arm6))
+        assert any(abs(p.co[0] - (LAST + 0.5)) < 1e-6 for p in switch.keyframe_points)
+
+    def test_a_muted_switch_is_set_back_as_it_was(self, arm6, builder, modules, before):
+        import bpy
+
+        _job(builder, arm6, TIGHT)
+        _switch_curve(builder, _job_action(modules, arm6)).mute = True
+        arm6.kinema_ik_enabled = True
+        _optimize()
+        assert not arm6.kinema_ik_enabled, "precondition: Optimize set it off"
+        assert "FINISHED" in bpy.ops.kinema.revert_optimize()
+        assert arm6.kinema_ik_enabled
+
+    def test_it_won_t_write_into_a_strip_of_yours_being_tweaked(
+        self, arm6, builder, modules, before
+    ):
+        import bpy
+
+        _job(builder, arm6, TIGHT)
+        _optimize()
+        copy = before.kept(arm6)
+        anim = arm6.animation_data
+        mine = bpy.data.actions.new("mine")
+        joint = builder.joint_bones(arm6)[1]
+        path = joint.path_from_id("rotation_euler")
+        slot = mine.slots.new(id_type="OBJECT", name="mine")
+        bag = mine.layers.new("Layer").strips.new(type="KEYFRAME").channelbag(slot, ensure=True)
+        curve = bag.fcurves.new(path, index=1)
+        curve.keyframe_points.insert(FIRST, 0.3)
+        curve.keyframe_points.insert(LAST, 0.6)
+        track = anim.nla_tracks.new()
+        strip = track.strips.new("mine", FIRST, mine)
+        strip.action_slot = slot
+        anim.nla_tracks.active = track
+        strip.select = True
+        anim.use_tweak_mode = True
+        assert anim.action == mine, "precondition: tweaking a strip of the user's"
+        untouched = _keys(mine)
+
+        assert bpy.ops.kinema.revert_optimize() == {"CANCELLED"}
+        assert _keys(mine) == untouched
+        assert before.kept(arm6) == copy
+        anim.use_tweak_mode = False
+
+    def test_a_job_it_can_t_measure_isn_t_reported_within_every_limit(
+        self, arm6, builder, modules, before, monkeypatch
+    ):
+        import bpy
+
+        _job(builder, arm6, TIGHT)
+        _optimize()
+        monkeypatch.setattr(modules("ops.waypoints"), "check_job", lambda *a, **k: None)
+        outcome = before.revert(bpy.context, arm6)
+        assert outcome.done
+        assert "not checked" in outcome.message
+        assert "within every limit" not in outcome.message
+
+
 class TestPlayingBefore:
     def test_it_plays_the_kept_job_then_the_optimized_one_exactly(
         self, arm6, builder, modules, before, layout
@@ -231,6 +345,78 @@ class TestPlayingBefore:
         assert _keys(_job_action(modules, arm6)) == job
         assert _keys(before.kept(arm6)) == copy
 
+    def test_an_unkeyed_switch_is_set_as_it_was_while_it_plays(
+        self, arm6, builder, modules, before, layout
+    ):
+        """Optimize sets an unkeyed switch off; the job before it played with it on."""
+        import bpy
+
+        _job(builder, arm6, TIGHT)
+        job = _job_action(modules, arm6)
+        switch = _switch_curve(builder, job)
+        for container in modules("ops.ik").own_fcurve_containers(arm6):
+            if switch in list(container):
+                container.remove(switch)
+        arm6.kinema_ik_enabled = True
+        as_generated = _played(modules, builder, arm6)
+        _optimize()
+        assert not arm6.kinema_ik_enabled, "precondition: Optimize set it off"
+        optimized = _played(modules, builder, arm6)
+
+        assert "FINISHED" in bpy.ops.kinema.play_before_optimize()
+        assert arm6.kinema_ik_enabled
+        _assert_same(_played(modules, builder, arm6), as_generated)
+        assert "FINISHED" in bpy.ops.kinema.play_before_optimize()
+        assert not arm6.kinema_ik_enabled
+        _assert_same(_played(modules, builder, arm6), optimized)
+
+    def test_off_it_goes_back_to_the_slot_that_played(self, arm6, builder, modules, before):
+        import bpy
+
+        assert not modules("prefs").get_prefs().job_as_strips, "precondition: in the action"
+        _job(builder, arm6, TIGHT)
+        _optimize()
+        anim = arm6.animation_data
+        job = anim.action
+        other = job.slots.new(id_type="OBJECT", name="Other")
+        anim.action_slot = other
+        assert "FINISHED" in bpy.ops.kinema.play_before_optimize()
+        assert anim.action == before.kept(arm6)
+        assert "FINISHED" in bpy.ops.kinema.play_before_optimize()
+        assert anim.action == job and anim.action_slot == other
+
+    @pytest.mark.parametrize("how", ["NLA off", "a track soloed"])
+    def test_on_strips_it_refuses_where_its_track_wouldn_t_play(
+        self, arm6, builder, modules, before, monkeypatch, how
+    ):
+        import bpy
+
+        monkeypatch.setattr(modules("prefs").get_prefs(), "job_as_strips", True)
+        _job(builder, arm6, TIGHT)
+        _optimize()
+        anim = arm6.animation_data
+        if how == "NLA off":
+            anim.use_nla = False
+        else:
+            anim.nla_tracks[0].is_solo = True
+        assert bpy.ops.kinema.play_before_optimize() == {"CANCELLED"}
+        assert not before.playing_before(arm6)
+
+    def test_on_strips_it_plays_over_all_the_job_s_strips_cover(
+        self, arm6, builder, modules, before, monkeypatch
+    ):
+        import bpy
+
+        monkeypatch.setattr(modules("prefs").get_prefs(), "job_as_strips", True)
+        _job(builder, arm6, TIGHT)
+        _optimize()
+        assert "FINISHED" in bpy.ops.kinema.play_before_optimize()
+        track = next(t for t in arm6.animation_data.nla_tracks if t.name == before.TRACK)
+        low, high = modules("ops.strips")._reach(before.kept(arm6))
+        assert (track.strips[0].frame_start, track.strips[0].frame_end) == (low, high)
+        scene = bpy.context.scene
+        assert low <= scene.frame_start and high >= scene.frame_end
+
     @pytest.mark.parametrize("operator", ["generate", "check", "optimize", "bake", "revert"])
     def test_an_operator_on_the_job_turns_it_off_first(
         self, arm6, builder, modules, before, layout, operator
@@ -251,7 +437,9 @@ class TestPlayingBefore:
         if operator == "generate":
             assert "FINISHED" in bpy.ops.kinema.generate_motion()
         elif operator == "check":
-            bpy.ops.kinema.check_motion()
+            arm6.kinema_motion_check.clear()
+            assert "FINISHED" in bpy.ops.kinema.check_motion()
+            assert len(arm6.kinema_motion_check), "checked"
             # The optimized job's check, which says how many frames a move needs.
             assert arm6.kinema_optimized_job
         elif operator == "optimize":
