@@ -40,6 +40,7 @@ from bpy.props import PointerProperty
 from bpy.types import Operator
 
 from ..rig import builder
+from ..rig.waypoints import WaypointError
 from ..ui.panel import active_rig
 from . import strips
 from .outcome import Outcome, reported
@@ -311,8 +312,15 @@ def _wrote_into(copy, action, slot) -> bool:
     from wrote. A slot of None isn't known yet, so doesn't count against it."""
     if action is None or action != copy.get(PROP_FROM):
         return False
+    if slot is None:
+        return True
     handle = copy.get(PROP_FROM_SLOT)
-    return slot is None or handle is None or slot.handle == handle
+    if handle is not None:
+        return slot.handle == handle
+    # A copy kept before the slot written into was recorded: its own slot is a
+    # copy of that one, identifier and all. Without it, no slot is known to be.
+    own = _slot(copy, copy.get(PROP_SLOT))
+    return own is not None and slot.identifier == own.identifier
 
 
 def revert(context, rig) -> Outcome:
@@ -342,10 +350,11 @@ def revert(context, rig) -> Outcome:
         )
     first, last = (int(frame) for frame in copy[PROP_FRAMES])
     source = _curves(copy, _slot(copy, copy.get(PROP_SLOT)))
+    unplanned = ""
     try:
         plan = wp.job_plan(rig).spans
-    except Exception:  # noqa: BLE001 - a job that no longer plans is still reverted
-        plan = None
+    except WaypointError as exc:  # a job that no longer plans is still reverted
+        plan, unplanned = None, str(exc)
     original = context.scene.frame_current
     with handlers.suspended(), strips.editing(rig, context):
         anim = rig.animation_data
@@ -383,9 +392,13 @@ def revert(context, rig) -> Outcome:
             message += f"; {flagged} flagged in the Motion Check"
         else:
             message += "; within every limit"
+    else:
+        # What the Motion Check showed was about the optimized job.
+        wp.store_check(rig, None)
+        message += f"; not checked: {unplanned or 'the job has no motions'}"
     if muted:
         message += f". {strips.muted_text(muted)}"
-    return Outcome(True, "INFO", message)
+    return Outcome(True, "INFO" if plan else "WARNING", message)
 
 
 class KINEMA_OT_revert_optimize(Operator):

@@ -320,8 +320,9 @@ class TestRevertingWhatsAround:
         assert before.kept(arm6) == copy
         anim.use_tweak_mode = False
 
+    @pytest.mark.parametrize("kept", ["slot recorded", "kept before it was recorded"])
     def test_it_won_t_write_into_the_job_s_action_in_a_slot_of_yours(
-        self, arm6, builder, modules, before, layout
+        self, arm6, builder, modules, before, layout, kept
     ):
         """A strip of the user's showing the job's own action, in another slot."""
         import bpy
@@ -329,6 +330,8 @@ class TestRevertingWhatsAround:
         _job(builder, arm6, TIGHT)
         _optimize()
         copy = before.kept(arm6)
+        if kept != "slot recorded":
+            del copy[before.PROP_FROM_SLOT]
         anim = arm6.animation_data
         job = _job_action(modules, arm6)
         joint = builder.joint_bones(arm6)[1]
@@ -352,6 +355,39 @@ class TestRevertingWhatsAround:
         assert _keys_by_slot(job) == untouched
         assert before.kept(arm6) == copy
         anim.use_tweak_mode = False
+
+    def test_a_copy_kept_before_its_slot_was_recorded_still_reverts(
+        self, arm6, builder, modules, before, layout
+    ):
+        import bpy
+
+        _job(builder, arm6, TIGHT)
+        generated = _keys(_job_action(modules, arm6))
+        _optimize()
+        del before.kept(arm6)[before.PROP_FROM_SLOT]
+        assert "FINISHED" in bpy.ops.kinema.revert_optimize()
+        assert _keys(_job_action(modules, arm6)) == generated
+
+    def test_a_job_that_no_longer_plans_is_reverted_and_said_unchecked(
+        self, arm6, builder, modules, before, monkeypatch
+    ):
+        import bpy
+
+        wp = modules("ops.waypoints")
+        _job(builder, arm6, TIGHT)
+        generated = _keys(_job_action(modules, arm6))
+        _optimize()
+        assert len(arm6.kinema_motion_check), "precondition: Optimize checked the job"
+
+        def unplanned(rig):
+            raise modules("rig.waypoints").WaypointError("a waypoint is gone")
+
+        monkeypatch.setattr(wp, "job_plan", unplanned)
+        outcome = before.revert(bpy.context, arm6)
+        assert outcome.done and outcome.level == "WARNING"
+        assert "not checked: a waypoint is gone" in outcome.message
+        assert not len(arm6.kinema_motion_check)
+        assert _keys(_job_action(modules, arm6)) == generated
 
     def test_a_job_it_can_t_measure_isn_t_reported_within_every_limit(
         self, arm6, builder, modules, before, monkeypatch
