@@ -37,8 +37,9 @@ again first.
 Trace Tool does, over the job's frames (``ops/trace.py``): before, once its
 checks have passed, and after, once the keys are written. The pair is kept only
 then, in place of the last Optimize's, so a refused, abandoned or stale
-Optimize adds or replaces none. Each plays the job with live IK, so they add to
-the time it takes, and the report says how much.
+Optimize adds or replaces none. Each plays the job as playback does, before with
+live IK solving its linear moves and after on the keys Optimize wrote, so they
+add to the time it takes, and the report says how much.
 
 **Blender stays live.** From the panel it runs modal: the solve goes to JAX,
 which works on threads of its own, and a timer looks for the result. Esc
@@ -756,8 +757,8 @@ class KINEMA_OT_optimize_motion(Operator):
         rig = active_rig(context)
         try:
             self._job = prepare(context, rig)
-        except Refused as exc:
-            self.report({exc.kind}, str(exc))
+        except Exception as exc:  # noqa: BLE001 - playing the job, as well as a refusal
+            self.report({_kind(exc)}, _failure(exc))
             return {"CANCELLED"}
         _running.add(self._job.rig_name)
         window_manager = context.window_manager

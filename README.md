@@ -444,8 +444,9 @@ quaternion rotations that turn smoothly where Euler angles would jump.
   new keys are written. The next Optimize replaces both, each where it was in the list
   and in its colour, so they don't pile up. A refused Optimize, one abandoned with Esc, or
   one that writes nothing because the job changed meanwhile adds or replaces none, and
-  traces made with Trace Tool are left alone. Each plays the job with live IK, which the
-  report counts: 0.2 s for the two on arm6's 166-frame job in the tests.
+  traces made with Trace Tool are left alone. Each plays the job as playback does: before
+  with live IK solving its linear moves, after on the keys Optimize wrote. The report counts
+  the time they take: 0.2 s for the two on arm6's 166-frame job in the tests.
 
 On arm6 in the tests, optimizing leaves the linear move at its steady 0.129 m/s. The tool
 still enters and leaves the line at full speed, but changes speed there much less hard: 0.35

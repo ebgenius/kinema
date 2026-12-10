@@ -30,6 +30,7 @@ import pytest
 from ..conftest import requires_bpy
 from . import test_optimize
 from .test_optimize import TIGHT, _job, _operator, _retime
+from .test_optimize import _keys as _joint_keys
 from .test_sidebar import _drawn
 
 # test_optimize's fixtures, under their own names: its arm6, limited as its jobs need.
@@ -672,6 +673,29 @@ class TestOptimizeTraces:
 
         assert set(bpy.data.objects) == objects
         assert _as_it_is(trace, job) == kept
+
+    def test_an_error_tracing_before_is_reported_from_the_panel(
+        self, job, trace, modules, monkeypatch
+    ):
+        """As from a script: reported as Optimize Motion failing, with nothing written."""
+        import bpy
+
+        optimize = modules("ops.optimize")
+        keys = _joint_keys(modules, job)
+        objects = set(bpy.data.objects)
+
+        def broken(*args, **kwargs):
+            raise ValueError("a frame that wouldn't play")
+
+        monkeypatch.setattr(trace, "measure", broken)
+        reports = []
+        running = _operator(optimize, None, reports)
+        invoke = optimize.KINEMA_OT_optimize_motion.invoke
+        assert invoke(running, bpy.context, None) == {"CANCELLED"}
+        assert reports == [({"ERROR"}, "Optimize Motion failed: a frame that wouldn't play")]
+        assert not optimize.optimizing(job)
+        assert set(bpy.data.objects) == objects
+        assert _joint_keys(modules, job) == keys
 
 
 def test_the_motions_panel_offers_the_button_and_lists_the_rigs_traces(job, trace, addon):
