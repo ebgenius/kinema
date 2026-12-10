@@ -1187,6 +1187,7 @@ class KINEMA_PT_collision(KinemaPanelBase, Panel):
         layout.separator()
         layout.label(text="Optimize Motion")
         column = layout.column()
+        column.prop(rig, "kinema_optimize_traces")
         column.prop(rig, "kinema_avoid_obstacles")
         clear = column.row()
         clear.active = rig.kinema_avoid_obstacles

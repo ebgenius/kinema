@@ -33,6 +33,14 @@ so the next Generate Motion clears them as it clears its own. It optimises the
 job only while that still follows the waypoints: after an edit, generate it
 again first.
 
+**It traces the job before and after,** with Trace Before and After on, as
+Trace Tool does, over the job's frames (``ops/trace.py``): before, once its
+checks have passed, and after, once the keys are written. The pair is kept only
+then, in place of the last Optimize's, so a refused, abandoned or stale
+Optimize adds or replaces none. Each plays the job as playback does, before with
+live IK solving its linear moves and after on the keys Optimize wrote, so they
+add to the time it takes, and the report says how much.
+
 **Blender stays live.** From the panel it runs modal: the solve goes to JAX,
 which works on threads of its own, and a timer looks for the result. Esc
 abandons it, writing nothing. The first solve for a robot and a job length
@@ -58,6 +66,7 @@ from ..solver.base import SolverError
 from ..ui.panel import active_rig
 from . import collision as collision_ops
 from . import references, strips
+from . import trace as trace_ops
 from . import waypoints as wp
 from .ik import (
     _key_switch_off,
@@ -127,6 +136,9 @@ class Job:
     iterations: int = 0
     #: Whether the last solve asked less of some pair than Keep Clear By.
     conceded: bool = False
+    #: The job traced as it played before, with Trace Before and After on: kept,
+    #: with the trace after, once the keys are written.
+    before: trace_ops.Traced | None = None
 
 
 # --------------------------------------------------------------------------
@@ -135,8 +147,8 @@ class Job:
 def prepare(context, rig) -> Job:
     """Everything needed to optimise ``rig``'s job, read off it. Raises :class:`Refused`.
 
-    Plays the job once, as the Motion Check does, for where it starts from.
-    Writes nothing.
+    Plays the job once, as the Motion Check does, for where it starts from,
+    and once more, with Trace Before and After on, to trace it. Writes nothing.
     """
     try:
         job_plan = wp.job_plan(rig)
@@ -210,6 +222,8 @@ def prepare(context, rig) -> Job:
     flagged_before = None
     if len(rig.kinema_motion_check) and rig.kinema_motion_check_job == signature:
         flagged_before = sum(1 for check in rig.kinema_motion_check if motion_check.problems(check))
+    # Last, once nothing can refuse it: a trace isn't kept unless the keys are written.
+    before = trace_ops.measure(context, rig, first, last) if rig.kinema_optimize_traces else None
     return Job(
         rig_name=rig.name,
         identity=manager.rig_identity(rig),
@@ -223,6 +237,7 @@ def prepare(context, rig) -> Job:
         free=free,
         flagged_before=flagged_before,
         stretches=tuple((span.start_frame - first, span.end_frame - first) for span in plan),
+        before=before,
     )
 
 
@@ -611,6 +626,11 @@ def finish(context, job: Job) -> tuple[bool, str, str]:
     checks = wp.check_job(context, rig, plan, samples=samples)
     wp.estimate_frames_needed(context, rig, checks, samples)
     flagged = wp.store_check(rig, checks)
+    traced = None
+    if job.before is not None:
+        after = trace_ops.measure(context, rig, job.first, job.last)
+        trace_ops.keep_optimized(context, rig, job.before, after)
+        traced = job.before.seconds + after.seconds
 
     moves = f"{len(plan)} move{'s' if len(plan) != 1 else ''}"
     message = f"Optimized {moves} over frames {job.first}-{job.last}"
@@ -628,6 +648,8 @@ def finish(context, job: Job) -> tuple[bool, str, str]:
         message += f" (was {job.flagged_before} flagged)"
     if job.problem.collision is not None:
         message += "; " + _closest(checks or (), job.problem.collision.keep_clear)
+    if traced is not None:
+        message += f"; traced before and after ({traced:.1f} s)"
     if muted:
         message += f". {strips.muted_text(muted)}"
     return True, ("WARNING" if flagged else "INFO"), message
@@ -735,8 +757,8 @@ class KINEMA_OT_optimize_motion(Operator):
         rig = active_rig(context)
         try:
             self._job = prepare(context, rig)
-        except Refused as exc:
-            self.report({exc.kind}, str(exc))
+        except Exception as exc:  # noqa: BLE001 - playing the job, as well as a refusal
+            self.report({_kind(exc)}, _failure(exc))
             return {"CANCELLED"}
         _running.add(self._job.rig_name)
         window_manager = context.window_manager
@@ -859,11 +881,21 @@ def register_props() -> None:
         unit="LENGTH",
         subtype="DISTANCE",
     )
+    bpy.types.Object.kinema_optimize_traces = BoolProperty(
+        name="Trace Before and After",
+        description=(
+            "Optimize Motion traces the job as it played before and as it plays after, in "
+            "place of the last pair, to compare in the viewport and the Graph Editor. Each "
+            "plays the job, which adds to the time Optimize takes"
+        ),
+        default=True,
+    )
 
 
 def unregister_props() -> None:
     del bpy.types.Object.kinema_avoid_obstacles
     del bpy.types.Object.kinema_keep_clear
+    del bpy.types.Object.kinema_optimize_traces
 
 
 classes = (KINEMA_OT_optimize_motion,)

@@ -1395,8 +1395,11 @@ class TestKeepingClear:
             log.clear()
             panel.KINEMA_PT_collision.draw(types.SimpleNamespace(layout=Layout()), bpy.context)
             drawn = {entry[2]: entry[3] for entry in log if entry[0] == "prop" and entry[1] == arm6}
-            assert set(drawn) == {"kinema_avoid_obstacles", "kinema_keep_clear"}
+            assert set(drawn) == {
+                "kinema_optimize_traces", "kinema_avoid_obstacles", "kinema_keep_clear"
+            }
             assert all(name in arm6.bl_rna.properties for name in drawn)
+            assert drawn["kinema_optimize_traces"].active
             assert drawn["kinema_avoid_obstacles"].active
             assert drawn["kinema_keep_clear"].active is avoid
             assert ("label", "Optimize Motion") in log
