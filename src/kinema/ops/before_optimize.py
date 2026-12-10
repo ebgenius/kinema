@@ -14,8 +14,9 @@ of the rig doesn't share it.
   the frame either side, each key as it was, handles and easing included. Every
   other key stays as it is, edited since or not: a gripper's, a held joint's,
   or any key outside those frames. Then it checks the job again, and drops the
-  copy. It writes only into the action Optimize wrote into, so not into a strip
-  of the user's being tweaked in the NLA editor.
+  copy. It writes only into the action and slot Optimize wrote into, so not
+  into a strip of the user's being tweaked in the NLA editor, even one showing
+  the job's action in a slot of its own.
 * **Play Before Optimize**, a toggle, plays the copy in place of the optimised
   job, and back. It changes which action plays and nothing else. With the job
   in the rig's active action, the copy becomes the active action, and the one
@@ -47,6 +48,9 @@ from .outcome import Outcome, reported
 PROP_KEPT = "kinema_kept_job"
 #: On the copy: the action Optimize wrote into, the only one Revert writes into.
 PROP_FROM = "kinema_kept_from"
+#: On the copy: the handle of the slot Optimize wrote into, the only one Revert
+#: writes into: a strip can show the same action in another.
+PROP_FROM_SLOT = "kinema_kept_from_slot"
 #: On the copy: the job's first and last frames, which Optimize wrote.
 PROP_FRAMES = "kinema_kept_frames"
 #: On the copy: the channels Optimize keyed, ``"<data path>|<index>"`` a line.
@@ -96,7 +100,10 @@ def keep(rig, first: int, last: int, channels) -> None:
     copy[PROP_CHANNELS] = "\n".join(f"{path}|{index}" for path, index in channels)
     copy[PROP_IK] = bool(rig.kinema_ik_enabled)
     # The copy's own slot, by handle: its identifier changes if it is renamed.
-    same = strips._same_slot(copy, getattr(anim, "action_slot", None))
+    written = getattr(anim, "action_slot", None)
+    if written is not None:
+        copy[PROP_FROM_SLOT] = written.handle
+    same = strips._same_slot(copy, written)
     if same is not None:
         copy[PROP_SLOT] = same.handle
     rig.kinema_before_optimize = copy
@@ -291,11 +298,21 @@ def _curves(action, slot):
 
 
 def _target(rig):
-    """The action Revert would write into: what :func:`strips.editing` makes active."""
+    """The action and slot Revert would write into: what :func:`strips.editing`
+    makes active. The slot is None where editing picks it, the job's own."""
     anim = rig.animation_data
     if anim is not None and anim.use_tweak_mode and not strips.tweaking(rig):
-        return anim.action
-    return strips.job_action(rig)
+        return anim.action, getattr(anim, "action_slot", None)
+    return strips.job_action(rig), strips._slot(rig)
+
+
+def _wrote_into(copy, action, slot) -> bool:
+    """Whether ``action``, in ``slot``, is where the Optimize ``copy`` was kept
+    from wrote. A slot of None isn't known yet, so doesn't count against it."""
+    if action is None or action != copy.get(PROP_FROM):
+        return False
+    handle = copy.get(PROP_FROM_SLOT)
+    return slot is None or handle is None or slot.handle == handle
 
 
 def revert(context, rig) -> Outcome:
@@ -316,11 +333,11 @@ def revert(context, rig) -> Outcome:
             "Motion to lay the job out, which drops what Optimize kept",
         )
     written = copy.get(PROP_FROM)
-    if written is None or _target(rig) != written:
+    if not _wrote_into(copy, *_target(rig)):
         return Outcome(
             False, "WARNING",
             f"Optimize wrote into '{written.name if written else 'an action now gone'}', "
-            "which isn't the one being edited: Done Editing Keys in the NLA editor, or "
+            "and that isn't what's being edited: Done Editing Keys in the NLA editor, or "
             "make it the robot's action again, then revert",
         )
     first, last = (int(frame) for frame in copy[PROP_FRAMES])
@@ -332,8 +349,14 @@ def revert(context, rig) -> Outcome:
     original = context.scene.frame_current
     with handlers.suspended(), strips.editing(rig, context):
         anim = rig.animation_data
-        destinations = _curves(anim.action, getattr(anim, "action_slot", None))
-        if anim.action != written or destinations is None or source is None:
+        slot = getattr(anim, "action_slot", None)
+        destinations = _curves(anim.action, slot)
+        # What editing made active, slot and all: a slot of None is a legacy action.
+        if (
+            not _wrote_into(copy, anim.action, slot)
+            or (slot is None and copy.get(PROP_FROM_SLOT) is not None)
+            or destinations is None or source is None
+        ):
             return Outcome(False, "ERROR", "The job's keys can't be matched with those kept")
         for path, index in _channels(copy):
             _put_back(destinations, source.find(path, index=index), path, index, first, last)

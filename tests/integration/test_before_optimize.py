@@ -99,6 +99,18 @@ def _keys(action):
     }
 
 
+def _keys_by_slot(action):
+    """Every key of a slotted ``action``, by slot and channel."""
+    return {
+        (bag.slot_handle, curve.data_path, curve.array_index): [
+            (tuple(p.co), tuple(p.handle_left), tuple(p.handle_right), p.interpolation)
+            for p in curve.keyframe_points
+        ]
+        for layer in action.layers for strip in layer.strips for bag in strip.channelbags
+        for curve in bag.fcurves
+    }
+
+
 def _job_action(modules, rig):
     return modules("ops.strips").job_action(rig)
 
@@ -305,6 +317,39 @@ class TestRevertingWhatsAround:
 
         assert bpy.ops.kinema.revert_optimize() == {"CANCELLED"}
         assert _keys(mine) == untouched
+        assert before.kept(arm6) == copy
+        anim.use_tweak_mode = False
+
+    def test_it_won_t_write_into_the_job_s_action_in_a_slot_of_yours(
+        self, arm6, builder, modules, before, layout
+    ):
+        """A strip of the user's showing the job's own action, in another slot."""
+        import bpy
+
+        _job(builder, arm6, TIGHT)
+        _optimize()
+        copy = before.kept(arm6)
+        anim = arm6.animation_data
+        job = _job_action(modules, arm6)
+        joint = builder.joint_bones(arm6)[1]
+        path = joint.path_from_id("rotation_euler")
+        slot = job.slots.new(id_type="OBJECT", name="mine")
+        curve = job.layers[0].strips[0].channelbag(slot, ensure=True).fcurves.new(path, index=1)
+        curve.keyframe_points.insert(FIRST, 0.3)
+        curve.keyframe_points.insert(LAST, 0.6)
+        track = anim.nla_tracks.new()
+        strip = track.strips.new("mine", FIRST, job)
+        strip.action_slot = slot
+        anim.nla_tracks.active = track
+        strip.select = True
+        anim.use_tweak_mode = True
+        assert anim.action == job and anim.action_slot == slot, (
+            "precondition: tweaking the job's action, in the user's slot"
+        )
+        untouched = _keys_by_slot(job)
+
+        assert bpy.ops.kinema.revert_optimize() == {"CANCELLED"}
+        assert _keys_by_slot(job) == untouched
         assert before.kept(arm6) == copy
         anim.use_tweak_mode = False
 
