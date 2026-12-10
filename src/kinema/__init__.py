@@ -17,6 +17,7 @@ import bpy
 from . import handlers, prefs, runtime
 from .ops import (
     attach,
+    before_optimize,
     collision,
     deferral,
     external_axes,
@@ -43,10 +44,10 @@ from .ui import axis_preview, collision_overlay, overlay, panel, tcp_preview
 # external_axes after the others: it builds on all of them. graph_editor,
 # whose panel sits in the Graph Editor rather than under Kinema's, has no
 # order to keep, and optimize only adds an operator to waypoints' panel, as
-# trace adds one and its list.
+# trace adds one and its list, and before_optimize two.
 _MODULES = (
     prefs, panel, import_dae, import_robot, locate, pose, tcp, ik, attach, collision, waypoints,
-    velocity, external_axes, graph_editor, optimize, trace, studio,
+    velocity, external_axes, graph_editor, optimize, before_optimize, trace, studio,
 )
 
 

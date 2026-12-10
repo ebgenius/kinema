@@ -994,6 +994,9 @@ class KINEMA_PT_motions(KinemaPanelBase, Panel):
             job.label(text="Optimizing motion... Esc to cancel", icon="SORTTIME")
         else:
             job.operator("kinema.optimize_motion", text="Optimize Motion", icon="IPO_EASE_IN_OUT")
+        from ..ops import before_optimize
+
+        before_optimize.draw(job, rig)
         # What live IK plays, as keys: with the job it is made of.
         actions.operator("kinema.bake_ik", text="Bake to Keyframes", icon="RENDER_ANIMATION")
         layout.operator("kinema.graph_editor", text="Graph Editor", icon="GRAPH")

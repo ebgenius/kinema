@@ -107,8 +107,8 @@ from ..rig.waypoints import (
 from ..solver import branches, manager, numpy_backend
 from ..solver.chain import chain_from_rig, mimic_rules
 from ..ui.panel import active_rig
+from . import before_optimize, references, strips, velocity
 from . import collision as collision_ops
-from . import references, strips, velocity
 from .ik import key_joint_value, own_fcurve_containers
 from .outcome import Outcome, reported
 from .pose import apply_joint_values, bone_matrices, joint_values
@@ -1314,7 +1314,10 @@ class KINEMA_OT_generate_motion(KinemaWaypointOperator):
 def generate_job(context, rig) -> Outcome:
     """Key ``rig`` through its motions in frame order, and check the job: what
     Generate Motion does. No keys are written where it is refused; the job is
-    caught up first all the same (see :func:`job_plan`)."""
+    caught up first all the same (see :func:`job_plan`). Play Before Optimize is
+    turned off first, and the job kept from before Optimize is dropped once
+    nothing is refused: a job generated again is a new job."""
+    before_optimize.play_optimized(rig)
     job, failed = _plan(rig)
     if job is None:
         return failed
@@ -1328,6 +1331,7 @@ def generate_job(context, rig) -> Outcome:
     ik_name = ik_bone_name(rig)
     # Only now, with nothing refused: a cancelled operator leaves no undo
     # step, so a change made before a refusal could not be taken back.
+    before_optimize.drop(rig)
     strips.retime(rig, job.retimes)
     # Stored as Update stores a pose, so the waypoint *is* where its marker
     # is: Go To restores it there, and the next generation starts from it.
@@ -2412,7 +2416,9 @@ class KINEMA_OT_check_motion(KinemaWaypointOperator):
 
 def check_motion(context, rig) -> Outcome:
     """Play ``rig``'s job through once, solving as playback does, and check each
-    move: what Check Motion does."""
+    move: what Check Motion does. The optimized job, with Play Before Optimize
+    turned off first."""
+    before_optimize.play_optimized(rig)
     job, failed = _plan(rig)
     if job is None:
         return failed

@@ -188,6 +188,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Measured on a KR10 R1100-2 with its own `joint_limits.yaml`: a job with joint 2 at three
     times its acceleration limit came back within every limit, solved in 0.2 s once
     compiled.
+  - **It keeps the job as it was** (#197), the latest only, in a copy of its action that
+    saving the file keeps. **Revert Optimize** puts back what Optimize wrote: the free
+    joints over the job's frames and live IK's switch. Every other key stays, edited since
+    or not. **Play Before Optimize** plays the copy in place of the optimized job, and back,
+    with the job in the active action or on NLA strips. Generate Motion drops the copy, and
+    every operator that writes or checks the job turns Play Before Optimize off first.
 - **Collision checking**, in a new Collision panel. The Motion Check measures how close the
   robot comes to the obstacles on every frame, and flags a link that hits one, with the frame.
   - **Fit Capsules** fits up to four capsules round each link's meshes: its collision meshes,
