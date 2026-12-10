@@ -389,6 +389,40 @@ class TestRevertingWhatsAround:
         assert not len(arm6.kinema_motion_check)
         assert _keys(_job_action(modules, arm6)) == generated
 
+    def test_free_handles_of_keys_either_side_keep_their_shape(
+        self, arm6, builder, modules, before, layout
+    ):
+        """Hand keys either side of the job, with free handles: putting keys back
+        between them doesn't reshape theirs."""
+        import bpy
+
+        _job(builder, arm6, TIGHT)
+        _optimize()
+        bone = builder.joint_bones(arm6)[1]
+        curve = modules("ops.ik").joint_curves(arm6)[bone.name]
+        for frame, value in ((FIRST - 10, 0.1), (LAST + 10, -0.2)):
+            point = curve.keyframe_points.insert(frame, value)
+            point.interpolation = "BEZIER"
+            point.handle_left_type = point.handle_right_type = "FREE"
+            point.handle_left = (frame - 2, value + 0.5)
+            point.handle_right = (frame + 2, value - 0.3)
+        curve.update()
+        outside = {
+            p.co[0]: (*p.handle_left, *p.handle_right)
+            for p in curve.keyframe_points if not FIRST <= p.co[0] <= LAST
+        }
+        assert len(outside) == 2, "precondition: one key either side"
+
+        assert "FINISHED" in bpy.ops.kinema.revert_optimize()
+        curve = modules("ops.ik").joint_curves(arm6)[bone.name]
+        after = {
+            p.co[0]: (*p.handle_left, *p.handle_right)
+            for p in curve.keyframe_points if not FIRST <= p.co[0] <= LAST
+        }
+        assert after.keys() == outside.keys()
+        for frame, handles in outside.items():
+            assert after[frame] == pytest.approx(handles, abs=1e-6), frame
+
     def test_a_job_it_can_t_measure_isn_t_reported_within_every_limit(
         self, arm6, builder, modules, before, monkeypatch
     ):
@@ -448,6 +482,65 @@ class TestPlayingBefore:
         assert arm6.kinema_ik_enabled
         _assert_same(_played(modules, builder, arm6), as_generated)
         assert "FINISHED" in bpy.ops.kinema.play_before_optimize()
+        assert not arm6.kinema_ik_enabled
+        _assert_same(_played(modules, builder, arm6), optimized)
+
+    def test_a_joint_the_kept_job_doesn_t_key_doesn_t_follow_the_optimized_one(
+        self, arm6, builder, modules, before, layout
+    ):
+        """Its curve removed after Generate, Optimize keys it: the job before
+        Optimize didn't move it, so while that plays it mustn't move."""
+        import bpy
+
+        ik = modules("ops.ik")
+        _job(builder, arm6, TIGHT)
+        bone = builder.joint_bones(arm6)[2]
+        # Live IK off, and nothing keying it: only curves move the joints.
+        switch = _switch_curve(builder, _job_action(modules, arm6))
+        curve = ik.joint_curves(arm6)[bone.name]
+        for container in ik.own_fcurve_containers(arm6):
+            for removed in (switch, curve):
+                if removed in list(container):
+                    container.remove(removed)
+        arm6.kinema_ik_enabled = False
+        assert bone.name not in ik.joint_curves(arm6), "precondition: nothing keys it"
+        _optimize()
+        assert bone.name in ik.joint_curves(arm6), "precondition: Optimize keyed it"
+        assert len({round(v[2], 9) for v in _played(modules, builder, arm6).values()}) > 1, (
+            "precondition: optimized, it moves"
+        )
+
+        assert "FINISHED" in bpy.ops.kinema.play_before_optimize()
+        played = _played(modules, builder, arm6)
+        assert len({round(v[2], 9) for v in played.values()}) == 1
+        assert "FINISHED" in bpy.ops.kinema.play_before_optimize()
+
+    def test_an_unkeyed_switch_is_set_back_when_the_copy_is_stopped_by_hand(
+        self, arm6, builder, modules, before, layout
+    ):
+        """The copy taken off by hand, not with the toggle: the next operator still
+        sets the switch back as Optimize left it, and unmutes the job's strips."""
+        import bpy
+
+        _job(builder, arm6, TIGHT)
+        switch = _switch_curve(builder, _job_action(modules, arm6))
+        for container in modules("ops.ik").own_fcurve_containers(arm6):
+            if switch in list(container):
+                container.remove(switch)
+        arm6.kinema_ik_enabled = True
+        _optimize()
+        assert not arm6.kinema_ik_enabled, "precondition: Optimize set it off"
+        optimized = _played(modules, builder, arm6)
+        assert "FINISHED" in bpy.ops.kinema.play_before_optimize()
+        assert arm6.kinema_ik_enabled, "precondition: on while the copy plays"
+        anim = arm6.animation_data
+        if layout == "NLA strips":
+            anim.nla_tracks.remove(before._track(arm6))
+        else:
+            anim.action = before.kept(arm6)[before.PROP_OVER]
+        assert not before.playing_before(arm6), "precondition: stopped by hand"
+
+        assert "FINISHED" in bpy.ops.kinema.check_motion()
         assert not arm6.kinema_ik_enabled
         _assert_same(_played(modules, builder, arm6), optimized)
 

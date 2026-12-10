@@ -23,7 +23,9 @@ of the rig doesn't share it.
   it replaced, in the slot it played, comes back when it is turned off; keys
   made by hand meanwhile go into the copy. With the job laid out as NLA strips,
   the copy plays on a track of its own above them, over the frames the job's
-  strips cover, which turning it off removes. Where nothing keys live IK's
+  strips cover, with the job's own tracks muted meanwhile, so that a joint the
+  copy doesn't key doesn't play the optimised job's curve from underneath.
+  Turning it off removes the track and unmutes them. Where nothing keys live IK's
   switch, the switch is set as it was before Optimize while the copy plays, and
   as Optimize left it afterwards.
 
@@ -67,6 +69,9 @@ PROP_OVER_SLOT = "kinema_kept_over_slot"
 #: On the copy, while it plays with live IK's switch set as it was before: the
 #: switch as Optimize left it, to set back.
 PROP_IK_OVER = "kinema_kept_ik_over"
+#: On the copy, while it plays over a job laid out as strips: the names of the
+#: job's tracks it muted, a line each, to unmute.
+PROP_MUTED = "kinema_kept_muted"
 #: The track the copy plays on, over a job laid out as strips.
 TRACK = "Kinema Before Optimize"
 #: How near a key must be to a boundary frame to be the one Optimize keyed there.
@@ -193,6 +198,11 @@ def play_before(rig) -> Outcome:
         low, high = strips._reach(copy)
         strip = strips._new_strip(track, TRACK, low, high, copy, slot)
         strip.extrapolation = "HOLD"
+        # Alone: a channel the copy doesn't key mustn't play the optimised job's.
+        quiet = [job for job in strips._job_tracks(rig) if not job.mute]
+        for job in quiet:
+            job.mute = True
+        copy[PROP_MUTED] = "\n".join(job.name for job in quiet)
     else:
         copy[PROP_OVER] = anim.action
         playing = getattr(anim, "action_slot", None)
@@ -206,6 +216,20 @@ def play_before(rig) -> Outcome:
         copy[PROP_IK_OVER] = bool(rig.kinema_ik_enabled)
         rig.kinema_ik_enabled = bool(copy.get(PROP_IK, True))
     return Outcome(True, "INFO", f"Playing '{copy.name}' in place of the optimized job")
+
+
+def _relink(anim) -> None:
+    """Have Blender work out again what the rig's animation depends on.
+
+    A rig played with every track muted isn't animated as far as Blender knows,
+    and unmuting a track from Python, or tagging the rig, doesn't change that:
+    it plays one pose on every frame. A change to the NLA's tracks does, so one
+    is added and removed, the active track kept.
+    """
+    active = anim.nla_tracks.active
+    anim.nla_tracks.remove(anim.nla_tracks.new())
+    if active is not None:
+        anim.nla_tracks.active = active
 
 
 def play_optimized(rig) -> bool:
@@ -226,9 +250,19 @@ def play_optimized(rig) -> bool:
         if same is not None and getattr(anim, "action_slot", None) != same:
             anim.action_slot = same
         was = True
-    if was and PROP_IK_OVER in copy:
+    # What it changed besides, set back even where the copy was taken off by hand.
+    if PROP_IK_OVER in copy:
         rig.kinema_ik_enabled = bool(copy[PROP_IK_OVER])
-    for prop in (PROP_OVER, PROP_OVER_SLOT, PROP_IK_OVER):
+    if PROP_MUTED in copy:
+        muted = set(copy[PROP_MUTED].splitlines())
+        for job in strips._job_tracks(rig):
+            if job.name in muted:
+                job.mute = False
+        if track is None:
+            # Its track taken off by hand, and the rig played since, with every
+            # track of the job muted: see _relink.
+            _relink(anim)
+    for prop in (PROP_OVER, PROP_OVER_SLOT, PROP_IK_OVER, PROP_MUTED):
         if prop in copy:
             del copy[prop]
     return was
@@ -242,10 +276,10 @@ def _channels(copy) -> list[tuple[str, int]]:
     ]
 
 
-def _copy_key(curve, point) -> None:
-    """Key ``curve`` as ``point`` is keyed: its value, handles, interpolation and
-    easing, with what a Back or Elastic easing is shaped by."""
-    added = curve.keyframe_points.insert(point.co[0], point.co[1], options={"FAST"})
+def _copy_key(added, point) -> None:
+    """Make the new key ``added`` as ``point`` is: its frame, value, handles,
+    interpolation and easing, with what a Back or Elastic easing is shaped by."""
+    added.co = point.co
     added.interpolation = point.interpolation
     added.easing = point.easing
     added.back = point.back
@@ -277,8 +311,13 @@ def _put_back(destinations, source, path: str, index: int, first, last, edges=()
     if points and curve is None:
         group = source.group.name if source.group is not None else ""
         curve = destinations.new(path, index=index, group_name=group)
-    for point in points:
-        _copy_key(curve, point)
+    if points:
+        # Added, not inserted: inserting reshapes the keys either side to keep the
+        # curve's shape, free handles and all.
+        start = len(curve.keyframe_points)
+        curve.keyframe_points.add(len(points))
+        for added, point in zip(list(curve.keyframe_points)[start:], points, strict=True):
+            _copy_key(added, point)
     if curve is None:
         return
     if not len(curve.keyframe_points):

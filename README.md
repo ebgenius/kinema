@@ -418,7 +418,9 @@ robot keeps it. Two buttons under Optimize Motion use it:
 - **Revert Optimize** puts back what Optimize wrote: the free joints' keys over the job's
   frames, and live IK's switch over them and a frame either side. Every other key stays as
   it is, edited since or not, such as a gripper's or a key past the job's end. Then it
-  checks the job again and removes the copy. It writes only into the action and slot
+  checks the job again and removes the copy. A job that no longer plans, such as one with
+  a waypoint gone or motions overlapping, is still reverted, with a warning that it wasn't
+  checked and why. It writes only into the action and slot
   Optimize wrote into, so not into a strip of yours being tweaked in the NLA editor, even
   one showing the job's action in a slot of its own. Ctrl+Z does the same only while
   Optimize is the latest step.
@@ -426,8 +428,9 @@ robot keeps it. Two buttons under Optimize Motion use it:
   eye, clearances included, and pressed again plays the optimized job exactly as before.
   It changes which keys play and nothing else: with the job in the robot's active action,
   the copy becomes the active action, so keys made by hand meanwhile go into it. With the
-  job on NLA strips, the copy plays on a *Kinema Before Optimize* track above them, which
-  needs the robot's NLA on and no track soloed. Where nothing keys live IK's switch, it is
+  job on NLA strips, the copy plays on a *Kinema Before Optimize* track above them, with
+  the job's own tracks muted meanwhile, which needs the robot's NLA on and no track
+  soloed. Where nothing keys live IK's switch, it is
   set as it was before Optimize while the copy plays.
 - Generate, Check and Optimize Motion, Bake IK to Keyframes and Revert Optimize turn Play
   Before Optimize off first, so they work on the optimized job. Trace Tool and Graph
