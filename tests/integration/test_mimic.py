@@ -120,7 +120,9 @@ class TestNotAControl:
 
     def test_the_tool_stays_on_the_arms_tool0(self, gripper, builder):
         tool = gripper.pose.bones[builder.tool_bone_name(gripper)]
-        assert tool.parent.name == "lift"
+        # Through the arm's Flange (#162), on the arm's last joint.
+        assert tool.parent.name == builder.FLANGE_BONE
+        assert tool.parent.parent.name == "lift"
         np.testing.assert_allclose(np.array(tool.bone.head_local), [0.0, 0.0, 0.4], atol=1e-6)
 
 

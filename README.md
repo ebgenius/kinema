@@ -813,7 +813,8 @@ rides, a turntable under it, a positioner holding the part, a spindle on its fla
   just fills in the fields below, and any of them can still be changed.
 - **Mount:**
   - *Under the Robot*: the robot rides it.
-  - *On the Tool*: it rides the flange and carries the tool bone.
+  - *On the Tool*: it rides the flange, the Flange bone where the rig has one, and carries
+    the tool bone.
   - *Standalone*: it stands beside the robot and carries nothing until you attach a part to
     it in the **Bones** panel.
 - **Motion and direction:** linear or rotary, along or about ±X, ±Y or ±Z of the axis's base
@@ -895,8 +896,8 @@ driver reads, with a chain of mimics folded down to that joint.
 
 ## Where the tool frame sits
 
-The **Tool Centre Point** panel places the tool bone on a joint bone and offsets it from
-there. **Edit Tool…** opens a dialog for it that previews before anything moves:
+The **Tool Centre Point** panel places the tool bone on the **Flange** bone, or on a joint
+bone, and offsets it from there. **Edit Tool…** opens a dialog for it that previews before anything moves:
 
 - **Offset:** type a location and rotation, as the panel's fields take them.
 - **3D Cursor:** the tool bone goes where the cursor is. Snap the cursor to a vertex of the
@@ -936,15 +937,25 @@ Industrial descriptions usually define the flange twice, as ROS-Industrial's REP
 - `flange`, with X out of it.
 
 Kinema uses `tool0`. Where there's only a `flange`, it turns it so Z points out of the face,
-as `tool0` would. A fresh import puts the tool bone there, with zero offsets and the
-approach axis out of the flange. The panel names the frame, for example *From the mounting
-flange (tool0)*.
+as `tool0` would.
 
-A joint with no flange measures from its own **link frame**. The importer then puts the tool
-bone on the description's deepest link and seeds the distance to it into the offset, since
-fixed joints get no bone and nothing else on the rig would show it. Rigs built before Kinema
-recorded the flange keep measuring from the link frame too, so their offsets keep the
-meaning they were typed with. Reimport to measure from the flange.
+**The Flange bone shows it.** A fresh import puts a **Flange** bone there, on the last joint,
+drawn as a disc in the flange face with a line out of it along Z and a tick for X. The tool
+bone rides it, with zero offsets and the approach axis out of the flange, and the panel
+names the frame: *From the Flange (tool0)*. The Flange is fixed to its joint, is shown and
+hidden with the tool bone in the *Tool* bone collection, and has a row in the **Bones**
+panel, so tool geometry can hang off it. It is not a joint: the Joints panel, IK, waypoints
+and the Motion Check leave it out. An external axis on the tool mounts on it. With the tool
+bone put on a joint bone instead, its offset is measured from that joint's flange, as
+before, and the panel says *From the mounting flange (tool0)*.
+
+A joint with no flange measures from its own **link frame**, and the Flange bone sits there.
+The importer then puts the tool bone on the description's deepest link and seeds the
+distance to it into the offset, since fixed joints get no bone and nothing else on the rig
+would show it. Rigs built before the Flange bone have none: their tool bone stays on its
+joint, and offsets keep the meaning they were typed with. Rigs built before Kinema recorded
+the flange keep measuring from the link frame too. Reimport to get the Flange bone and
+measure from the flange.
 
 Bone axes are not tool axes and cannot be: a bone's +Y always runs head to tail. Kinema rides
 the tool frame on the marker permuted — tool Z on the bone's Y — and reports the tool frame,

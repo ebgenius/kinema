@@ -122,7 +122,7 @@ class Tool:
     #: The link it is measured from: the mounting flange, ``tool0``, where the
     #: description has one.
     link: str
-    #: The joint bone it rides.
+    #: The bone it rides: the Flange, or on a rig built before it, a joint bone.
     parent: str
     #: Where it sits from that link, in metres, and turned, as roll, pitch and
     #: yaw in radians: the numbers a URDF ``<origin>`` gives for the same tool.

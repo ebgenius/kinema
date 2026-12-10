@@ -346,8 +346,8 @@ class TestEditTcp:
     @pytest.mark.parametrize(
         ("fields", "complaint"),
         [
-            ({"parent": "", "source": "OFFSET"}, "Pick the joint"),
-            ({"parent": "Root", "source": "OFFSET"}, "not a joint bone"),
+            ({"parent": "", "source": "OFFSET"}, "Pick the bone"),
+            ({"parent": "Root", "source": "OFFSET"}, "neither a joint bone nor the Flange"),
             ({"parent": "joint6", "source": "OBJECT", "object_name": ""}, "Pick the object"),
         ],
     )

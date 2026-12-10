@@ -1050,8 +1050,12 @@ class TestKeepingClear:
         assert _waypoint_error_mm(modules, arm6) < 0.01
 
     def test_the_second_start_doesn_t_end_settled_on_its_schedule(self, arm6, builder, modules):
-        """The crate 60 mm higher at 20 mm, where the second start's first pass,
+        """The crate 55 mm higher at 20 mm, where the second start's first pass,
         at the schedule's 0.2, ends on jaxls's cost or gradient rule.
+
+        Whether it does is sensitive: rounding of 1e-7 in the tool's rest frame
+        flips it at 60 and 65 mm. 50 to 58 mm hold with the Tool on a joint and
+        on the Flange alike.
 
         That settles the problem at 0.2, not the one each pass is judged by, so
         the start goes on, as it would after any pass that stopped short and
@@ -1063,7 +1067,7 @@ class TestKeepingClear:
         optimize = modules("ops.optimize")
         trajectory = modules("solver.trajectory")
         _job(builder, arm6, ROOMY)
-        _in_the_way(builder, modules, arm6, up=0.06, size=CRATE)
+        _in_the_way(builder, modules, arm6, up=0.055, size=CRATE)
         arm6.kinema_keep_clear = 0.02
         job = optimize.prepare(bpy.context, arm6)
         optimize.dispatch(job)

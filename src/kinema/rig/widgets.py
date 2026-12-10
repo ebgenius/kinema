@@ -141,6 +141,24 @@ def _tcp_widget() -> bpy.types.Object:
     return _make_widget("tcp-axes", vertices, edges)
 
 
+def _flange_widget() -> bpy.types.Object:
+    """The mounting flange: a disc in its face, and a short line out of it.
+
+    In bone space, as the Tool's (``builder.BONE_TO_TOOL``): the flange's Z, out
+    of the face, is the bone's +Y, so the face is the bone's XZ plane. A tick on
+    the bone's +Z marks the flange's X, so it reads turned as well as placed. No
+    arrowhead, and no Y: it marks where a tool goes, not a tool.
+    """
+    vertices, edges = _ring(0.45, 0.0, segments=32)
+    out = len(vertices)
+    vertices += [(0.0, 0.0, 0.0), (0.0, 0.6, 0.0)]
+    edges.append((out, out + 1))
+    tick = len(vertices)
+    vertices += [(0.0, 0.0, 0.45), (0.0, 0.0, 0.62)]
+    edges.append((tick, tick + 1))
+    return _make_widget("flange", vertices, edges)
+
+
 def _ik_target_widget() -> bpy.types.Object:
     """A cube outline: the movable IK goal (populated in M5)."""
     s = 0.35
@@ -189,6 +207,7 @@ def ensure_widgets() -> dict[str, bpy.types.Object]:
         "prismatic": _prismatic_widget(),
         "root": _root_widget(),
         "tcp": _tcp_widget(),
+        "flange": _flange_widget(),
         "ik_target": _ik_target_widget(),
         "swivel": _swivel_widget(),
     }

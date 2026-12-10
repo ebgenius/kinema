@@ -198,7 +198,9 @@ class TestTools:
         (tool,) = api.tools(arm6)
         assert tool.name in arm6.pose.bones
         assert tool.link == "tool"
-        assert tool.parent == api.joints(arm6)[-1].bone
+        # The Flange (#162), on the last joint.
+        assert tool.parent == "Flange"
+        assert arm6.pose.bones[tool.parent].parent.name == api.joints(arm6)[-1].bone
         arm6.kinema_tcp_offset = (0.01, 0.02, 0.03)
         bpy.context.view_layer.update()
         np.testing.assert_allclose(api.tools(arm6)[0].offset, (0.01, 0.02, 0.03), atol=1e-6)

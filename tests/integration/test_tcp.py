@@ -44,7 +44,8 @@ def rig(addon, builder, fixture_dir, clean_scene):
 
 
 def _flange(rig, builder):
-    """The joint bone the TCP rides on a freshly imported rig."""
+    """The bone the TCP rides on a freshly imported rig: the Flange (#162), whose
+    zero, ``tool_zero_frame``, is the last joint's link frame on arm6."""
     return rig.data.bones[builder.TCP_BONE].parent.name
 
 
@@ -250,7 +251,7 @@ class TestOrientation:
         sits behind fixed joints from the last actuated one, so its origin is
         offset from the flange -- that distance is what the tool offset holds.
         """
-        link = builder.link_frame_of(rig.data.bones[_flange(rig, builder)])
+        link = builder.tool_zero_frame(rig.data.bones[_flange(rig, builder)])
         assert link is not None
         tool = _tool_frame(rig, builder)
         for column in range(3):
@@ -307,7 +308,7 @@ class TestToolOffset:
         from mathutils import Vector
 
         flange = _flange(rig, builder)
-        link = builder.link_frame_of(rig.data.bones[flange]).copy()
+        link = builder.tool_zero_frame(rig.data.bones[flange]).copy()
 
         rig.kinema_tcp_offset = (0.0, 0.0, 0.15)
         assert bpy.ops.kinema.set_tcp(bone=flange) == {"FINISHED"}
@@ -323,7 +324,7 @@ class TestToolOffset:
         from mathutils import Euler
 
         flange = _flange(rig, builder)
-        link = builder.link_frame_of(rig.data.bones[flange]).copy()
+        link = builder.tool_zero_frame(rig.data.bones[flange]).copy()
 
         rpy = (0.0, math.pi / 2.0, 0.0)
         # Translation zeroed, so this is about the rotation alone -- the rig
@@ -343,7 +344,7 @@ class TestToolOffset:
         rig.kinema_tcp_rpy = (0.0, 0.0, 0.0)
         bpy.ops.kinema.set_tcp(bone=flange)
 
-        link = builder.link_frame_of(rig.data.bones[flange])
+        link = builder.tool_zero_frame(rig.data.bones[flange])
         assert _close(_tool_frame(rig, builder), link, tol=1e-5)
 
     def test_the_importer_records_the_fixed_joint_distance(self, rig, builder):
@@ -352,7 +353,7 @@ class TestToolOffset:
         Fixed joints get no bone, so that distance is invisible on the rig. The
         seeded offset is what puts it in front of the user.
         """
-        flange = builder.link_frame_of(rig.data.bones[_flange(rig, builder)])
+        flange = builder.tool_zero_frame(rig.data.bones[_flange(rig, builder)])
         expected = flange.inverted_safe() @ _tool_frame(rig, builder)
 
         assert (
@@ -374,7 +375,7 @@ class TestToolOffset:
         assert tuple(rig.kinema_tcp_offset) == (0.0, 0.0, 0.0)
         assert tuple(rig.kinema_tcp_rpy) == (0.0, 0.0, 0.0)
 
-        link = builder.link_frame_of(rig.data.bones[flange])
+        link = builder.tool_zero_frame(rig.data.bones[flange])
         assert _close(_tool_frame(rig, builder), link, tol=1e-5)
 
     def test_ik_still_reaches_an_offset_tcp(self, rig, builder, handlers):
