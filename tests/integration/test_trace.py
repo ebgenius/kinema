@@ -8,7 +8,12 @@ The claims worth holding onto:
 - every joint's value is playback's on every frame, and its speed and
   acceleration agree with it, in radians or, for a prismatic joint, metres;
 - it keeps its keys and its path when the job changes;
-- each trace has its own colour, and removing one removes its empty and its keys.
+- each trace has its own colour, and removing one removes its empty and its keys;
+- Optimize Motion, with Trace Before and After on, leaves one trace of the job as
+  it played before and one as it plays after, and the next replaces them in
+  place, their colours and places kept, with traces made by hand left alone;
+- with it off, or with Optimize refused, abandoned or writing nothing because the
+  job changed meanwhile, no trace is added or replaced.
 
 The job is ``test_optimize``'s: arm6 at 30 fps, Joint, Joint, Linear, Joint over
 frames 1, 61, 121 and 166, every joint at 1.5 rad/s and 6 rad/s².
@@ -24,7 +29,7 @@ import pytest
 
 from ..conftest import requires_bpy
 from . import test_optimize
-from .test_optimize import TIGHT, _job
+from .test_optimize import TIGHT, _job, _operator, _retime
 from .test_sidebar import _drawn
 
 # test_optimize's fixtures, under their own names: its arm6, limited as its jobs need.
@@ -532,6 +537,141 @@ class TestTracing:
         assert entering["b"] > 5.0 and entering["a"] < 0.5, entering
         assert peak["b"] > 6.0 > peak["a"], peak
 
+
+
+def _pair(trace, rig):
+    """Optimize Motion's traces of ``rig``, by side; the test fails on two of a side."""
+    import bpy
+
+    found = {}
+    for obj in trace.traces_of(bpy.context.scene, rig):
+        side = obj.get(trace.PROP_OPTIMIZE)
+        if side is not None:
+            assert side not in found, f"two {side} traces"
+            found[side] = obj
+    return found
+
+
+def _as_it_is(trace, rig):
+    """Every trace of ``rig``: which empty, its name, number, colour and keys."""
+    import bpy
+
+    return [
+        (obj.as_pointer(), obj.name, obj[trace.PROP_INDEX], tuple(obj.kinema_trace_colour),
+         [_keys(obj, "location", i) for i in range(3)])
+        for obj in trace.traces_of(bpy.context.scene, rig)
+    ]
+
+
+class TestOptimizeTraces:
+    """Trace Before and After: Optimize Motion traces the job itself."""
+
+    def test_it_leaves_one_pair_and_the_next_replaces_it_in_place(self, job, builder, trace):
+        import bpy
+
+        hand = _traced(trace, job)
+        made_by_hand = _as_it_is(trace, job)
+        assert job.kinema_optimize_traces, "on by default"
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        pair = _pair(trace, job)
+        assert set(pair) == {trace.BEFORE, trace.AFTER}
+        assert pair[trace.BEFORE].name == f"{job.name}.Before Optimize"
+        assert pair[trace.AFTER].name == f"{job.name}.After Optimize"
+        assert len(trace.traces_of(bpy.context.scene, job)) == 3
+
+        # Before is the job as it played before: as the trace made by hand then,
+        # which covers the same frames, the job's.
+        before, after = pair[trace.BEFORE], pair[trace.AFTER]
+        for path, count in (("location", 3), ("rotation_quaternion", 4), ('["Speed"]', 1)):
+            for i in range(count):
+                assert _keys(before, path, i) == pytest.approx(_keys(hand, path, i)), path
+        joint = builder.joint_bones(job)[1].bone[builder.PROP_JOINT_NAME]
+        angle = f'["{joint} Angle"]'
+        assert _keys(before, angle) == pytest.approx(_keys(hand, angle))
+        assert min(_keys(after, '["Speed"]')) == TIGHT[0]
+        assert max(_keys(after, '["Speed"]')) == TIGHT[-1]
+        # After is the optimized job as it plays.
+        _assert_matches_playback(builder, job, after)
+        was, now = _keys(before, angle), _keys(after, angle)
+        assert max(abs(was[f] - now[f]) for f in was) > 1e-3, "precondition: optimizing changed it"
+
+        # Recoloured by hand, then optimized again: one pair still, where it was.
+        before.kinema_trace_colour = (0.2, 0.3, 0.4)
+        places = {side: obj[trace.PROP_INDEX] for side, obj in pair.items()}
+        colours = {side: tuple(obj.kinema_trace_colour) for side, obj in pair.items()}
+        assert colours[trace.BEFORE] != colours[trace.AFTER]
+        # And copied with Duplicate, which copies what marks it as After.
+        copy = after.copy()
+        bpy.context.scene.collection.objects.link(copy)
+        assert copy.get(trace.PROP_OPTIMIZE) == trace.AFTER
+        assert len(trace.traces_of(bpy.context.scene, job)) == 4
+        assert "FINISHED" in bpy.ops.kinema.generate_motion()
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        again = _pair(trace, job)
+        assert set(again) == {trace.BEFORE, trace.AFTER}
+        assert len(trace.traces_of(bpy.context.scene, job)) == 3
+        assert {side: obj[trace.PROP_INDEX] for side, obj in again.items()} == places
+        assert {
+            side: tuple(obj.kinema_trace_colour) for side, obj in again.items()
+        } == pytest.approx(colours)
+        assert again[trace.BEFORE].name == f"{job.name}.Before Optimize"
+        assert tuple(again[trace.BEFORE].motion_path.color) == pytest.approx((0.2, 0.3, 0.4))
+        # The trace made by hand is as it was.
+        assert [entry for entry in _as_it_is(trace, job) if entry[0] == hand.as_pointer()] == (
+            made_by_hand
+        )
+
+    def test_the_report_says_how_long_tracing_took(self, job, addon):
+        import bpy
+
+        optimize = importlib.import_module(f"{addon.__name__}.ops.optimize")
+        solving = optimize.prepare(bpy.context, job)
+        optimize.dispatch(solving)
+        written, _, message = optimize.finish(bpy.context, solving)
+        assert written
+        assert "; traced before and after (" in message
+
+    def test_off_it_traces_nothing(self, job, trace):
+        import bpy
+
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        kept = _as_it_is(trace, job)
+        assert len(kept) == 2, "precondition: a pair to keep"
+        job.kinema_optimize_traces = False
+        assert "FINISHED" in bpy.ops.kinema.generate_motion()
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        assert _as_it_is(trace, job) == kept
+
+    @pytest.mark.parametrize("ends", ["refused", "abandoned", "stale"])
+    def test_an_optimize_that_writes_nothing_traces_nothing(self, job, trace, addon, ends):
+        import bpy
+
+        optimize = importlib.import_module(f"{addon.__name__}.ops.optimize")
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        assert "FINISHED" in bpy.ops.kinema.generate_motion()
+        kept = _as_it_is(trace, job)
+        assert len(kept) == 2, "precondition: a pair to keep"
+        objects = set(bpy.data.objects)
+
+        if ends == "refused":
+            _retime(job, job.kinema_waypoints[1], 70)
+            with pytest.raises(RuntimeError, match="Generate Motion again"):
+                bpy.ops.kinema.optimize_motion()
+        elif ends == "abandoned":
+            running = _operator(optimize, optimize.prepare(bpy.context, job), [])
+            assert running._job.before is not None, "precondition: traced before"
+            escape = type("Event", (), {"type": "ESC", "value": "PRESS"})()
+            modal = optimize.KINEMA_OT_optimize_motion.modal
+            assert modal(running, bpy.context, escape) == {"CANCELLED"}
+        else:
+            solving = optimize.prepare(bpy.context, job)
+            assert solving.before is not None, "precondition: traced before"
+            optimize.dispatch(solving)
+            bpy.context.scene.render.fps = 24
+            assert not optimize.finish(bpy.context, solving)[0]
+
+        assert set(bpy.data.objects) == objects
+        assert _as_it_is(trace, job) == kept
 
 
 def test_the_motions_panel_offers_the_button_and_lists_the_rigs_traces(job, trace, addon):

@@ -23,12 +23,22 @@ its keys and its path when the rig, the job or the robot's placement changes.
 Several sit side by side, each its own colour, listed under the button with the
 rig they trace; removing one removes its empty and its keys.
 
+**Optimize Motion traces the job too,** with Trace Before and After on: the job
+as it played before, once Optimize's checks have passed, and as it plays after,
+over the job's own frames. They are kept as *Before Optimize* and *After
+Optimize* only once the keys are written, and the next Optimize replaces them in
+place, each keeping its colour and its place in the list. Traces made with
+Trace Tool are left alone.
+
 Over the scene's frame range, or its preview range when that is on, as playback
 plays them: a frame either side is played too, since a rate is measured from a
 frame's neighbours.
 """
 
 from __future__ import annotations
+
+import time
+from dataclasses import dataclass
 
 import bpy
 import numpy as np
@@ -56,6 +66,10 @@ MARKER_SCALE = 0.08
 #: Each trace's number among its rig's; marks the empty as a trace whether or not
 #: its rig is still there.
 PROP_INDEX = "kinema_trace_index"
+#: Which of Optimize Motion's pair a trace is, :data:`BEFORE` or :data:`AFTER`;
+#: a trace made with Trace Tool has none.
+PROP_OPTIMIZE = "kinema_trace_optimize"
+BEFORE, AFTER = "Before", "After"
 
 
 def frames(scene) -> tuple[int, int]:
@@ -161,6 +175,36 @@ def traces_of(scene, rig) -> list:
     return sorted(found, key=lambda obj: obj.get(PROP_INDEX, 0))
 
 
+@dataclass
+class Traced:
+    """What a trace keys, measured and not yet kept: see :func:`measure`."""
+
+    first: int
+    last: int
+    #: The tool's pose on each frame from ``first - 1`` to ``last + 1``.
+    poses: list
+    #: The tool's rates, by property name, on each frame from ``first`` to ``last``.
+    rates: dict
+    #: The joints' properties, as :func:`_joints_measured` gives them.
+    joints: list
+    #: How long playing the frames took.
+    seconds: float
+
+
+def measure(context, rig, first: int, last: int) -> Traced:
+    """Play ``rig`` from ``first`` to ``last``, and a frame either side, and
+    measure what a trace keys. Changes nothing: the scene is left at its frame."""
+    scene = context.scene
+    started = time.perf_counter()
+    values = []
+    poses = tool_poses(context, rig, first - 1, last + 1, joints=values)
+    fps = scene.render.fps / scene.render.fps_base
+    return Traced(
+        first, last, poses, rates_of.rates(poses, fps), _joints_measured(rig, values, fps),
+        time.perf_counter() - started,
+    )
+
+
 def trace_tool(context, rig) -> Outcome:
     """Trace ``rig``'s tool over the frames playback plays: what Trace Tool does."""
     scene = context.scene
@@ -169,30 +213,69 @@ def trace_tool(context, rig) -> Outcome:
     first, last = frames(scene)
     if last <= first:
         return Outcome(False, "ERROR", "A trace needs at least two frames to measure")
-    values = []
-    poses = tool_poses(context, rig, first - 1, last + 1, joints=values)
-    fps = scene.render.fps / scene.render.fps_base
-    measured = rates_of.rates(poses, fps)
-    joints = _joints_measured(rig, values, fps)
+    empty = keep(context, rig, measure(context, rig, first, last))
+    return Outcome(
+        True, "INFO", f"Traced '{rig.name}' over frames {first}-{last} as '{empty.name}'"
+    )
 
-    index = 1 + max((obj.get(PROP_INDEX, 0) for obj in traces_of(scene, rig)), default=0)
-    colour = COLOURS[(index - 1) % len(COLOURS)]
-    empty = bpy.data.objects.new(f"{rig.name}.Trace {index}", None)
+
+def keep(context, rig, traced: Traced, side: str | None = None, index=None, colour=None):
+    """``traced`` kept as a trace of ``rig``: its empty, keyed and with its path.
+
+    A trace made with Trace Tool is numbered after the rig's others, and takes
+    the colour its number comes to. One of Optimize Motion's pair is named for
+    ``side``, and takes ``index`` and ``colour``, where the one it replaces had
+    them.
+    """
+    if index is None:
+        index = next_index(context.scene, rig)
+    if colour is None:
+        colour = COLOURS[(index - 1) % len(COLOURS)]
+    name = f"{rig.name}.{side} Optimize" if side else f"{rig.name}.Trace {index}"
+    empty = bpy.data.objects.new(name, None)
     empty.empty_display_type = "ARROWS"
     extent = max(rig.dimensions) if any(rig.dimensions) else 1.0
     empty.empty_display_size = max(extent * MARKER_SCALE, 0.01)
     empty.rotation_mode = "QUATERNION"
     empty.kinema_trace_of = rig
     empty[PROP_INDEX] = index
+    if side:
+        empty[PROP_OPTIMIZE] = side
     _collection(context.view_layer, rig).objects.link(empty)
 
-    _key(empty, first, poses[1:-1], measured, joints)
-    _path(context, empty, first, last)
+    _key(empty, traced.first, traced.poses[1:-1], traced.rates, traced.joints)
+    _path(context, empty, traced.first, traced.last)
     # Its update colours the empty and both sides of its path.
     empty.kinema_trace_colour = colour
-    return Outcome(
-        True, "INFO", f"Traced '{rig.name}' over frames {first}-{last} as '{empty.name}'"
-    )
+    return empty
+
+
+def next_index(scene, rig) -> int:
+    return 1 + max((obj.get(PROP_INDEX, 0) for obj in traces_of(scene, rig)), default=0)
+
+
+def keep_optimized(context, rig, before: Traced, after: Traced) -> list:
+    """Optimize Motion's pair of traces of ``rig``, in place of the last pair.
+
+    Each replaces the one on its side, taking its number and its colour, so the
+    pair stays where it was in the list, in the colours it had. Traces made with
+    Trace Tool are left alone. Returns the two empties.
+    """
+    found = traces_of(context.scene, rig)
+    # All of each side's: a copy of one, made with Duplicate, is marked as it is.
+    # Sorted out first, since a removed empty can't be asked its side.
+    sides = {side: [obj for obj in found if obj.get(PROP_OPTIMIZE) == side]
+             for side in (BEFORE, AFTER)}
+    kept = []
+    for side, traced in ((BEFORE, before), (AFTER, after)):
+        old = sides[side]
+        index = colour = None
+        if old:
+            index, colour = old[0][PROP_INDEX], tuple(old[0].kinema_trace_colour)
+        for obj in old:
+            remove_trace(obj)
+        kept.append(keep(context, rig, traced, side, index, colour))
+    return kept
 
 
 def _joints_measured(rig, values, fps: float) -> list:

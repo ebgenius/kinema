@@ -437,6 +437,15 @@ quaternion rotations that turn smoothly where Euler angles would jump.
   and its path when the job or the robot changes. Trace again for another, in the next
   colour. The Motions panel lists the robot's traces, to rename them, change their colour or
   remove them, which deletes the empty and its keys.
+- **Before and after Optimize.** With **Trace Before and After** on, in the Collision
+  panel's Optimize Motion settings and on unless changed, Optimize Motion traces the job
+  itself, over the job's frames: as it played before, once Optimize's checks have passed,
+  and as it plays after. It keeps them as *Before Optimize* and *After Optimize* once the
+  new keys are written. The next Optimize replaces both, each where it was in the list
+  and in its colour, so they don't pile up. A refused Optimize, one abandoned with Esc, or
+  one that writes nothing because the job changed meanwhile adds or replaces none, and
+  traces made with Trace Tool are left alone. Each plays the job with live IK, which the
+  report counts: 0.2 s for the two on arm6's 166-frame job in the tests.
 
 On arm6 in the tests, optimizing leaves the linear move at its steady 0.129 m/s. The tool
 still enters and leaves the line at full speed, but changes speed there much less hard: 0.35

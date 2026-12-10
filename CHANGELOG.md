@@ -53,6 +53,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   Traces keep their keys when the job changes. The panel lists them, and removing one
   deletes its empty. It can also go on the quick bar.
+
+  **Optimize Motion traces the job before and after** (#196), with **Trace Before and
+  After** on, in the Collision panel and on by default. The pair is kept once the new keys
+  are written, and the next Optimize replaces it in place, colours kept; an Optimize that
+  writes nothing adds or replaces no trace.
 - **Mimic joints move** (#104). A URDF `<mimic>` joint, such as a parallel gripper's
   second finger, now gets a bone, and its link's meshes ride on it. A driver moves it from
   the joint its `<mimic>` names (`multiplier * value + offset`), so it is right in FK, IK,
