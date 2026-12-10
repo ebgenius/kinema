@@ -515,11 +515,13 @@ class TestPlayingBefore:
         assert len({round(v[2], 9) for v in played.values()}) == 1
         assert "FINISHED" in bpy.ops.kinema.play_before_optimize()
 
+    @pytest.mark.parametrize("then", ["an operator", "Play Before again"])
     def test_an_unkeyed_switch_is_set_back_when_the_copy_is_stopped_by_hand(
-        self, arm6, builder, modules, before, layout
+        self, arm6, builder, modules, before, layout, then
     ):
         """The copy taken off by hand, not with the toggle: the next operator still
-        sets the switch back as Optimize left it, and unmutes the job's strips."""
+        sets the switch back as Optimize left it, and unmutes the job's strips; so
+        does turning it off after playing it again."""
         import bpy
 
         _job(builder, arm6, TIGHT)
@@ -540,8 +542,31 @@ class TestPlayingBefore:
             anim.action = before.kept(arm6)[before.PROP_OVER]
         assert not before.playing_before(arm6), "precondition: stopped by hand"
 
-        assert "FINISHED" in bpy.ops.kinema.check_motion()
+        if then == "an operator":
+            assert "FINISHED" in bpy.ops.kinema.check_motion()
+        else:
+            assert "FINISHED" in bpy.ops.kinema.play_before_optimize()
+            assert before.playing_before(arm6), "precondition: playing again"
+            assert "FINISHED" in bpy.ops.kinema.play_before_optimize()
         assert not arm6.kinema_ik_enabled
+        _assert_same(_played(modules, builder, arm6), optimized)
+
+    def test_on_strips_job_tracks_renamed_meanwhile_are_unmuted(
+        self, arm6, builder, modules, before, monkeypatch
+    ):
+        import bpy
+
+        monkeypatch.setattr(modules("prefs").get_prefs(), "job_as_strips", True)
+        _job(builder, arm6, TIGHT)
+        _optimize()
+        optimized = _played(modules, builder, arm6)
+        assert "FINISHED" in bpy.ops.kinema.play_before_optimize()
+        jobs = modules("ops.strips")._job_tracks(arm6)
+        assert jobs and all(job.mute for job in jobs), "precondition: muted"
+        for job in jobs:
+            job.name += " renamed"
+        assert "FINISHED" in bpy.ops.kinema.play_before_optimize()
+        assert not any(job.mute for job in modules("ops.strips")._job_tracks(arm6))
         _assert_same(_played(modules, builder, arm6), optimized)
 
     def test_off_it_goes_back_to_the_slot_that_played(self, arm6, builder, modules, before):

@@ -69,8 +69,10 @@ PROP_OVER_SLOT = "kinema_kept_over_slot"
 #: On the copy, while it plays with live IK's switch set as it was before: the
 #: switch as Optimize left it, to set back.
 PROP_IK_OVER = "kinema_kept_ik_over"
-#: On the copy, while it plays over a job laid out as strips: the names of the
-#: job's tracks it muted, a line each, to unmute.
+#: On the copy, while it plays over a job laid out as strips: the places of the
+#: job's tracks it muted, among the job's tracks from the bottom, comma-separated,
+#: to unmute. Not their names, which can be edited meanwhile; a track holds no
+#: custom property to mark it by.
 PROP_MUTED = "kinema_kept_muted"
 #: The track the copy plays on, over a job laid out as strips.
 TRACK = "Kinema Before Optimize"
@@ -178,6 +180,9 @@ def play_before(rig) -> Outcome:
             "longer plays at the frames it was optimized at: Generate Motion to lay it out",
         )
     slot = _slot(copy, copy.get(PROP_SLOT))
+    # What an earlier playing, taken off by hand, left changed: set back first, or
+    # this one would record it as how things were.
+    play_optimized(rig)
     if strips.laid_out(rig):
         # A track plays only with the NLA on, and alone if soloed, as Bake finds.
         if not anim.use_nla:
@@ -199,10 +204,11 @@ def play_before(rig) -> Outcome:
         strip = strips._new_strip(track, TRACK, low, high, copy, slot)
         strip.extrapolation = "HOLD"
         # Alone: a channel the copy doesn't key mustn't play the optimised job's.
-        quiet = [job for job in strips._job_tracks(rig) if not job.mute]
-        for job in quiet:
-            job.mute = True
-        copy[PROP_MUTED] = "\n".join(job.name for job in quiet)
+        jobs = strips._job_tracks(rig)
+        quiet = [place for place, job in enumerate(jobs) if not job.mute]
+        for place in quiet:
+            jobs[place].mute = True
+        copy[PROP_MUTED] = ",".join(map(str, quiet))
     else:
         copy[PROP_OVER] = anim.action
         playing = getattr(anim, "action_slot", None)
@@ -254,10 +260,10 @@ def play_optimized(rig) -> bool:
     if PROP_IK_OVER in copy:
         rig.kinema_ik_enabled = bool(copy[PROP_IK_OVER])
     if PROP_MUTED in copy:
-        muted = set(copy[PROP_MUTED].splitlines())
-        for job in strips._job_tracks(rig):
-            if job.name in muted:
-                job.mute = False
+        jobs = strips._job_tracks(rig)
+        for place in (int(text) for text in copy[PROP_MUTED].split(",") if text):
+            if place < len(jobs):
+                jobs[place].mute = False
         if track is None:
             # Its track taken off by hand, and the rig played since, with every
             # track of the job muted: see _relink.

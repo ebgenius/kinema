@@ -420,7 +420,8 @@ robot keeps it. Two buttons under Optimize Motion use it:
   it is, edited since or not, such as a gripper's or a key past the job's end. Then it
   checks the job again and removes the copy. A job that no longer plans, such as one with
   a waypoint gone or motions overlapping, is still reverted, with a warning that it wasn't
-  checked and why. It writes only into the action and slot
+  checked and why, and the Motion Check's rows, which described the optimized job, are
+  cleared. It writes only into the action and slot
   Optimize wrote into, so not into a strip of yours being tweaked in the NLA editor, even
   one showing the job's action in a slot of its own. Ctrl+Z does the same only while
   Optimize is the latest step.
