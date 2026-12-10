@@ -143,10 +143,11 @@ class KinemaPreferences(AddonPreferences):
         name="Job as NLA Strips",
         description=(
             "Lay a generated job out on the robot's NLA, one strip per motion, so "
-            "motions can be retimed and reused there. Off, the job's keys stay in "
-            "the robot's active action"
+            "motions can be retimed there and bakes go on strips above the job. Off, "
+            "the job's keys stay in the robot's active action, where the Graph Editor "
+            "and Action Editor list them"
         ),
-        default=True,
+        default=False,
     )
     keep_compiled: BoolProperty(
         name="Keep Compiled Solvers",

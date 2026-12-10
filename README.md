@@ -232,7 +232,9 @@ retimes the animation, as it would for anything else, but the next regeneration 
 motion's own frames again, so the Motions list is where a retime belongs if you want it to
 stick.)
 
-**The job on the NLA.** Generate Motion lays the job out on the robot's NLA: one strip per
+**The job on the NLA.** Generate Motion keeps the job's keys in the robot's active action,
+where the Graph Editor and Action Editor list them. Turn on **Job as NLA Strips** in the
+add-on's preferences, and it lays the job out on the robot's NLA instead: one strip per
 motion, named after it and covering its frames, each on a *Kinema Motions* track of its
 own, the first motion's lowest. Under them, the *Kinema Job* track has a strip for each pause and each joint move
 bridging a gap, and *Before* and *After* strips holding whatever is animated outside the
@@ -269,8 +271,8 @@ its own frames, so the robot plays exactly as it would from that action alone.
   set for the active action.
 - A track of your own named like Kinema's is left alone: Kinema knows its tracks by what
   their strips show, and a motion's strip by the frames it shows, so renaming one is fine.
-- To keep the job in the active action instead, turn off **Job as NLA Strips** in the
-  add-on's preferences. The next Generate puts a job already on the NLA back there.
+- Turned off again, the next Generate puts a job already on the NLA back in the active
+  action.
 
 Each motion says how the robot moves:
 
