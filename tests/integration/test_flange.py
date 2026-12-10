@@ -121,6 +121,27 @@ class TestTheImport:
         assert arm6.data.bones[builder.TCP_BONE].parent.name == builder.FLANGE_BONE
         assert tuple(arm6.kinema_tcp_offset) == pytest.approx((0.05, 0.0, 0.0), abs=1e-6)
 
+    def test_without_a_tool_bone_it_is_there_for_one_added_later(
+        self, addon, fixture_dir, clean_scene, builder
+    ):
+        """Create Tool Bone off: the Flange marks the robot all the same, the panel's
+        parent field is on it, and Update Tool puts a new tool bone there."""
+        import bpy
+
+        assert "FINISHED" in bpy.ops.kinema.build_robot(
+            filepath=str(fixture_dir / "flange6.urdf"), create_tcp=False
+        )
+        rig = next(o for o in bpy.data.objects if builder.is_kinema_rig(o))
+        bpy.context.view_layer.objects.active = rig
+        assert builder.TCP_BONE not in rig.data.bones, "precondition: no tool bone"
+        assert rig.data.bones[builder.FLANGE_BONE].parent.name == "joint6"
+        assert rig.kinema_tcp_parent == builder.FLANGE_BONE
+        assert "FINISHED" in bpy.ops.kinema.set_tcp(bone=rig.kinema_tcp_parent)
+        assert rig.data.bones[builder.TCP_BONE].parent.name == builder.FLANGE_BONE
+        np.testing.assert_allclose(
+            _frame(builder, rig, builder.TCP_BONE), _frame(builder, rig, "Flange"), atol=1e-6
+        )
+
     def test_it_is_a_fixed_disc_with_the_tool(self, flange6, builder):
         pose_bone = flange6.pose.bones[builder.FLANGE_BONE]
         assert pose_bone.custom_shape is not None

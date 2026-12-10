@@ -160,8 +160,11 @@ class KINEMA_OT_edit_tcp(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     parent: StringProperty(
-        name="Parent Joint", update=_refresh_preview,
-        description="The joint bone the tool bone rides; offsets are from its mounting flange",
+        name="Parent Bone", update=_refresh_preview,
+        description=(
+            "The bone the tool bone rides: the Flange, or a joint bone, whose mounting "
+            "flange offsets are then from"
+        ),
     )
     source: EnumProperty(
         name="Place By", items=SOURCE_ITEMS, default="OFFSET", update=_refresh_preview,

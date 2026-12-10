@@ -945,7 +945,8 @@ bone rides it, with zero offsets and the approach axis out of the flange, and th
 names the frame: *From the Flange (tool0)*. The Flange is fixed to its joint, is shown and
 hidden with the tool bone in the *Tool* bone collection, and has a row in the **Bones**
 panel, so tool geometry can hang off it. It is not a joint: the Joints panel, IK, waypoints
-and the Motion Check leave it out. An external axis on the tool mounts on it. With the tool
+and the Motion Check leave it out. An external axis on the tool mounts on it. It is built
+with *Create Tool Bone* off too, and a tool bone added later goes on it. With the tool
 bone put on a joint bone instead, its offset is measured from that joint's flange, as
 before, and the panel says *From the mounting flange (tool0)*.
 

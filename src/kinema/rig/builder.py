@@ -382,6 +382,32 @@ def _create_bones(
     mount = None if options.tcp_link else result.mounts.get(actuated_owner.get(tcp_link))
     if mount is not None:
         tcp_link = mount.link
+    # On an actuated joint's bone, as before mimics had bones: IK chains are
+    # made of joint bones, and one through a mimic's would solve as though its
+    # finger never moved.
+    owner = actuated_owner.get(tcp_link)
+    parent_name = result.joint_bones.get(owner) if owner else None
+    parent = edit_bones[parent_name] if parent_name else root
+    if parent_name:
+        # The Flange: that joint's mounting flange, Z out of the face, or its link
+        # frame where the description has none -- where a tool offset of zero is,
+        # as tool_zero_frame has it. Built with or without a tool bone: it marks
+        # the robot, and a tool added later goes on it.
+        carrier = joint_by_name[owner].child_link
+        flange_mount = result.mounts.get(owner)
+        at = link_frames[carrier]
+        if flange_mount is not None:
+            at = at @ flange_mount.transform
+        flange = edit_bones.new(FLANGE_BONE)
+        flange.head = Vector(at[:3, 3])
+        # As the Tool bone is laid, so a frame reads the same off either.
+        flange.tail = Vector(at[:3, 3]) + Vector(at[:3, 2]).normalized() * length * 0.5
+        flange.align_roll(Vector(at[:3, 0]))
+        flange.parent = parent
+        flange.use_connect = False
+        parent = flange
+        result.flange_bone = flange.name
+        result.flange_link = flange_mount.link if flange_mount is not None else carrier
     if options.create_tcp and tcp_link in link_frames:
         frame = link_frames[tcp_link]
         if mount is not None:
@@ -392,31 +418,6 @@ def _create_bones(
         # Tool frames point along their own +Z by ROS convention.
         tcp.tail = Vector(frame[:3, 3]) + Vector(frame[:3, 2]).normalized() * length * 0.8
         tcp.align_roll(Vector(frame[:3, 0]))
-        # On an actuated joint's bone, as before mimics had bones: IK chains are
-        # made of joint bones, and one through a mimic's would solve as though
-        # its finger never moved.
-        owner = actuated_owner.get(tcp_link)
-        parent_name = result.joint_bones.get(owner) if owner else None
-        parent = edit_bones[parent_name] if parent_name else root
-        if parent_name:
-            # Through the Flange: that joint's mounting flange, Z out of the face,
-            # or its link frame where the description has none -- where a tool
-            # offset of zero is, as tool_zero_frame has it.
-            carrier = joint_by_name[owner].child_link
-            flange_mount = result.mounts.get(owner)
-            at = link_frames[carrier]
-            if flange_mount is not None:
-                at = at @ flange_mount.transform
-            flange = edit_bones.new(FLANGE_BONE)
-            flange.head = Vector(at[:3, 3])
-            # As the Tool bone is laid, so a frame reads the same off either.
-            flange.tail = Vector(at[:3, 3]) + Vector(at[:3, 2]).normalized() * length * 0.5
-            flange.align_roll(Vector(at[:3, 0]))
-            flange.parent = parent
-            flange.use_connect = False
-            parent = flange
-            result.flange_bone = flange.name
-            result.flange_link = flange_mount.link if flange_mount is not None else carrier
         tcp.parent = parent
         tcp.use_connect = False
         result.tcp_link = tcp_link
@@ -1076,6 +1077,9 @@ def build_rig_iter(
     _setup_collections(armature, result)
     _setup_pose_bones(armature_object, model, options, result)
 
+    if result.flange_bone:
+        # Where a tool bone goes when one is added: Set TCP's parent field.
+        armature_object.kinema_tcp_parent = result.flange_bone
     if result.tcp_link:
         armature_object[PROP_TCP_BONE] = TCP_BONE
         armature_object[PROP_TCP_LINK] = result.tcp_link

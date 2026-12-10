@@ -1504,7 +1504,8 @@ class KINEMA_PT_ik(KinemaPanelBase, Panel):
 
 
 def _offset_zero(rig) -> str:
-    """What the TCP offset is measured from, for the chosen parent joint."""
+    """What the TCP offset is measured from, for the chosen parent bone: the Flange
+    or a joint."""
     chosen = rig.pose.bones.get(rig.kinema_tcp_parent or "")
     mount = chosen.bone.get(builder.PROP_MOUNT_LINK) if chosen is not None else None
     if chosen is not None and builder.is_flange(chosen.bone):
