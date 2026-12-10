@@ -41,6 +41,11 @@ Optimize adds or replaces none. Each plays the job as playback does, before with
 live IK solving its linear moves and after on the keys Optimize wrote, so they
 add to the time it takes, and the report says how much.
 
+**It keeps the job as it was,** in a copy of its action, before it writes:
+Revert Optimize puts it back, and Play Before Optimize plays it in its place
+(``ops/before_optimize.py``). Play Before Optimize is turned off first, so it
+optimizes the job as optimized, not the copy.
+
 **Blender stays live.** From the panel it runs modal: the solve goes to JAX,
 which works on threads of its own, and a timer looks for the result. Esc
 abandons it, writing nothing. The first solve for a robot and a job length
@@ -64,8 +69,8 @@ from ..rig.waypoints import MOVE_LINEAR, MotionsOverlap, WaypointError
 from ..solver import manager, trajectory
 from ..solver.base import SolverError
 from ..ui.panel import active_rig
+from . import before_optimize, references, strips
 from . import collision as collision_ops
-from . import references, strips
 from . import trace as trace_ops
 from . import waypoints as wp
 from .ik import (
@@ -148,8 +153,10 @@ def prepare(context, rig) -> Job:
     """Everything needed to optimise ``rig``'s job, read off it. Raises :class:`Refused`.
 
     Plays the job once, as the Motion Check does, for where it starts from,
-    and once more, with Trace Before and After on, to trace it. Writes nothing.
+    and once more, with Trace Before and After on, to trace it. Writes nothing,
+    though it turns Play Before Optimize off, to read the job as optimized.
     """
+    before_optimize.play_optimized(rig)
     try:
         job_plan = wp.job_plan(rig)
     except MotionsOverlap as exc:
@@ -695,7 +702,10 @@ def write_keys(context, rig, frames, q, free, plan=None) -> int:
     from .. import handlers
 
     original = context.scene.frame_current
+    before_optimize.play_optimized(rig)
     with handlers.suspended(), strips.editing(rig, context):
+        # The job as it was, to revert to and to play: see ops/before_optimize.py.
+        before_optimize.keep(rig, first, last, list(paths))
         for container in own_fcurve_containers(rig):
             for curve in list(container):
                 if (curve.data_path, curve.array_index) not in paths:

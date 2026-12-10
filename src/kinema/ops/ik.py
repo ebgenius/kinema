@@ -983,6 +983,10 @@ class KINEMA_OT_bake_ik(KinemaRigOperator):
 
     def execute(self, context: bpy.types.Context) -> set[str]:
         rig = active_rig(context)
+        from . import before_optimize
+
+        # The job as optimized, not the one kept from before.
+        before_optimize.play_optimized(rig)
         ik_name = rig.get(builder.PROP_IK_BONE)
         if not ik_name or ik_name not in rig.pose.bones:
             self.report({"ERROR"}, "This rig has no IK target to bake")
