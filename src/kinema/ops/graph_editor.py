@@ -16,11 +16,19 @@ bottom third of the 3D viewport is split off as one, and the Timeline stays.
 Or, as the preferences say, the 3D view is copied into a window of its own.
 
 **Joints only.** *Only Show Selected* lists the curves of every selected
-object, so the rig is made the one selected, and the active one. Its joint
+object, so the rig is made the selected one, and the active one. Its joint
 bones are selected, and its other bones deselected. That's the Graph Editor's
 own filter, so selecting another bone shows its curves as it always would. The
 rig's live-IK switch is a channel of the object's own and stays listed. It
 shows where a job hands the joints to IK.
+
+**Its traces too.** The rig's traces (``ops/trace.py``) that the view layer
+shows are selected with it, so their curves are listed beside the joints': each
+joint before and after Optimize, in the trace's colour. A hidden trace stays
+unselected and unlisted, which is how one is left out of the comparison. With
+the rig active in Pose Mode, the Graph Editor lists only objects in Pose Mode,
+which an empty never is, so then the rig goes to Object Mode. Its joint filter
+holds there: a bone's curves are listed only while the bone is selected.
 
 **The job's keys.** A job laid out as NLA strips is no action's active keys,
 and the editor lists only those. So Graph Editor puts the rig in Blender's NLA
@@ -51,6 +59,7 @@ from bpy.types import Operator, Panel
 from ..rig import builder
 from ..ui.panel import active_rig
 from . import strips
+from .trace import traces_of
 
 #: How much of the 3D viewport's height is split off for the Graph Editor.
 SHARE = 1.0 / 3.0
@@ -87,20 +96,38 @@ def select_joint_bones(rig) -> int:
     return len(joints)
 
 
+def shown_traces(context, rig) -> list:
+    """``rig``'s traces that the view layer shows, to list beside its joints."""
+    view_layer = context.view_layer
+    return [
+        obj for obj in traces_of(context.scene, rig)
+        if obj.name in view_layer.objects and obj.visible_get(view_layer=view_layer)
+    ]
+
+
 def show_only_joints(context, rig) -> int:
-    """Leave the rig the one object selected, and active, with only its joints selected.
+    """Leave the rig selected, and active, with only its joints selected, and its
+    traces the view layer shows, and nothing else.
 
     Another object in a mode of its own, edit or paint say, keeps its selection,
-    and stays active if it is, so that leaving the mode works as before.
-    Returns how many joints there are.
+    and stays active if it is, so that leaving the mode works as before. With
+    traces to list, the rig leaves Pose Mode for Object Mode, where the Graph
+    Editor lists them (see "Its traces too" above). Returns how many joints
+    there are.
     """
+    traces = shown_traces(context, rig)
+    keep = {rig, *traces}
     for obj in list(context.view_layer.objects.selected):
-        if obj != rig and obj.mode == "OBJECT":
+        if obj not in keep and obj.mode == "OBJECT":
             obj.select_set(False)
-    rig.select_set(True)
+    for obj in keep:
+        obj.select_set(True)
     active = context.view_layer.objects.active
     if active is None or active.mode == "OBJECT":
         context.view_layer.objects.active = rig
+    if traces and context.view_layer.objects.active == rig and rig.mode == "POSE":
+        with context.temp_override(active_object=rig, object=rig):
+            bpy.ops.object.mode_set(mode="OBJECT")
     return select_joint_bones(rig)
 
 
@@ -233,7 +260,7 @@ class KINEMA_OT_graph_editor(Operator):
     bl_idname = "kinema.graph_editor"
     bl_label = "Graph Editor"
     bl_description = (
-        "Show this robot's joint curves in a Graph Editor, set up as Kinema's "
+        "Show this robot's joint curves, and its traces', in a Graph Editor, set up as Kinema's "
         "preferences say: normalised, with sliders, the sidebar following playback. "
         "A job on NLA strips is opened for editing in NLA tweak mode"
     )

@@ -44,6 +44,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - the tool's pose on every frame, in its own frame, with quaternion rotations;
   - its speed, acceleration, angular speed and angular acceleration, keyed in real units
     for the Graph Editor;
+  - every non-mimic joint's angle, or position, speed and acceleration, as playback has
+    the joint, linear moves included (#195). The joint curves and the tool's speeds take
+    the trace's colour.
+    **Graph Editor** selects the robot's shown traces with it, taking it from Pose Mode
+    to Object Mode, so their curves are listed beside the joints';
   - a motion path in the trace's own colour, with a dot a frame.
 
   Traces keep their keys when the job changes. The panel lists them, and removing one

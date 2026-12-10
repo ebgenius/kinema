@@ -5,7 +5,9 @@ claims checked here are the rest:
 - the joint bones are what gets selected, whatever kind of joint, and nothing
   else of the rig;
 - the rig is left the one object selected, and active, unless another object is
-  in a mode of its own;
+  in a mode of its own, with its traces the view layer shows beside it;
+- with traces to list, the rig leaves Pose Mode, where the Graph Editor would
+  leave them out;
 - the Kinema view sets what the preferences say, in the window pressed in as
   well as the editor's, and Blender Defaults puts back what a new Graph Editor
   has;
@@ -141,6 +143,73 @@ class TestJointBones:
             assert bpy.context.view_layer.objects.active == link
         finally:
             bpy.ops.object.mode_set(mode="OBJECT")
+
+
+def _two_traces(rig, monkeypatch):
+    """Two traces of ``rig`` over three frames, the second hidden. The scene's frame
+    range is put back after the test, since later tests measure from it."""
+    import bpy
+
+    scene = bpy.context.scene
+    monkeypatch.setattr(scene, "frame_start", 1)
+    monkeypatch.setattr(scene, "frame_end", 3)
+    bpy.context.view_layer.objects.active = rig
+    assert "FINISHED" in bpy.ops.kinema.trace_tool()
+    assert "FINISHED" in bpy.ops.kinema.trace_tool()
+    shown, hidden = sorted(
+        (obj for obj in bpy.data.objects if obj.kinema_trace_of == rig), key=lambda obj: obj.name
+    )
+    hidden.hide_set(True)
+    return shown, hidden
+
+
+def _posed(rig):
+    import bpy
+
+    bpy.context.view_layer.objects.active = rig
+    assert "FINISHED" in bpy.ops.object.mode_set(mode="POSE")
+    assert rig.mode == "POSE", "precondition"
+
+
+class TestTraces:
+    def test_the_robots_shown_traces_are_selected_with_it(
+        self, rail6, builder, graph, monkeypatch
+    ):
+        """So the Graph Editor lists their curves beside the joints'.
+
+        Measured in a window on arm6, with a joint and its IK target keyed and two
+        traces, one hidden: from Pose Mode, Graph Editor listed the joint's three
+        curves and the shown trace's 29, and neither the target's nor the hidden
+        trace's. With the rig left in Pose Mode it listed only the joint's three.
+        """
+        import bpy
+
+        shown, hidden = _two_traces(rail6, monkeypatch)
+        cube = _keyed_cube()
+        cube.select_set(True)
+        _posed(rail6)
+
+        assert graph.show_only_joints(bpy.context, rail6) == 7
+        assert _selected() == {rail6.name, shown.name}
+        assert not hidden.select_get()
+        assert bpy.context.view_layer.objects.active == rail6
+        assert rail6.mode == "OBJECT"
+        assert {pb.name for pb in rail6.pose.bones if pb.select} == {
+            pb.name for pb in builder.joint_bones(rail6)
+        }
+
+    def test_without_traces_to_list_the_robot_stays_in_pose_mode(
+        self, rail6, graph, monkeypatch
+    ):
+        """The one trace left is hidden: nothing to list, so Pose Mode stays."""
+        import bpy
+
+        shown, _ = _two_traces(rail6, monkeypatch)
+        bpy.data.objects.remove(shown)
+        _posed(rail6)
+        graph.show_only_joints(bpy.context, rail6)
+        assert _selected() == {rail6.name}
+        assert rail6.mode == "POSE"
 
 
 class TestSettings:

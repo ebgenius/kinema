@@ -330,6 +330,12 @@ curves:
   selected and none of its other bones. Other objects are deselected, except one being
   edited or painted. *Only Show Selected* is on, so the editor lists the joint curves, each
   with a slider, plus the live-IK switch where a job keys it.
+- **Traces.** The robot's traces are selected with it, so their curves are listed beside
+  the joints': their speed and joint curves in the trace's colour, their location and
+  rotation in Blender's colour an axis. See *Trace Tool*. A hidden trace is left out.
+  With traces to list, the robot goes from Pose Mode to Object Mode, since in Pose Mode
+  the Graph Editor lists only objects in Pose Mode. Of the robot's own curves, it still
+  lists only the joints'.
 - **How.** The curves are normalised, so a rail's metres and a wrist's radians share one
   scale. The sidebar is redrawn during playback, so the joint sliders and Motion Limits
   follow the animation.
@@ -414,6 +420,16 @@ quaternion rotations that turn smoothly where Euler angles would jump.
   and *Acceleration* (m/s²) from the frames either side, so it counts a change of direction
   too. *Angular Speed* (rad/s) and *Angular Acceleration* (rad/s²) are measured the same
   way.
+- **Joints.** Each joint has three more, named after it: its *Angle* (rad), *Speed*
+  (rad/s) and *Acceleration* (rad/s²), or for a prismatic joint its *Position* (m), *Speed*
+  (m/s) and *Acceleration* (m/s²). Speed and acceleration are measured as above, and as
+  the Motion Check measures a joint against its limits. They are the joints as playback
+  has them, so a linear move, which live IK drives and no key covers, is recorded too. A
+  mimic joint follows the one it mimics and isn't recorded. A joint name too long for a
+  Blender property is shortened, and one that would repeat another property's name, such
+  as a joint named *Angular*, gets a number: *Angular 2 Speed*. **Graph Editor** lists the
+  robot's traces beside its joints, so each joint shows before and after, each trace's
+  speed and joint curves in its own colour. Hide a trace to leave it out.
 - **Path.** Its motion path shows in the viewport, in the trace's own colour, with a dot a
   frame: the further apart the dots, the faster the tool. It shows whether the trace is
   selected or not.
@@ -424,7 +440,9 @@ quaternion rotations that turn smoothly where Euler angles would jump.
 
 On arm6 in the tests, optimizing leaves the linear move at its steady 0.129 m/s. The tool
 still enters and leaves the line at full speed, but changes speed there much less hard: 0.35
-m/s² entering it, from 7.9, and 2.9 leaving it, from 5.8.
+m/s² entering it, from 7.9, and 2.9 leaving it, from 5.8. The joints' traces show the same:
+entering the line, no joint changes speed by more than 0.38 rad/s², from up to 9.2, and the
+hardest anywhere is 5.7 rad/s², inside the 6 rad/s² limit, from 9.2.
 
 When the shot is right, **Bake IK to Keyframes** turns the whole thing into plain joint
 curves that render with Kinema uninstalled. Joint moves bake as they play, and linear moves
