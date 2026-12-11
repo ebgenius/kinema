@@ -51,11 +51,11 @@ class TestArmatureShape:
         armatures = [o for o in bpy.data.objects if o.type == "ARMATURE"]
         assert len(armatures) == 1
 
-    def test_one_bone_per_actuated_joint_plus_root_and_tcp(self, arm3_rig):
+    def test_one_bone_per_actuated_joint_plus_root_flange_and_tcp(self, arm3_rig):
         model, result = arm3_rig
         bones = result.armature_object.data.bones
         assert len(model.actuated_joints) == 3
-        assert len(bones) == 3 + 2
+        assert len(bones) == 3 + 3
         assert set(result.joint_bones) == {"joint1", "joint2", "joint3"}
 
     def test_fixed_joints_get_no_bones(self, arm3_rig):

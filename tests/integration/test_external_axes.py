@@ -540,7 +540,8 @@ class TestSpindleOnTheTool:
         assert tuple(arm6.kinema_tcp_offset) == pytest.approx((0.0, 0.0, 0.1))
 
         _remove(ops, arm6, "spindle")
-        assert arm6.data.bones[builder.TCP_BONE].parent.name == "joint6"
+        # Back on the Flange it mounted on (#162), the joint's before it.
+        assert arm6.data.bones[builder.TCP_BONE].parent.name == builder.FLANGE_BONE
         np.testing.assert_allclose(_tcp_rest(builder, arm6), before, atol=1e-6)
         assert tuple(arm6.kinema_tcp_offset) == pytest.approx(offset[0], abs=1e-6)
         assert tuple(arm6.kinema_tcp_rpy) == pytest.approx(offset[1], abs=1e-6)

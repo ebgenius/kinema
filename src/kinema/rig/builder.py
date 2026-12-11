@@ -59,6 +59,10 @@ COLLECTION_COLLISION = "Collision"
 
 ROOT_BONE = "Root"
 TCP_BONE = "Tool"
+#: The robot's mounting flange, between the joint the tool hangs off and the
+#: Tool bone: where a tool is bolted on and its offset measured from. Rigs built
+#: before it have none, and their Tool rides the joint bone.
+FLANGE_BONE = "Flange"
 #: What the tool bone, and its collection, were called before 0.7: a rig saved
 #: then has them by this name.
 LEGACY_TCP_NAME = "TCP"
@@ -129,6 +133,10 @@ PROP_LINK_CORRECTION = "kinema_link_correction"
 #: it was recorded have neither, and keep measuring from the link frame.
 PROP_MOUNT_FRAME = "kinema_mount_frame"
 PROP_MOUNT_LINK = "kinema_mount_link"
+#: On the Flange bone: marks it, whatever it is called. It also carries
+#: ``PROP_MOUNT_LINK``, the link it marks: the flange's, or the joint's own where
+#: the description has none.
+PROP_FLANGE = "kinema_flange"
 
 #: Marks the armature object itself as a Kinema rig.
 PROP_IS_RIG = "kinema_rig"
@@ -240,6 +248,9 @@ class RigBuildResult:
     visual_collection: bpy.types.Collection | None = None
     collision_collection: bpy.types.Collection | None = None
     tcp_link: str | None = None
+    #: The Flange bone's name, and the link it marks; empty without one.
+    flange_bone: str = ""
+    flange_link: str = ""
     #: joint name -> its mounting flange, from kinematics.mount_frames.
     mounts: dict = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
@@ -371,6 +382,32 @@ def _create_bones(
     mount = None if options.tcp_link else result.mounts.get(actuated_owner.get(tcp_link))
     if mount is not None:
         tcp_link = mount.link
+    # On an actuated joint's bone, as before mimics had bones: IK chains are
+    # made of joint bones, and one through a mimic's would solve as though its
+    # finger never moved.
+    owner = actuated_owner.get(tcp_link)
+    parent_name = result.joint_bones.get(owner) if owner else None
+    parent = edit_bones[parent_name] if parent_name else root
+    if parent_name:
+        # The Flange: that joint's mounting flange, Z out of the face, or its link
+        # frame where the description has none -- where a tool offset of zero is,
+        # as tool_zero_frame has it. Built with or without a tool bone: it marks
+        # the robot, and a tool added later goes on it.
+        carrier = joint_by_name[owner].child_link
+        flange_mount = result.mounts.get(owner)
+        at = link_frames[carrier]
+        if flange_mount is not None:
+            at = at @ flange_mount.transform
+        flange = edit_bones.new(FLANGE_BONE)
+        flange.head = Vector(at[:3, 3])
+        # As the Tool bone is laid, so a frame reads the same off either.
+        flange.tail = Vector(at[:3, 3]) + Vector(at[:3, 2]).normalized() * length * 0.5
+        flange.align_roll(Vector(at[:3, 0]))
+        flange.parent = parent
+        flange.use_connect = False
+        parent = flange
+        result.flange_bone = flange.name
+        result.flange_link = flange_mount.link if flange_mount is not None else carrier
     if options.create_tcp and tcp_link in link_frames:
         frame = link_frames[tcp_link]
         if mount is not None:
@@ -381,12 +418,7 @@ def _create_bones(
         # Tool frames point along their own +Z by ROS convention.
         tcp.tail = Vector(frame[:3, 3]) + Vector(frame[:3, 2]).normalized() * length * 0.8
         tcp.align_roll(Vector(frame[:3, 0]))
-        # On an actuated joint's bone, as before mimics had bones: IK chains are
-        # made of joint bones, and one through a mimic's would solve as though
-        # its finger never moved.
-        owner = actuated_owner.get(tcp_link)
-        parent_name = result.joint_bones.get(owner) if owner else None
-        tcp.parent = edit_bones[parent_name] if parent_name else root
+        tcp.parent = parent
         tcp.use_connect = False
         result.tcp_link = tcp_link
 
@@ -410,6 +442,8 @@ def _setup_collections(armature: bpy.types.Armature, result: RigBuildResult) -> 
         groups[COLLECTION_MECHANISM].assign(armature.bones[bone_name])
     if TCP_BONE in armature.bones:
         groups[COLLECTION_TCP].assign(armature.bones[TCP_BONE])
+    if result.flange_bone:
+        groups[COLLECTION_TCP].assign(armature.bones[result.flange_bone])
 
     # IK starts empty and hidden; M5 populates it.
     groups[COLLECTION_IK].is_visible = False
@@ -530,6 +564,19 @@ def _setup_pose_bones(
         tcp.lock_rotation = (True, True, True)
         tcp.lock_rotation_w = True
         tcp.lock_scale = (True, True, True)
+
+    if result.flange_bone:
+        flange = pose.bones[result.flange_bone]
+        flange.bone[PROP_FLANGE] = True
+        flange.bone[PROP_MOUNT_LINK] = result.flange_link
+        flange.rotation_mode = "QUATERNION"
+        flange.custom_shape = shapes["flange"]
+        flange.use_custom_shape_bone_size = True
+        # Fixed to its joint, as the flange is: nothing to pose.
+        flange.lock_location = (True, True, True)
+        flange.lock_rotation = (True, True, True)
+        flange.lock_rotation_w = True
+        flange.lock_scale = (True, True, True)
 
 
 def configure_joint_bone(pose_bone, *, revolute: bool, limits) -> None:
@@ -1030,6 +1077,9 @@ def build_rig_iter(
     _setup_collections(armature, result)
     _setup_pose_bones(armature_object, model, options, result)
 
+    if result.flange_bone:
+        # Where a tool bone goes when one is added: Set TCP's parent field.
+        armature_object.kinema_tcp_parent = result.flange_bone
     if result.tcp_link:
         armature_object[PROP_TCP_BONE] = TCP_BONE
         armature_object[PROP_TCP_LINK] = result.tcp_link
@@ -1265,6 +1315,33 @@ def link_frame_of(bone) -> Matrix | None:
     return bone.matrix_local @ correction
 
 
+def is_flange(bone) -> bool:
+    """Whether ``bone`` is a rig's Flange bone."""
+    return bool(bone is not None and bone.get(PROP_FLANGE))
+
+
+def flange_bone_name(rig) -> str | None:
+    """The name of ``rig``'s Flange bone, or None: a rig built before it has none."""
+    bones = rig.data.bones if getattr(rig, "data", None) is not None else ()
+    return next((bone.name for bone in bones if is_flange(bone)), None)
+
+
+def ridden_link(bone) -> str | None:
+    """The URDF link ``bone`` moves with: its own, or, for a bone that drives none --
+    the Flange, the Tool -- the nearest above it that does, as the solver finds it.
+    None where no bone above drives one."""
+    node = bone
+    while node is not None and PROP_CHILD_LINK not in node:
+        node = node.parent
+    return str(node[PROP_CHILD_LINK]) if node is not None else None
+
+
+def carries_tool(bone) -> bool:
+    """Whether the Tool bone can ride ``bone``: a joint bone, or the Flange --
+    the bones a tool offset has a zero on, :func:`tool_zero_frame`."""
+    return bone is not None and (PROP_JOINT_NAME in bone or is_flange(bone))
+
+
 def tool_zero_frame(bone) -> Matrix | None:
     """Where a TCP offset of zero puts the tool, at rest, in armature space.
 
@@ -1272,10 +1349,13 @@ def tool_zero_frame(bone) -> Matrix | None:
     or ``flange`` turned Z out -- so a TCP taken from a tool's CAD, measured from the
     flange it mounts on, goes in unchanged. The link frame itself where there is
     none, or on a rig built before the flange was recorded, so such a rig's offsets
-    keep the meaning they were typed with.
+    keep the meaning they were typed with. On the Flange bone, its own frame, which
+    is that same flange.
 
     None for a bone that drives no link, as :func:`link_frame_of`.
     """
+    if is_flange(bone):
+        return bone.matrix_local @ BONE_TO_TOOL
     link = link_frame_of(bone)
     if link is None:
         return None

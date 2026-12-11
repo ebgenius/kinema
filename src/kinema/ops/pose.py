@@ -506,13 +506,13 @@ class KINEMA_OT_set_tcp(KinemaRigOperator):
                 "in Pose or Edit mode",
             )
             return {"CANCELLED"}
-        # Joint bones only. They are the ones carrying a link correction, so
-        # they are the only ones this can place a *tool frame* on -- and it
+        # Joint bones and the Flange only. They are the ones a tool offset has a
+        # zero on, so the only ones this can place a *tool frame* on -- and it
         # keeps the TCP off the IK control, which is the likeliest thing to be
         # selected in Pose mode once IK exists and which would leave the marker
         # riding the goal it is supposed to define.
-        if builder.PROP_JOINT_NAME not in source.bone:
-            self.report({"WARNING"}, f"'{source.name}' is not a joint bone")
+        if not builder.carries_tool(source.bone):
+            self.report({"WARNING"}, f"'{source.name}' is neither a joint bone nor the Flange")
             return {"CANCELLED"}
 
         previous_mode = context.object.mode if context.object else "OBJECT"
@@ -525,7 +525,8 @@ class KINEMA_OT_set_tcp(KinemaRigOperator):
         # link no compiled solver aims at yet needs one -- a JAX compile -- so live
         # IK solves on NumPy until the edit settles. On the same link, nothing:
         # the compiled solver does not depend on the tool offset.
-        link = source.bone.get(builder.PROP_CHILD_LINK)
+        # The link it rides: the Flange's is its joint's.
+        link = builder.ridden_link(source.bone)
         needs_compile = aims_at_tcp(rig) and not manager.has_compiled(rig, link)
         deferred_here = needs_compile and not manager.deferred(rig.name)
         if needs_compile:

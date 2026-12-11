@@ -62,7 +62,7 @@ def posed_link(rig, parent: str) -> Matrix | None:
     Its mounting flange, or its link frame where it has none: ``builder.tool_zero_frame``.
     """
     pose_bone = rig.pose.bones.get(parent)
-    if pose_bone is None or builder.PROP_JOINT_NAME not in pose_bone.bone:
+    if pose_bone is None or not builder.carries_tool(pose_bone.bone):
         return None
     rest_link = builder.tool_zero_frame(pose_bone.bone)
     if rest_link is None:
@@ -160,8 +160,11 @@ class KINEMA_OT_edit_tcp(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     parent: StringProperty(
-        name="Parent Joint", update=_refresh_preview,
-        description="The joint bone the tool bone rides; offsets are from its mounting flange",
+        name="Parent Bone", update=_refresh_preview,
+        description=(
+            "The bone the tool bone rides: the Flange, or a joint bone, whose mounting "
+            "flange offsets are then from"
+        ),
     )
     source: EnumProperty(
         name="Place By", items=SOURCE_ITEMS, default="OFFSET", update=_refresh_preview,
@@ -192,8 +195,8 @@ class KINEMA_OT_edit_tcp(Operator):
         link = posed_link(rig, self.parent)
         if link is None:
             if not self.parent:
-                return None, (), (), "Pick the joint the tool bone rides"
-            return None, (), (), f"'{self.parent}' is not a joint bone"
+                return None, (), (), "Pick the bone the tool rides: the Flange, or a joint"
+            return None, (), (), f"'{self.parent}' is neither a joint bone nor the Flange"
         target = source_frame(context, rig, self.source, self.object_name)
         if self.source == "OBJECT" and target is None:
             return link, (), (), "Pick the object to put the tool bone on"

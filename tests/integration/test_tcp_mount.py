@@ -88,7 +88,17 @@ def _tool0(kinematics) -> np.ndarray:
 
 
 def _as_an_old_rig(builder, rig) -> None:
-    """What a rig built before the flange was recorded looks like."""
+    """What a rig built before the flange was recorded looks like: no Flange bone
+    either (#162), so the TCP rides joint6."""
+    import bpy
+
+    bpy.context.view_layer.objects.active = rig
+    bpy.ops.object.mode_set(mode="EDIT")
+    edit_bones = rig.data.edit_bones
+    edit_bones[builder.TCP_BONE].parent = edit_bones["joint6"]
+    edit_bones.remove(edit_bones[builder.FLANGE_BONE])
+    bpy.ops.object.mode_set(mode="OBJECT")
+    rig.kinema_tcp_parent = "joint6"
     for bone in rig.data.bones:
         for key in (builder.PROP_MOUNT_FRAME, builder.PROP_MOUNT_LINK):
             if key in bone:
@@ -190,6 +200,8 @@ class TestOldRigs:
 
     def test_the_panel_says_what_zero_is(self, addon, flange6, builder):
         panel = importlib.import_module(f"{addon.__name__}.ui.panel")
+        assert panel._offset_zero(flange6) == "From the Flange (tool0)"
+        flange6.kinema_tcp_parent = "joint6"
         assert panel._offset_zero(flange6) == "From the mounting flange (tool0)"
         _as_an_old_rig(builder, flange6)
         assert panel._offset_zero(flange6) == "From the joint's link frame"

@@ -1309,11 +1309,11 @@ class KINEMA_PT_tcp(KinemaPanelBase, Panel):
 
         parent = rig.kinema_tcp_parent
         chosen = rig.pose.bones.get(parent) if parent else None
-        # The search offers every bone, but only joint bones carry a link frame
-        # for the offset to be measured in -- so Root, the marker itself and the
-        # IK control are all things the operator refuses. Checked here too, or
+        # The search offers every bone, but only joint bones and the Flange have a
+        # frame for the offset to be measured in -- so Root, the marker itself and
+        # the IK control are all things the operator refuses. Checked here too, or
         # picking one leaves an enabled button that is guaranteed to cancel.
-        usable = chosen is not None and builder.PROP_JOINT_NAME in chosen.bone
+        usable = chosen is not None and builder.carries_tool(chosen.bone)
 
         row = layout.row(align=True)
         row.scale_y = 1.2
@@ -1504,9 +1504,12 @@ class KINEMA_PT_ik(KinemaPanelBase, Panel):
 
 
 def _offset_zero(rig) -> str:
-    """What the TCP offset is measured from, for the chosen parent joint."""
+    """What the TCP offset is measured from, for the chosen parent bone: the Flange
+    or a joint."""
     chosen = rig.pose.bones.get(rig.kinema_tcp_parent or "")
     mount = chosen.bone.get(builder.PROP_MOUNT_LINK) if chosen is not None else None
+    if chosen is not None and builder.is_flange(chosen.bone):
+        return f"From the Flange ({mount})" if mount else "From the Flange"
     if mount:
         return f"From the mounting flange ({mount})"
     return "From the joint's link frame"
@@ -1815,7 +1818,7 @@ def register_props() -> None:
     )
     bpy.types.Object.kinema_tcp_parent = StringProperty(
         name="Parent Bone",
-        description="Joint bone the tool centre point rides",
+        description="Bone the tool centre point rides: the Flange, or a joint bone",
         default="",
     )
     # Expressed from the mounting flange the description defines -- tool0, Z out

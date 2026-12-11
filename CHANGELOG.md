@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A Flange bone** (#162) between the last joint and the tool bone, marking the robot's
+  mounting flange: the description's `tool0`, or `flange` turned Z out of the face, or the
+  last joint's link frame where there is neither. A fresh import puts the tool bone on it,
+  so a tool offset of zero is the Flange, and Edit Tool and Update Tool take it as the tool
+  bone's parent. It is drawn as a disc in the flange face, fixed to its joint, in the *Tool*
+  bone collection, and has a row in the Bones panel. It is not a joint, so the Joints panel,
+  IK, waypoints and the Motion Check leave it out. An external axis on the tool mounts on
+  it. It is built with Create Tool Bone off too, so a tool bone added later goes on it. Rigs
+  built before it have none and are unchanged.
 - **glTF Up Axis** (#153), in Import Options. A `.glb` or `.gltf` mesh is read **Z-up** by
   default: its coordinates as they are, as RViz on Jazzy and Kilted and Gazebo read them,
   and as kinema_catalog writes them. **Y** keeps the glTF specification's Y-up, which
