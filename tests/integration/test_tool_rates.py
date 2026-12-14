@@ -1,0 +1,141 @@
+"""The Motion Check's tool rates and TCP speed limit (#169). Run via ``dev.py test``.
+
+The job is test_optimize's TIGHT one on arm6 at 30 fps: A at 1, B at 61, C at
+121 arrived at in a line, D at 166. Each row is named for the waypoint its
+move arrives at, so C is the linear move, 61-121. The numbers are Trace Tool's
+for it, before and after Optimize Motion.
+"""
+
+from __future__ import annotations
+
+import importlib
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from ..conftest import requires_bpy
+from .test_optimize import TIGHT, _job, arm6, builder, modules  # noqa: F401
+
+pytestmark = requires_bpy
+
+#: The linear move, before and after Optimize Motion: its fastest speed, and its
+#: acceleration entering the line and leaving it -- the issue's table.
+BEFORE = (0.129, 7.92, 5.83)
+AFTER = (0.129, 0.35, 2.94)
+
+
+def _rows(rig):
+    return {row.name: row for row in rig.kinema_motion_check}
+
+
+def _panel(addon):
+    return importlib.import_module(f"{addon.__name__}.ui.panel")
+
+
+class TestTheTightJob:
+    def test_the_linear_move_reads_as_the_issue_has_it(self, arm6, builder, modules):  # noqa: F811
+        import bpy
+
+        _job(builder, arm6, TIGHT)
+        for expected in (BEFORE, AFTER):
+            line = _rows(arm6)["C"]
+            assert line.move == "LINEAR", "precondition: C is the linear move"
+            measured = (line.tool_speed, line.tool_accel_start, line.tool_accel_end)
+            assert measured == pytest.approx(expected, rel=0.01)
+            if expected is BEFORE:
+                assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+
+    def test_it_is_what_trace_tool_measures_there(self, arm6, builder, modules):  # noqa: F811
+        """The robot's object unmoved, rig space is world space, and the two agree: to
+        float32's rounding of the posed matrices, which on a turn of 5 mrad a frame
+        is about 1e-5 of it."""
+        import bpy
+
+        trace = modules("ops.trace")
+        rates = modules("rig.trace")
+        _job(builder, arm6, TIGHT)
+        first, last = TIGHT[1], TIGHT[2]
+        traced = trace.measure(bpy.context, arm6, first, last).rates
+        line = _rows(arm6)["C"]
+        assert line.tool_speed == pytest.approx(max(traced[rates.SPEED][1:]), rel=1e-4)
+        assert line.tool_accel_start == pytest.approx(traced[rates.ACCELERATION][0], rel=1e-4)
+        assert line.tool_accel_end == pytest.approx(traced[rates.ACCELERATION][-1], rel=1e-4)
+        assert line.tool_turn_speed == pytest.approx(
+            max(traced[rates.ANGULAR_SPEED][1:]), rel=1e-4
+        )
+        assert line.tool_turn_accel_end == pytest.approx(
+            traced[rates.ANGULAR_ACCELERATION][-1], rel=1e-4
+        )
+
+    def test_the_panel_shows_each_move_s(self, addon, arm6, builder, modules):  # noqa: F811
+        import bpy
+
+        _job(builder, arm6, TIGHT)
+        lines = _panel(addon).tool_lines
+        rows = _rows(arm6)
+        assert lines(rows["C"], degrees=True)[0] == "Tool 0.129 m/s, 7.92 → 5.83 m/s²"
+        assert lines(rows["C"], degrees=True)[1].startswith("Turning ")
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        rows = _rows(arm6)
+        assert lines(rows["C"], degrees=True)[0] == "Tool 0.129 m/s, 0.348 → 2.94 m/s²"
+        # B's hardest is inside it, at 3, harder than at either end: said so.
+        tool = lines(rows["B"], degrees=True)[0]
+        assert rows["B"].tool_accel > max(rows["B"].tool_accel_start, rows["B"].tool_accel_end)
+        assert tool == "Tool 0.572 m/s, 0.833 → 0.348 m/s², most 0.964 m/s² at 3"
+
+    def test_a_check_from_before_shows_none(self, addon):
+        assert _panel(addon).tool_lines(SimpleNamespace(tool_speed=-1.0), degrees=True) == []
+
+
+class TestTheTcpSpeedLimit:
+    def test_it_flags_the_linear_move_only(self, arm6, builder, modules):  # noqa: F811
+        """0.1 m/s: C goes 0.129. B and D, joint moves, go faster still, and are
+        held to the joints' limits alone."""
+        import bpy
+
+        check = modules("rig.motion_check")
+        _job(builder, arm6, TIGHT)
+        rows = _rows(arm6)
+        assert min(rows["B"].tool_speed, rows["D"].tool_speed) > 0.5, "precondition"
+        arm6.kinema_tcp_speed_limit = 0.1
+        assert "FINISHED" in bpy.ops.kinema.check_motion()
+        found = {row.name: check.problems(row) for row in arm6.kinema_motion_check}
+        line = _rows(arm6)["C"]
+        assert (
+            f"the tool at 129% of its speed limit at frame {line.tool_speed_frame}" in found["C"]
+        )
+        for name in ("B", "D"):
+            assert not any("the tool" in problem for problem in found[name]), name
+
+    def test_without_one_nothing_is_flagged(self, arm6, builder, modules):  # noqa: F811
+        check = modules("rig.motion_check")
+        _job(builder, arm6, TIGHT)
+        assert arm6.kinema_tcp_speed_limit == 0.0
+        for row in arm6.kinema_motion_check:
+            assert not any("the tool" in problem for problem in check.problems(row))
+
+
+class TestTheRobotsOwnSpace:
+    def test_moving_the_robot_s_object_changes_nothing(self, arm6, builder, modules):  # noqa: F811
+        """The robot's object carried 2 m along X over the job: Trace Tool, in world
+        space, sees that; the check, in the robot's, doesn't."""
+        import bpy
+
+        trace, rates = modules("ops.trace"), modules("rig.trace")
+        _job(builder, arm6, TIGHT)
+        still = {name: (row.tool_speed, row.tool_accel_start) for name, row in _rows(arm6).items()}
+        world_still = trace.measure(bpy.context, arm6, 61, 121).rates[rates.SPEED]
+
+        for frame, x in ((TIGHT[0] - 1, 0.0), (TIGHT[-1] + 1, 2.0)):
+            arm6.location.x = x
+            arm6.keyframe_insert("location", index=0, frame=frame)
+        assert "FINISHED" in bpy.ops.kinema.check_motion()
+        world_moved = trace.measure(bpy.context, arm6, 61, 121).rates[rates.SPEED]
+        assert np.abs(world_moved - world_still).max() > 0.1, (
+            "precondition: the world sees it move"
+        )
+        for name, row in _rows(arm6).items():
+            np.testing.assert_allclose(
+                (row.tool_speed, row.tool_accel_start), still[name], rtol=1e-4, err_msg=name
+            )

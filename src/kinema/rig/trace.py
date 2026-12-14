@@ -29,8 +29,6 @@ import math
 
 import numpy as np
 
-from .motion_check import quaternion
-
 SPEED = "Speed"
 ACCELERATION = "Acceleration"
 ANGULAR_SPEED = "Angular Speed"
@@ -42,6 +40,28 @@ UNITS = {
     ANGULAR_SPEED: "rad/s",
     ANGULAR_ACCELERATION: "rad/s²",
 }
+
+
+def quaternion(rotation: np.ndarray) -> np.ndarray:
+    """A unit quaternion for a rotation matrix, with w >= 0."""
+    r = np.asarray(rotation, dtype=float)
+    trace = float(np.trace(r))
+    if trace > 0.0:
+        s = math.sqrt(trace + 1.0) * 2.0
+        q = np.array(
+            [0.25 * s, (r[2, 1] - r[1, 2]) / s, (r[0, 2] - r[2, 0]) / s, (r[1, 0] - r[0, 1]) / s]
+        )
+    else:
+        i = int(np.argmax(np.diag(r)))
+        j, k = (i + 1) % 3, (i + 2) % 3
+        s = math.sqrt(max(1.0 + r[i, i] - r[j, j] - r[k, k], 0.0)) * 2.0
+        q = np.zeros(4)
+        q[0] = (r[k, j] - r[j, k]) / s
+        q[1 + i] = 0.25 * s
+        q[1 + j] = (r[j, i] + r[i, j]) / s
+        q[1 + k] = (r[k, i] + r[i, k]) / s
+    q = q / (np.linalg.norm(q) or 1.0)
+    return -q if q[0] < 0.0 else q
 
 
 def rotation_vector(rotation: np.ndarray) -> np.ndarray:

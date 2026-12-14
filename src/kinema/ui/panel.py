@@ -12,6 +12,7 @@ click the dot beside a slider and you get a keyframe on the actual rig.
 from __future__ import annotations
 
 import math
+import re
 
 import bpy
 from bpy.props import (
@@ -492,6 +493,7 @@ class KINEMA_PT_motion_limits(KinemaPanelBase, Panel):
         layout = self.layout
         scene = context.scene
         layout.prop(active_rig(context), "kinema_ignore_velocity")
+        layout.prop(active_rig(context), "kinema_tcp_speed_limit")
         fps = scene.render.fps / scene.render.fps_base
         layout.label(text=f"Frame {scene.frame_current} at {fps:g} fps", icon="TIME")
         layout.operator(
@@ -1082,6 +1084,7 @@ def _draw_motion_check(layout, context, rig) -> None:
         return
     if outdated:
         body.label(text=outdated, icon="ERROR")
+    degrees = context.scene.unit_settings.system_rotation == "DEGREES"
     column = body.column(align=True)
     for check, its in zip(checks, found, strict=True):
         kind = "Linear" if check.move == MOVE_LINEAR else "Joint"
@@ -1090,10 +1093,46 @@ def _draw_motion_check(layout, context, rig) -> None:
             text=heading if its else f"{heading}, ok",
             icon="ERROR" if its else "CHECKMARK",
         )
-        for problem in its:
+        for line in (*its, *tool_lines(check, degrees=degrees)):
             row = column.row()
             row.separator(factor=2.0)
-            row.label(text=problem)
+            row.label(text=line)
+
+
+def tool_lines(check, *, degrees: bool) -> list[str]:
+    """How fast the tool went on ``check``'s move and how hard it accelerated, moving
+    and turning: two lines, or none for a check made before the tool was measured.
+
+    Each gives the fastest speed, then the acceleration on the move's first frame
+    and on its last, where it meets the moves either side; and the hardest, with
+    its frame, where a frame inside the move was harder than both.
+    """
+    from ..rig.velocity import format_rate
+
+    if check.tool_speed < 0.0:
+        return []
+
+    def rates(speed, start, end, most, frame, prismatic):
+        def shown(value, order):
+            return format_rate(value, prismatic=prismatic, degrees=degrees, order=order)
+
+        # The unit once, after the second: "0.35 → 2.94 m/s²".
+        first = re.match(r"[-\d.]+", shown(start, 2)).group()
+        text = f"{shown(speed, 1)}, {first} → {shown(end, 2)}"
+        if most > max(start, end) and check.start_frame < frame < check.end_frame:
+            text += f", most {shown(most, 2)} at {frame}"
+        return text
+
+    return [
+        "Tool " + rates(
+            check.tool_speed, check.tool_accel_start, check.tool_accel_end,
+            check.tool_accel, check.tool_accel_frame, True,
+        ),
+        "Turning " + rates(
+            check.tool_turn_speed, check.tool_turn_accel_start, check.tool_turn_accel_end,
+            check.tool_turn_accel, check.tool_turn_accel_frame, False,
+        ),
+    ]
 
 
 def _draw_capsule_counts(layout, rig, capsules, meshes) -> None:

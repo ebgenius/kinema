@@ -360,7 +360,20 @@ solves it, and each move gets a row listing what went wrong:
 - the hardest-accelerating joint against its acceleration limit, measured at the waypoints
   too, from the frames either side: a linear move changes speed there at once;
 - a joint that jumped more than a radian (or 25 cm) in one frame, which is how a
-  configuration flip shows.
+  configuration flip shows;
+- on a linear move, the tool going faster than the robot's **TCP Speed Limit**, with the
+  frame, as a controller holds a linear move to its programmed speed. It is set in **Motion
+  Limits**; 0, the default, is none. Joint moves are held to the joints' limits alone.
+
+Under each move, two lines say how the tool moved, whatever was found: its fastest speed,
+then its acceleration on the move's first frame and on its last, where it meets the moves
+either side. *Tool 0.129 m/s, 7.92 → 5.83 m/s²* is a linear move entering its line hard and
+leaving it hard, as Generate Motion keys it; after Optimize Motion, the same move reads
+*0.348 → 2.94 m/s²*. Where a frame inside the move accelerates harder than both ends, the
+line adds it with its frame: *, most 0.964 m/s² at 3*. The second line is the same for the
+tool's turning. They are measured as Trace Tool measures them, but in the robot's own
+space: moving or scaling the robot's object doesn't change them, as it doesn't change what
+a controller reports.
 
 **Check Again** plays it through after you've edited the curves by hand. Once the waypoints
 change, the panel says the check is out of date. On a job Optimize Motion wrote, it also says

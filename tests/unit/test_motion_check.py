@@ -290,6 +290,82 @@ class TestAcceleration:
         assert (result.accel_ratio, result.accel_joint) == (0.0, "")
 
 
+class TestTheTool:
+    """Still to frame 11, then 10 mm and 0.02 rad about Z a frame: 0.24 m/s and
+    0.48 rad/s at 24 fps, reached at once at 11 -- 5.76 m/s² and 11.52 rad/s² there."""
+
+    @staticmethod
+    def _kinked(frames=range(0, 23)):
+        frames = list(frames)
+        tools = [
+            _pose((0.01 * max(f - 11, 0), 0.0, 0.0), 0.02 * max(f - 11, 0)) for f in frames
+        ]
+        return _samples(frames, [[0.0]] * len(frames), tools)
+
+    def _move(self, start, end, move="JOINT", samples=None, **limit):
+        samples = self._kinked() if samples is None else samples
+        return check.check_move(
+            "m", move, start, end, _pose(), _pose(), samples, [JOINT], FPS, **limit
+        )
+
+    def test_its_speed_and_acceleration_at_each_end(self):
+        result = self._move(11, 21)
+        assert result.tool_speed == pytest.approx(0.24)
+        assert result.tool_accel_start == pytest.approx(5.76)
+        assert result.tool_accel_end == pytest.approx(0.0, abs=1e-9)
+        assert (result.tool_accel, result.tool_accel_frame) == (pytest.approx(5.76), 11)
+        assert result.tool_turn_speed == pytest.approx(0.48)
+        assert result.tool_turn_accel_start == pytest.approx(11.52)
+        assert (result.tool_turn_accel, result.tool_turn_accel_frame) == (
+            pytest.approx(11.52), 11
+        )
+
+    def test_the_step_onto_a_move_is_the_move_before_s(self):
+        """Moves meeting at 11: the one ending there was still, and both see the
+        change of speed on the frame they share."""
+        before = self._move(1, 11)
+        assert before.tool_speed == pytest.approx(0.0, abs=1e-9)
+        assert before.tool_accel_end == pytest.approx(5.76)
+
+    def test_a_move_setting_off_where_one_stopped_reads_its_own_speed(self):
+        """Moving up to 11, still after: the move from 11 is still, though the step
+        onto 11 was at speed."""
+        frames = list(range(0, 23))
+        tools = [_pose((0.01 * min(f, 11), 0.0, 0.0)) for f in frames]
+        result = self._move(11, 21, samples=_samples(frames, [[0.0]] * len(frames), tools))
+        assert result.tool_speed == pytest.approx(0.0, abs=1e-9)
+        assert result.tool_accel_start == pytest.approx(5.76)
+
+    def test_without_a_frame_either_side_it_is_not_measured(self):
+        result = self._move(11, 21, samples=self._kinked(range(11, 22)))
+        assert (result.tool_speed, result.tool_accel, result.tool_accel_start) == (-1.0,) * 3
+
+    def test_a_linear_move_over_the_tcp_speed_limit_is_flagged_with_its_frame(self):
+        result = self._move(11, 21, move="LINEAR", tool_speed_limit=0.2)
+        assert result.tool_speed_limit == 0.2
+        # As fast on every frame from 12: which is the fastest is float noise.
+        assert 12 <= result.tool_speed_frame <= 21
+        assert (
+            f"the tool at 120% of its speed limit at frame {result.tool_speed_frame}"
+            in check.problems(result)
+        )
+
+    def test_a_joint_move_is_not_held_to_it(self):
+        result = self._move(11, 21, tool_speed_limit=0.2)
+        assert result.tool_speed_limit == 0.0
+        assert not any("the tool" in problem for problem in check.problems(result))
+
+    def test_no_limit_flags_nothing(self):
+        result = self._move(11, 21, move="LINEAR")
+        assert not any("the tool" in problem for problem in check.problems(result))
+
+    def test_a_move_over_it_needs_frames_in_proportion(self):
+        move = check.MoveCheck(
+            "C", "LINEAR", 0, 30, tool_speed=0.15, tool_speed_limit=0.1
+        )
+        assert check.frames_needed(move, [], [], FPS, False, False) == 45
+
+
 class TestProblems:
     def test_reads_anything_shaped_like_a_check(self):
         """The copy stored on the rig is a Blender property group, not the dataclass."""

@@ -14,6 +14,11 @@ line per move:
   once;
 * the largest jump any joint made between two frames, which is how a
   configuration flip shows up;
+* how fast the tool moved and turned, and how hard it accelerated, as Trace
+  Tool measures it (``rig/trace.py``), in the robot's own space: moving or
+  scaling the robot's object doesn't change it. On a linear move, against the
+  robot's TCP speed limit, as a controller holds a linear move to its
+  programmed speed;
 * where the robot came closest to an obstacle, or into it: which capsule's
   bone, which obstacle, on which frame (``rig/collision.py``).
 
@@ -33,6 +38,9 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import collision
+from .trace import ACCELERATION, ANGULAR_ACCELERATION, ANGULAR_SPEED, SPEED
+from .trace import quaternion as quaternion
+from .trace import rates as tool_rates
 from .velocity import TOLERANCE as SPEED_TOLERANCE
 from .velocity import acceleration
 from .waypoints import MOVE_LINEAR
@@ -139,6 +147,29 @@ class MoveCheck:
     clearance_frame: int = 0
     #: Whether that was between ``clearance_frame`` and the next.
     clearance_between: bool = False
+    #: The tool's fastest speed, in m/s, over a frame of the move's own, and
+    #: the frame it ended on: negative where not measured. See
+    #: :func:`_tool_peaks`.
+    tool_speed: float = -1.0
+    tool_speed_frame: int = 0
+    #: Its hardest acceleration, in m/s², at one of the move's frames, from the
+    #: frames either side; and that frame.
+    tool_accel: float = -1.0
+    tool_accel_frame: int = 0
+    #: Its acceleration on the move's first frame and on its last: where it
+    #: meets the moves either side, and a move keyed LINEAR changes speed at once.
+    tool_accel_start: float = -1.0
+    tool_accel_end: float = -1.0
+    #: The same for its turning, in rad/s and rad/s².
+    tool_turn_speed: float = -1.0
+    tool_turn_speed_frame: int = 0
+    tool_turn_accel: float = -1.0
+    tool_turn_accel_frame: int = 0
+    tool_turn_accel_start: float = -1.0
+    tool_turn_accel_end: float = -1.0
+    #: The TCP speed limit the tool was held to, in m/s: a linear move's, as
+    #: the robot had it when checked. 0 for none, and on a joint move.
+    tool_speed_limit: float = 0.0
 
 
 def check_move(
@@ -153,6 +184,7 @@ def check_move(
     fps: float,
     capsules: tuple = (),
     along: dict | None = None,
+    tool_speed_limit: float = 0.0,
 ) -> MoveCheck:
     """Findings for the move from ``start_frame`` to ``end_frame``, both inclusive.
 
@@ -161,6 +193,7 @@ def check_move(
     the clearance is measured with. ``along`` gives a linear move's two ends
     on each frame, by frame, where they move -- a line on a moving workpiece:
     each frame is measured against the line as it is then.
+    ``tool_speed_limit``, in m/s, is held to on a linear move only; 0 for none.
     """
     own = sorted(
         (s for s in samples if start_frame <= s.frame <= end_frame),
@@ -174,6 +207,8 @@ def check_move(
         result.line_error, result.twist_error = _line_errors(
             own, start_frame, end_frame, start_pose, end_pose, along
         )
+        result.tool_speed_limit = max(float(tool_speed_limit or 0.0), 0.0)
+    _tool_peaks(result, samples, fps)
 
     values = np.array([s.q for s in own], dtype=float)
     result.limit_joint = _limit_joint(values, joints)
@@ -286,6 +321,45 @@ def _in_frame_of(points: np.ndarray, matrix) -> np.ndarray:
     return (points - matrix[:3, 3]) @ matrix[:3, :3]
 
 
+def _tool_peaks(result: MoveCheck, samples: list[Sample], fps: float) -> None:
+    """The tool's fastest and hardest on ``result``'s move, from the samples' tool poses.
+
+    As the joints are read: a speed over a frame the move has both ends of, so
+    the step onto its first frame is the move before's; an acceleration at
+    each of its frames, from the frames either side, which at its ends lie in
+    the moves next to it -- where a move keyed LINEAR changes speed at once.
+    Only whole frames a frame apart count. Left unmeasured, negative, without
+    a frame either side of the move's.
+    """
+    start, end = result.start_frame, result.end_frame
+    tools = {s.frame: s.tool for s in samples if not s.subframe}
+    frames = range(start - 1, end + 2)
+    if end <= start or any(frame not in tools for frame in frames):
+        return
+    measured = tool_rates([tools[frame] for frame in frames], fps)
+    # measured[kind][i] is at frame start + i.
+    for kind, field, first in (
+        (SPEED, "tool_speed", 1),
+        (ACCELERATION, "tool_accel", 0),
+        (ANGULAR_SPEED, "tool_turn_speed", 1),
+        (ANGULAR_ACCELERATION, "tool_turn_accel", 0),
+    ):
+        values = measured[kind][first:]
+        index = int(np.argmax(values))
+        setattr(result, field, float(values[index]))
+        setattr(result, f"{field}_frame", start + first + index)
+        if not first:
+            setattr(result, f"{field}_start", float(values[0]))
+            setattr(result, f"{field}_end", float(values[-1]))
+
+
+def tool_speed_ratio(check) -> float:
+    """The tool's fastest speed as a fraction of its TCP speed limit: 0 without one."""
+    limit = getattr(check, "tool_speed_limit", 0.0)
+    speed = getattr(check, "tool_speed", -1.0)
+    return speed / limit if limit > 0.0 and speed > 0.0 else 0.0
+
+
 def clearance_when(check) -> str:
     """When ``check``'s closest approach was, in words: at a frame or just after it."""
     frame = check.clearance_frame
@@ -344,6 +418,12 @@ def problems(check) -> list[str]:
         found.append(
             f"{check.accel_joint} at {accel_ratio * 100:.0f}% of its acceleration limit"
         )
+    tool_ratio = tool_speed_ratio(check)
+    if tool_ratio > 1.0 + SPEED_TOLERANCE:
+        found.append(
+            f"the tool at {tool_ratio * 100:.0f}% of its speed limit "
+            f"at frame {check.tool_speed_frame}"
+        )
     needed = getattr(check, "frames_needed", 0)
     if needed and needed > check.end_frame - check.start_frame:
         found.append(f"needs about {needed} frames, has {check.end_frame - check.start_frame}")
@@ -366,7 +446,8 @@ def problems(check) -> list[str]:
 
 
 def frames_needed(check, samples, joints, fps, starts_job: bool, ends_job: bool) -> int:
-    """About how many frames a move needs to keep within its speed and acceleration limits.
+    """About how many frames a move needs to keep within its speed and acceleration limits,
+    and a linear move within its TCP speed limit.
 
     The move slowed down evenly: its speeds fall with the time it takes, and its
     accelerations with the square of it. That holds for a path that keeps its
@@ -386,7 +467,7 @@ def frames_needed(check, samples, joints, fps, starts_job: bool, ends_job: bool)
     last = check.end_frame if ends_job else check.end_frame - 1
     own = [sample for sample in samples if first <= sample.frame <= last]
     inner, _ = _hardest_acceleration(samples, first, last, joints, fps) if own else (0.0, "")
-    scale = max(check.speed_ratio, math.sqrt(inner))
+    scale = max(check.speed_ratio, tool_speed_ratio(check), math.sqrt(inner))
     if frames <= 0 or scale <= 1.0 + SPEED_TOLERANCE:
         return 0
     # Less a hair, so a ratio of 1.5 read back as 1.5000001 asks for 30 frames, not 31.
@@ -459,28 +540,6 @@ def _limit_joint(values: np.ndarray, joints: list[Joint]) -> str:
 # --------------------------------------------------------------------------
 # rotations, in (w, x, y, z)
 # --------------------------------------------------------------------------
-def quaternion(rotation: np.ndarray) -> np.ndarray:
-    """A unit quaternion for a rotation matrix, with w >= 0."""
-    r = np.asarray(rotation, dtype=float)
-    trace = float(np.trace(r))
-    if trace > 0.0:
-        s = math.sqrt(trace + 1.0) * 2.0
-        q = np.array(
-            [0.25 * s, (r[2, 1] - r[1, 2]) / s, (r[0, 2] - r[2, 0]) / s, (r[1, 0] - r[0, 1]) / s]
-        )
-    else:
-        i = int(np.argmax(np.diag(r)))
-        j, k = (i + 1) % 3, (i + 2) % 3
-        s = math.sqrt(max(1.0 + r[i, i] - r[j, j] - r[k, k], 0.0)) * 2.0
-        q = np.zeros(4)
-        q[0] = (r[k, j] - r[j, k]) / s
-        q[1 + i] = 0.25 * s
-        q[1 + j] = (r[j, i] + r[i, j]) / s
-        q[1 + k] = (r[k, i] + r[i, k]) / s
-    q = q / (np.linalg.norm(q) or 1.0)
-    return -q if q[0] < 0.0 else q
-
-
 def slerp(a: np.ndarray, b: np.ndarray, fraction: float) -> np.ndarray:
     """Spherical interpolation the short way round."""
     b = -b if float(a @ b) < 0.0 else b
