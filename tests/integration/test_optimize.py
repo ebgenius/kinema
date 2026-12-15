@@ -251,11 +251,55 @@ class TestOptimizing:
             tool = np.array(arm6.pose.bones[wp._tool_bone(arm6)].matrix)
             assert 1000.0 * np.linalg.norm(tool[:3, 3] - goal[:3, 3]) < 0.01, frame
 
+    def test_a_turn_in_place_keeps_generate_motion_s_pace(self, arm6, builder, modules):
+        """C taught where B is, the last joint turned 0.5 rad: a linear move with no
+        line to read the tool's place off. It keeps the pace Generate Motion gave
+        it, turned as it was on each frame."""
+        import bpy
+
+        wp = modules("ops.waypoints")
+        trajectory = modules("solver.trajectory")
+        ik_name = arm6[builder.PROP_IK_BONE]
+        tcp = arm6.get(builder.PROP_TCP_BONE) or builder.TCP_BONE
+        offsets = list(OFFSETS)
+        offsets[2] = list(np.array(OFFSETS[1]) + [0.0, 0.0, 0.0, 0.0, 0.0, 0.5])
+        for index, (frame, offset, move) in enumerate(zip(ROOMY, offsets, MOVES, strict=True)):
+            bpy.context.scene.frame_set(frame)
+            _set_q(builder, arm6, HOME + np.array(offset))
+            arm6.pose.bones[ik_name].matrix = arm6.pose.bones[tcp].matrix.copy()
+            bpy.context.view_layer.update()
+            assert "FINISHED" in bpy.ops.kinema.add_waypoint(name="ABCD"[index])
+            if index:
+                arm6.kinema_motions[-1].move = move
+        poses = [np.array(wp.pose_of(w)) for w in arm6.kinema_waypoints]
+        apart = float(np.linalg.norm(poses[2][:3, 3] - poses[1][:3, 3]))
+        assert apart < trajectory.SHORTEST_LINE, f"precondition: {1000 * apart:.3f} mm apart"
+        assert "FINISHED" in bpy.ops.kinema.generate_motion()
+
+        def turns():
+            out = []
+            for frame in range(ROOMY[1], ROOMY[2] + 1):
+                bpy.context.scene.frame_set(frame)
+                out.append(np.array(arm6.pose.bones[wp._tool_bone(arm6)].matrix)[:3, :3])
+            return out
+
+        before = turns()
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        after = turns()
+        off = max(
+            float(np.degrees(np.arccos(np.clip((np.trace(a.T @ b) - 1.0) / 2.0, -1.0, 1.0))))
+            for a, b in zip(before, after, strict=True)
+        )
+        # 0.1° by smoothing; read off a line with no length, 13°.
+        assert off < 0.5, f"{off:.4f}° from Generate Motion's turn"
+        assert not any(_problems(modules, arm6).values()), _problems(modules, arm6)
+
     def test_a_job_on_a_moving_workpiece_stays_on_it(self, arm6, builder, modules):
         """The ROOMY job taught relative to an Empty that goes 30 mm out across C's
         line and back while it runs, frames 61-121. Optimized, the tool keeps to the
         line where the Empty has it on each frame, and meets each waypoint where
-        the Empty has it then."""
+        the Empty has it then. Its pace along the line is the solve's own (#170),
+        but always forward."""
         import bpy
         from mathutils import Vector
 
@@ -295,7 +339,8 @@ class TestOptimizing:
             to_rig = np.linalg.inv(np.array(arm6.matrix_world)) @ np.array(empty.matrix_world)
             return (to_rig @ local[name])[:3, 3]
 
-        worst = behind = 0.0
+        worst = 0.0
+        places = []
         for frame in range(61, 122):
             bpy.context.scene.frame_set(frame)
             start, end = on_empty("B"), on_empty("C")
@@ -303,11 +348,11 @@ class TestOptimizing:
             line = end - start
             along = np.clip((tool - start) @ line / (line @ line), 0.0, 1.0)
             worst = max(worst, float(np.linalg.norm(tool - (start + along * line))))
-            # And at its pace along it.
-            paced = start + (frame - 61) / 60 * line
-            behind = max(behind, float(np.linalg.norm(tool - paced)))
+            places.append(float(along) * float(np.linalg.norm(line)))
         assert 1000.0 * worst < 0.01, f"{1000.0 * worst:.4f} mm off the moving line"
-        assert 1000.0 * behind < 0.01, f"{1000.0 * behind:.4f} mm from its place on the line"
+        # Going forward along it, however fast: never back by more than 0.01 mm.
+        back = max(before - after for before, after in itertools.pairwise(places))
+        assert 1000.0 * back < 0.01, f"{1000.0 * back:.4f} mm back along the moving line"
         for name, frame in zip("ABCD", ROOMY, strict=True):
             bpy.context.scene.frame_set(frame)
             tool = np.array(arm6.pose.bones[wp._tool_bone(arm6)].matrix)[:3, 3]

@@ -20,9 +20,10 @@ from .test_optimize import TIGHT, _job, arm6, builder, modules  # noqa: F401
 pytestmark = requires_bpy
 
 #: The linear move, before and after Optimize Motion: its fastest speed, and its
-#: acceleration entering the line and leaving it -- the issue's table.
+#: acceleration entering the line and leaving it. Optimize Motion paces the line
+#: itself (#170), easing in and out of it, so it runs faster in the middle.
 BEFORE = (0.129, 7.92, 5.83)
-AFTER = (0.129, 0.35, 2.94)
+AFTER = (0.172, 0.0809, 0.721)
 
 
 def _rows(rig):
@@ -78,11 +79,11 @@ class TestTheTightJob:
         assert lines(rows["C"], degrees=True)[1].startswith("Turning ")
         assert "FINISHED" in bpy.ops.kinema.optimize_motion()
         rows = _rows(arm6)
-        assert lines(rows["C"], degrees=True)[0] == "Tool 0.129 m/s, 0.348 → 2.94 m/s²"
-        # B's hardest is inside it, at 3, harder than at either end: said so.
+        assert lines(rows["C"], degrees=True)[0] == "Tool 0.172 m/s, 0.0809 → 0.721 m/s²"
+        # B's hardest is inside it, at 54, harder than at either end: said so.
         tool = lines(rows["B"], degrees=True)[0]
         assert rows["B"].tool_accel > max(rows["B"].tool_accel_start, rows["B"].tool_accel_end)
-        assert tool == "Tool 0.572 m/s, 0.833 → 0.348 m/s², most 0.964 m/s² at 3"
+        assert tool == "Tool 0.637 m/s, 0.536 → 0.0809 m/s², most 1.17 m/s² at 54"
 
     def test_a_check_from_before_shows_none(self, addon):
         assert _panel(addon).tool_lines(SimpleNamespace(tool_speed=-1.0), degrees=True) == []
@@ -131,6 +132,23 @@ class TestTheTcpSpeedLimit:
         )
         for name in ("B", "D"):
             assert not any("the tool" in problem for problem in found[name]), name
+
+    def test_optimize_motion_keeps_a_line_under_it(self, arm6, builder, modules):  # noqa: F811
+        """Paced by the solve, C runs at 0.172 m/s in its middle: at 0.15 m/s it is
+        held under that instead, and the check finds nothing."""
+        import bpy
+
+        check = modules("rig.motion_check")
+        _job(builder, arm6, TIGHT)
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        assert _rows(arm6)["C"].tool_speed > 0.16, "precondition: faster than the limit"
+        arm6.kinema_tcp_speed_limit = 0.15
+        assert "FINISHED" in bpy.ops.kinema.generate_motion()
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        line = _rows(arm6)["C"]
+        assert line.tool_speed <= 0.15
+        assert line.tool_accel_end < 1.0
+        assert not any(check.problems(row) for row in arm6.kinema_motion_check)
 
     def test_changing_it_marks_the_check_out_of_date(self, addon, arm6, builder, modules):  # noqa: F811
         import bpy

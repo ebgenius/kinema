@@ -19,10 +19,12 @@ kept the rig's Keep Clear By from every obstacle on every frame, where the
 waypoints and lines leave room: the arm takes another way round, or another
 elbow, where it can. It is a cost, as the limits are, and a weak one: where
 the job itself runs into an obstacle, the job wins, and the Motion Check says
-where (``solver/trajectory.py``). Not a linear move's
-timing: the line's targets are where Generate Motion put the tool on each
-frame, so it still runs along the line at a steady speed, and the joint moves
-either side ease into it and out of it. A move that can't
+where (``solver/trajectory.py``). A linear move's pace along its line, too
+(#170): the tool stays on the line and turns as its place on it says, but how
+far along it is on each frame is the solve's, which eases it in and out where
+the line meets the moves either side, under the rig's TCP Speed Limit. A line
+shorter than ``trajectory.SHORTEST_LINE``, a turn in place, keeps Generate
+Motion's pace: there is no line to read the tool's place off. A move that can't
 keep within its limits in the frames it has comes out as close as it gets,
 and the Motion Check says about how many frames it needs. A linear move whose
 line runs a joint into its limit can't be kept to in any number of frames, and
@@ -513,20 +515,52 @@ def assemble(
         targets[frame - first] = to_solver @ np.array(pose, dtype=float) @ correction
         weight[frame - first] = 1.0
 
+    count = len(frames)
+    eye = np.repeat(np.eye(4)[None], count, axis=0)
+    line_start, line_end = eye.copy(), eye.copy()
+    line_weight, step = np.zeros(count), np.zeros(count)
+    from_start, to_end, length = np.zeros(count), np.zeros(count), np.zeros(count)
+    corner = np.zeros(count)
+
     for span in plan:
         aim(span.start_frame, wp.pose_of(span.start, placement, span.start_frame))
         aim(span.end_frame, wp.pose_of(span.end, placement, span.end_frame))
-        if span.move == MOVE_LINEAR or wp.is_still(span):
-            # The tool's line, carried to the link afterwards: the link's own
-            # origin doesn't travel in a straight line when the tool does. A
-            # hold is still at its waypoint, which nothing may pull it off: not
-            # an obstacle, and not the smoothing either side. On an object that
-            # moves, both are where it has them on each frame.
+        if wp.is_still(span):
+            # A hold is still at its waypoint, which nothing may pull it off:
+            # not an obstacle, and not the smoothing either side. On an object
+            # that moves, where it has it on each frame.
+            for frame in range(span.start_frame + 1, span.end_frame):
+                aim(frame, wp.pose_of(span.start, placement, frame))
+        elif span.move == MOVE_LINEAR and _line_length(span, placement) < trajectory.SHORTEST_LINE:
+            # A turn in place, or near enough: no line to read the tool's place
+            # off, so it keeps Generate Motion's pace, aimed where that has it.
             for frame in range(span.start_frame + 1, span.end_frame):
                 fraction = (frame - span.start_frame) / span.frames
                 start = wp.pose_of(span.start, placement, frame)
                 end = wp.pose_of(span.end, placement, frame)
                 aim(frame, wp._between(start, end, fraction))
+        elif span.move == MOVE_LINEAR:
+            # Where it meets the moves either side, the tool's acceleration is
+            # kept down: easing along the line is what can lower it.
+            for end_frame in (span.start_frame, span.end_frame):
+                low = max(end_frame - trajectory.CORNER_FRAMES - first, 0)
+                corner[low : end_frame + trajectory.CORNER_FRAMES - first + 1] = 1.0
+            # The tool's line, carried to the link afterwards: the link's own
+            # origin doesn't travel in a straight line when the tool does. Its
+            # place along the line on each frame is the solve's to choose, from
+            # Generate Motion's steady pace: the line is kept, not its timing.
+            # On an object that moves, the line is where it has it on each frame.
+            for frame in range(span.start_frame + 1, span.end_frame + 1):
+                row = frame - first
+                start = to_solver @ np.array(wp.pose_of(span.start, placement, frame), dtype=float)
+                end = to_solver @ np.array(wp.pose_of(span.end, placement, frame), dtype=float)
+                step[row] = 1.0
+                from_start[row] = float(frame - 1 == span.start_frame)
+                to_end[row] = float(frame == span.end_frame)
+                length[row] = float(np.linalg.norm(end[:3, 3] - start[:3, 3]))
+                if frame < span.end_frame:
+                    line_start[row], line_end[row] = start, end
+                    line_weight[row] = 1.0
 
     # The limits the Motion Check measures against: the bones'.
     speed = np.full(dof, trajectory.UNLIMITED)
@@ -552,8 +586,39 @@ def assemble(
         acceleration_limit=acceleration,
         dt=float(dt),
         link_index=int(pyroki.target_link_index),
+        lines=trajectory.Lines(
+            start=line_start,
+            end=line_end,
+            weight=line_weight,
+            step=step,
+            from_start=from_start,
+            to_end=to_end,
+            length=length,
+            corner=corner,
+            correction=np.array(correction, dtype=float),
+            speed_limit=_tcp_speed_limit(rig),
+        ),
     )
     return problem, free
+
+
+def _line_length(span, placement) -> float:
+    """How long a linear move's line is, at its shortest over its frames."""
+    return min(
+        float(
+            np.linalg.norm(
+                np.array(wp.pose_of(span.end, placement, frame), dtype=float)[:3, 3]
+                - np.array(wp.pose_of(span.start, placement, frame), dtype=float)[:3, 3]
+            )
+        )
+        for frame in range(span.start_frame, span.end_frame + 1)
+    )
+
+
+def _tcp_speed_limit(rig) -> float:
+    """The rig's TCP Speed Limit, m/s, or :data:`trajectory.UNLIMITED` for none."""
+    limit = float(getattr(rig, "kinema_tcp_speed_limit", 0.0) or 0.0)
+    return limit if limit > 0.0 else trajectory.UNLIMITED
 
 
 # --------------------------------------------------------------------------

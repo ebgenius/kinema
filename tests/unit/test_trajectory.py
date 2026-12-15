@@ -616,3 +616,60 @@ class TestPaddingTheCell:
         with pytest.raises(base.SolverError, match="don't match this kernel"):
             optimizer.dispatch(None, _problem(frames=10))
 
+
+def _lines(frames=10):
+    """One line over frames 2-7: its start and end a step apart along x on each frame."""
+    start = np.repeat(np.eye(4)[None], frames, axis=0)
+    end = start.copy()
+    end[:, 0, 3] = 0.1 + 0.01 * np.arange(frames)
+    inside = np.zeros(frames)
+    inside[3:7] = 1.0
+    step = np.zeros(frames)
+    step[3:8] = 1.0
+    from_start, to_end = np.zeros(frames), np.zeros(frames)
+    from_start[3], to_end[7] = 1.0, 1.0
+    corner = np.zeros(frames)
+    corner[0:5] = corner[5:10] = 1.0
+    return trajectory.Lines(
+        start=start, end=end, weight=inside, step=step, from_start=from_start,
+        to_end=to_end, length=step * 0.1, corner=corner, correction=np.eye(4),
+        speed_limit=0.5,
+    )
+
+
+class TestLines:
+    def test_lines_are_held_on_the_rest_frames_and_ask_nothing_there(self):
+        lines = _lines(frames=10)
+        padded, own = trajectory.at_rest(replace(_problem(frames=10), lines=lines))
+        rest, after = trajectory.REST_FRAMES, padded.frames - own.stop
+        got = padded.lines
+        np.testing.assert_array_equal(got.end[own], lines.end)
+        np.testing.assert_array_equal(got.end[:rest], lines.end[:1].repeat(rest, 0))
+        np.testing.assert_array_equal(got.end[own.stop:], lines.end[-1:].repeat(after, 0))
+        for name in ("weight", "step", "from_start", "to_end", "length", "corner"):
+            field = getattr(got, name)
+            assert len(field) == padded.frames, name
+            np.testing.assert_array_equal(field[own], getattr(lines, name), err_msg=name)
+            assert not field[:rest].any() and not field[own.stop:].any(), name
+        assert got.speed_limit == 0.5
+
+    def test_a_job_without_lines_frees_no_frame(self):
+        padded, _ = trajectory.at_rest(_problem(frames=10))
+        lines = padded.lines
+        assert len(lines.weight) == padded.frames
+        for name in ("weight", "step", "corner"):
+            assert not getattr(lines, name).any(), name
+
+    def test_corner_rows_are_the_corner_frames_padded_with_rows_weighing_nothing(self):
+        """The first and last frames have no frame either side, and are left out."""
+        corner = np.zeros(12)
+        corner[[0, 2, 3, 9, 11]] = 1.0
+        rows = trajectory._corner_rows(np, corner)
+        np.testing.assert_array_equal(rows["corner_rows"], [2, 3, 9, 1, 1, 1])
+        np.testing.assert_array_equal(rows["corner_weight"], [1, 1, 1, 0, 0, 0])
+
+    def test_more_corner_frames_than_half_the_frames_are_refused(self):
+        corner = np.zeros(12)
+        corner[1:8] = 1.0
+        with pytest.raises(base.SolverError, match="7 frames by them, the most is 6"):
+            trajectory._corner_rows(np, corner)
