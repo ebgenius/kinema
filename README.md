@@ -354,7 +354,9 @@ from frame 40 to frame 30 does not leave the robot visiting frame 40 as well.
 
 Generating ends with a **Motion Check**: the job is played through once, solved as playback
 solves it, and each move gets a row listing what went wrong:
-- how far a linear move's tool strayed from its line, or turned off the shortest turn;
+- how far a linear move's tool strayed from its line, or turned off the shortest turn at its
+  place along the line. Both are about the path, not the pace: a tool behind or ahead of
+  Generate Motion's steady pace is on its line if it is on it, turned for where it is;
 - a joint that reached its limit;
 - the fastest joint against its velocity limit;
 - the hardest-accelerating joint against its acceleration limit, measured at the waypoints

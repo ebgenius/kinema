@@ -268,6 +268,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A linear move's turn is judged along its line** (#170). The Motion Check compared the
+  tool's orientation with the turn at the frame's share of the move's time, so a tool on its
+  line but ahead of or behind the steady pace read as turned off it. It now compares it with
+  the turn at the tool's own place along the line, give or take the tenth of a millimetre a
+  tool may stray from it. A turn with no line is judged against its nearest point, and a
+  tool that stalls on its line is flagged by the joint that stopped it, and the speed it
+  makes up afterwards, rather than by its turn.
 - **One material per finish** (#106). Each mesh file brings its own copy of its materials,
   so a UR5e arrived with 20 materials for its 4 finishes. Materials are now one material
   across a robot's links when their files gave them the same name, read from the file, so

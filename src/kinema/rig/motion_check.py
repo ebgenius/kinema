@@ -500,13 +500,17 @@ def _line_errors(
     Against the segment as it is on each sample's frame, where ``along`` says
     it moves.
 
-    Distance to the *segment*, not to where the tool should be at that frame:
-    the claim a linear move makes is about the path. The turn is compared at the
-    frame's own fraction of the move, since orientation has no path to measure
-    against otherwise.
+    Both are about the path, not the timing: a linear move claims where the
+    tool goes, and Optimize Motion is free to change when it gets there.
+    - Its distance is to the *segment*, not to where the tool should be at
+      that frame.
+    - Its turn is compared with the turn at the tool's own place along the
+      segment, give or take :data:`LINE_TOLERANCE` along it either way. A line
+      millimetres long turns its whole turn in those millimetres, and the slack
+      keeps noise in where the tool is along it from reading as a turn off it.
+      On a segment with no length, that's anywhere on the turn: the nearest
+      point of it, as for a position the nearest point of the segment.
     """
-    span = max(end_frame - start_frame, 1)
-
     worst_line = worst_twist = 0.0
     for sample in samples:
         first, last = start_pose, end_pose
@@ -515,19 +519,24 @@ def _line_errors(
         a = np.asarray(first, dtype=float)[:3, 3]
         b = np.asarray(last, dtype=float)[:3, 3]
         segment = b - a
-        length_squared = float(segment @ segment)
+        length = float(np.linalg.norm(segment))
         point = np.asarray(sample.tool, dtype=float)[:3, 3]
-        if length_squared > 0.0:
-            fraction = float(np.clip((point - a) @ segment / length_squared, 0.0, 1.0))
+        if length > 0.0:
+            fraction = float(np.clip((point - a) @ segment / length**2, 0.0, 1.0))
+            slack = LINE_TOLERANCE / length
         else:
-            fraction = 0.0
+            fraction, slack = 0.0, 1.0
         worst_line = max(worst_line, float(np.linalg.norm(point - (a + fraction * segment))))
 
-        q_start = quaternion(np.asarray(first)[:3, :3])
-        q_end = quaternion(np.asarray(last)[:3, :3])
-        expected = slerp(q_start, q_end, (sample.frame - start_frame) / span)
         worst_twist = max(
-            worst_twist, angle_between(quaternion(np.asarray(sample.tool)[:3, :3]), expected)
+            worst_twist,
+            off_turn(
+                quaternion(np.asarray(sample.tool)[:3, :3]),
+                quaternion(np.asarray(first)[:3, :3]),
+                quaternion(np.asarray(last)[:3, :3]),
+                max(fraction - slack, 0.0),
+                min(fraction + slack, 1.0),
+            ),
         )
     return worst_line, worst_twist
 
@@ -566,3 +575,31 @@ def slerp(a: np.ndarray, b: np.ndarray, fraction: float) -> np.ndarray:
 def angle_between(a: np.ndarray, b: np.ndarray) -> float:
     """The rotation angle taking one orientation to the other, in radians."""
     return 2.0 * math.acos(min(abs(float(a @ b)), 1.0))
+
+
+def off_turn(q: np.ndarray, start: np.ndarray, end: np.ndarray, low: float, high: float) -> float:
+    """How far ``q`` is from the nearest point of the short turn from ``start`` to
+    ``end``, between fractions ``low`` and ``high`` of it, in radians.
+
+    The turn is an arc of the great circle through the two quaternions, so the
+    nearest point is ``q`` projected onto that circle, held to the arc. ``q``
+    and ``-q`` are one orientation, and project to opposite points: both are
+    tried, and the ends of the arc.
+    """
+    end = -end if float(start @ end) < 0.0 else end
+    across = end - float(start @ end) * start
+    norm = float(np.linalg.norm(across))
+    if norm < 1e-12:
+        return angle_between(q, start)
+    across = across / norm
+    turn = math.atan2(norm, float(start @ end))
+
+    def at(phi: float) -> np.ndarray:
+        return math.cos(phi) * start + math.sin(phi) * across
+
+    lowest, highest = low * turn, high * turn
+    x, y = float(q @ start), float(q @ across)
+    candidates = [lowest, highest]
+    for phi in (math.atan2(y, x), math.atan2(-y, -x)):
+        candidates.append(min(max(phi, lowest), highest))
+    return min(angle_between(q, at(phi)) for phi in candidates)

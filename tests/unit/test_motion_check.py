@@ -131,14 +131,76 @@ class TestLinearMoves:
         )
         assert good.twist_error == pytest.approx(0.0, abs=1e-6)
 
-        # The long way round passes through 0 instead.
+        # The long way round passes through 0 instead. A line with no length is
+        # judged against the nearest point of its turn, its start at 170.
         tools[1] = _pose(turn=0.0)
         bad = check.check_move(
             "b", "LINEAR", 1, 3, start, end, _samples([1, 2, 3], [[0.0]] * 3, tools),
             [JOINT], FPS,
         )
-        assert math.degrees(bad.twist_error) == pytest.approx(180.0, abs=1e-4)
+        assert math.degrees(bad.twist_error) == pytest.approx(170.0, abs=1e-4)
         assert any("off" in problem for problem in check.problems(bad))
+
+    def _turning(self, places, turns, length=0.2, frames=None):
+        """A line ``length`` along X turning 90 degrees about Z, the tool ``places``
+        of the way along it and ``turns`` of the way through the turn on each frame."""
+        start, end = _pose((0, 0, 0)), _pose((length, 0, 0), turn=math.pi / 2)
+        frames = frames or list(range(1, len(places) + 1))
+        tools = [
+            _pose((length * place, 0, 0), turn=math.pi / 2 * turn)
+            for place, turn in zip(places, turns, strict=True)
+        ]
+        return check.check_move(
+            "cut", "LINEAR", frames[0], frames[-1], start, end,
+            _samples(frames, [[0.0]] * len(frames), tools), [JOINT], FPS,
+        )
+
+    def test_a_tool_eased_along_its_line_is_on_it(self):
+        """Behind the steady pace and then ahead of it, turned as its place on the
+        line says: Optimize Motion may change a line's timing, not its path."""
+        places = [0.0, 0.05, 0.3, 0.7, 0.95, 1.0]
+        result = self._turning(places, places)
+        assert result.line_error == pytest.approx(0.0, abs=1e-12)
+        assert result.twist_error == pytest.approx(0.0, abs=1e-6)
+        assert check.problems(result) == []
+
+    def test_a_turn_ahead_of_its_place_on_the_line_is_off(self):
+        """A third of the way along, turned two thirds of the turn: 30 degrees off,
+        less the tenth of a millimetre of slack along the line, though as far
+        through the move's frames as two thirds."""
+        result = self._turning([0.0, 1 / 3, 1.0], [0.0, 2 / 3, 1.0], frames=[1, 3, 4])
+        slack = 90.0 * check.LINE_TOLERANCE / 0.2
+        assert math.degrees(result.twist_error) == pytest.approx(30.0 - slack, abs=1e-6)
+        assert "turned 30.0° off" in check.problems(result)
+
+    def test_a_short_line_isn_t_off_its_turn_for_where_the_tool_is_along_it(self):
+        """A 1 mm line turning 90 degrees: the tool 50 microns ahead along it, turned
+        for where the line says on that frame. The tenth of a millimetre a tool may
+        stray from its line is slack along it too."""
+        result = self._turning([0.0, 0.55, 1.0], [0.0, 0.5, 1.0], length=0.001)
+        assert result.twist_error == pytest.approx(0.0, abs=1e-6)
+        # Past that slack, it is off: 0.3 mm ahead is 0.2 mm, or 18 degrees, past it.
+        result = self._turning([0.0, 0.8, 1.0], [0.0, 0.5, 1.0], length=0.001)
+        assert math.degrees(result.twist_error) == pytest.approx(18.0, abs=1e-4)
+
+    def test_a_turn_without_a_line_is_measured_from_the_turn(self):
+        """No length to place the tool by: anywhere on the turn is on it, and off it
+        is measured from its nearest point."""
+        start, end = _pose(), _pose(turn=math.pi / 2)
+        on = [start, _pose(turn=1.4), end]
+        result = check.check_move(
+            "spin", "LINEAR", 1, 3, start, end, _samples([1, 2, 3], [[0.0]] * 3, on),
+            [JOINT], FPS,
+        )
+        assert result.twist_error == pytest.approx(0.0, abs=1e-6)
+        tilted = _pose(turn=0.7)
+        c, s = math.cos(0.1), math.sin(0.1)
+        tilted[:3, :3] = tilted[:3, :3] @ np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
+        result = check.check_move(
+            "spin", "LINEAR", 1, 3, start, end,
+            _samples([1, 2, 3], [[0.0]] * 3, [start, tilted, end]), [JOINT], FPS,
+        )
+        assert result.twist_error == pytest.approx(0.1, abs=1e-6)
 
     def test_a_joint_move_has_no_line_to_keep(self):
         result = check.check_move(
