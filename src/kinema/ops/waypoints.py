@@ -2103,6 +2103,23 @@ class KinemaMoveCheck(PropertyGroup):
     clearance_between: BoolProperty(
         name="Between Frames", description="The closest approach was just after that frame"
     )
+    tool_speed: FloatProperty(name="Tool Speed", default=-1.0, unit="VELOCITY")
+    tool_speed_frame: IntProperty(name="Tool Speed Frame")
+    tool_accel: FloatProperty(name="Tool Acceleration", default=-1.0, unit="ACCELERATION")
+    tool_accel_frame: IntProperty(name="Tool Acceleration Frame")
+    tool_accel_start: FloatProperty(
+        name="Tool Acceleration at Start", default=-1.0, unit="ACCELERATION"
+    )
+    tool_accel_end: FloatProperty(
+        name="Tool Acceleration at End", default=-1.0, unit="ACCELERATION"
+    )
+    tool_turn_speed: FloatProperty(name="Tool Turning Speed", default=-1.0)
+    tool_turn_speed_frame: IntProperty(name="Tool Turning Speed Frame")
+    tool_turn_accel: FloatProperty(name="Tool Turning Acceleration", default=-1.0)
+    tool_turn_accel_frame: IntProperty(name="Tool Turning Acceleration Frame")
+    tool_turn_accel_start: FloatProperty(name="Tool Turning Acceleration at Start", default=-1.0)
+    tool_turn_accel_end: FloatProperty(name="Tool Turning Acceleration at End", default=-1.0)
+    tool_speed_limit: FloatProperty(name="TCP Speed Limit", unit="VELOCITY")
 
 
 def check_job(
@@ -2126,6 +2143,7 @@ def check_job(
     joints = check_joints(rig)
     fps = scene_fps(context.scene)
     capsules = tuple(collision_ops.capsules_of(rig))
+    tool_speed_limit = float(getattr(rig, "kinema_tcp_speed_limit", 0.0))
     return [
         motion_check.check_move(
             span.label,
@@ -2139,6 +2157,7 @@ def check_job(
             fps,
             capsules,
             along=_along(span, placement),
+            tool_speed_limit=tool_speed_limit,
         )
         for span in plan
     ]

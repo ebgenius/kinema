@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The tool in the Motion Check** (#169). Under each move, the tool's fastest speed and its
+  acceleration on the move's first and last frames, with the hardest inside it where that is
+  harder, moving and turning, measured as Trace Tool measures them in the robot's own
+  space. And a **TCP Speed Limit**, in Motion Limits: a linear move whose tool goes faster
+  is flagged with the frame, as a controller holds a linear move to its programmed speed.
+  Optimize Motion's estimate of the frames a move needs counts it too.
 - **A Flange bone** (#162) between the last joint and the tool bone, marking the robot's
   mounting flange: the description's `tool0`, or `flange` turned Z out of the face, or the
   last joint's link frame where there is neither. A fresh import puts the tool bone on it,
