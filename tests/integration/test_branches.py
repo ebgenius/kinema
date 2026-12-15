@@ -531,21 +531,29 @@ class TestAutoConfiguration:
     ):
         """Moved on, but sooner than AUTO_INTERVAL after the last search: searched
         once the interval is up, though the target is let go of and nothing else
-        would solve again."""
+        would solve again.
+
+        The interval is set, not waited for, either way: 60 s for "too soon",
+        however long a busy machine takes between the two solves, then 0 for "up".
+        """
         import bpy
         from mathutils import Vector
 
         arm6.kinema_ik_enabled = True
-        goal = self._out_of_reach(arm6, builder, manager, handlers)
-        goal.location += Vector((0.0, 0.02, 0.0))
-        bpy.context.view_layer.update()
-        handlers.solve_rig(arm6, force=True, live=True)
-        assert len(search) == 1, "too soon"
-        retry = first = ik_ops._auto_retry.get(arm6.name)
-        assert retry is not None and bpy.app.timers.is_registered(retry)
-        handlers.solve_rig(arm6, force=True, live=True)
-        assert ik_ops._auto_retry[arm6.name] is retry, "one timer, however many updates"
+        first = retry = None
+        # From the first solve on: a timer left behind fires a minute later, in
+        # another test, on its arm6.
         try:
+            goal = self._out_of_reach(arm6, builder, manager, handlers)
+            monkeypatch.setattr(ik_ops, "AUTO_INTERVAL", 60.0)
+            goal.location += Vector((0.0, 0.02, 0.0))
+            bpy.context.view_layer.update()
+            handlers.solve_rig(arm6, force=True, live=True)
+            assert len(search) == 1, "too soon"
+            retry = first = ik_ops._auto_retry.get(arm6.name)
+            assert retry is not None and bpy.app.timers.is_registered(retry)
+            handlers.solve_rig(arm6, force=True, live=True)
+            assert ik_ops._auto_retry[arm6.name] is retry, "one timer, however many updates"
             monkeypatch.setattr(ik_ops, "AUTO_INTERVAL", 0.0)
             assert ik_ops._playing_or_rendering() is False, "nothing plays here"
             monkeypatch.setattr(ik_ops, "_playing_or_rendering", lambda: True)
@@ -558,8 +566,9 @@ class TestAutoConfiguration:
             assert len(search) == 2, "searched when the timer ran"
             assert arm6.name not in ik_ops._auto_retry
         finally:
-            for timer in (first, retry):
-                if bpy.app.timers.is_registered(timer):
+            pending = ik_ops._auto_retry.pop(arm6.name, None)
+            for timer in (first, retry, pending):
+                if timer is not None and bpy.app.timers.is_registered(timer):
                     bpy.app.timers.unregister(timer)
             arm6.kinema_ik_enabled = False
 
