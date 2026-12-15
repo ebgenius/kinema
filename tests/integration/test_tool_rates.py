@@ -201,8 +201,9 @@ class TestTheTcpSpeedLimit:
     ):
         """0.01 m/s, where C's 258 mm in 60 frames needs 0.129 on average: it can't
         be kept to, and the check says so, with the frames C needs. The waypoints
-        are still met. Measured as a share of the limit, the excess outweighed
-        them the more the lower the limit, and C ended 3.5 mm from one."""
+        are still met, to 0.02 mm. When the excess was measured as a share of the
+        limit, it outweighed them the more the lower the limit, and C ended 3.5 mm
+        from one."""
         import bpy
 
         _job(builder, arm6, TIGHT)
