@@ -502,11 +502,11 @@ quaternion rotations that turn smoothly where Euler angles would jump.
   with live IK solving its linear moves, after on the keys Optimize wrote. The report counts
   the time they take: 0.2 s for the two on arm6's 166-frame job in the tests.
 
-On arm6 in the tests, optimizing leaves the linear move at its steady 0.129 m/s. The tool
-still enters and leaves the line at full speed, but changes speed there much less hard: 0.35
-m/s² entering it, from 7.9, and 2.9 leaving it, from 5.8. The joints' traces show the same:
-entering the line, no joint changes speed by more than 0.38 rad/s², from up to 9.2, and the
-hardest anywhere is 5.7 rad/s², inside the 6 rad/s² limit, from 9.2.
+On arm6 in the tests, optimizing eases the linear move: from its steady 0.129 m/s to 0.172
+m/s in its middle, changing speed far less hard where it meets the moves either side: 0.081
+m/s² entering it, from 7.9, and 0.72 leaving it, from 5.8. The joints' traces show the same:
+entering the line, no joint changes speed by more than 0.40 rad/s², from up to 9.2, and the
+hardest anywhere is 5.9 rad/s², inside the 6 rad/s² limit, from 9.2.
 
 When the shot is right, **Bake IK to Keyframes** turns the whole thing into plain joint
 curves that render with Kinema uninstalled. Joint moves bake as they play, and linear moves

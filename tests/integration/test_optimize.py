@@ -110,13 +110,14 @@ def _set_q(builder, rig, q):
     bpy.context.view_layer.update()
 
 
-def _teach(builder, rig, frames):
-    """Four waypoints at ``frames``, the third arrived at in a line."""
+def _teach(builder, rig, frames, moves=MOVES):
+    """Four waypoints at ``frames``, the third arrived at in a line unless ``moves``
+    says otherwise."""
     import bpy
 
     ik_name = rig[builder.PROP_IK_BONE]
     tcp = rig.get(builder.PROP_TCP_BONE) or builder.TCP_BONE
-    for index, (frame, offset, move) in enumerate(zip(frames, OFFSETS, MOVES, strict=True)):
+    for index, (frame, offset, move) in enumerate(zip(frames, OFFSETS, moves, strict=True)):
         bpy.context.scene.frame_set(frame)
         _set_q(builder, rig, HOME + np.array(offset))
         rig.pose.bones[ik_name].matrix = rig.pose.bones[tcp].matrix.copy()
@@ -126,10 +127,10 @@ def _teach(builder, rig, frames):
             rig.kinema_motions[-1].move = move
 
 
-def _job(builder, rig, frames):
+def _job(builder, rig, frames, moves=MOVES):
     import bpy
 
-    _teach(builder, rig, frames)
+    _teach(builder, rig, frames, moves)
     assert "FINISHED" in bpy.ops.kinema.generate_motion()
 
 
@@ -284,6 +285,33 @@ class TestOptimizing:
             bpy.context.scene.frame_set(frame)
             tool = np.array(arm6.pose.bones[wp._tool_bone(arm6)].matrix)
             assert 1000.0 * np.linalg.norm(tool[:3, 3] - goal[:3, 3]) < 0.01, frame
+
+    @pytest.mark.parametrize(
+        "moves", [MOVES, ("JOINT", "LINEAR", "LINEAR", "JOINT")], ids=["one line", "two lines"]
+    )
+    def test_the_tool_only_goes_forward_along_a_paced_line(self, arm6, builder, modules, moves):
+        """TIGHT, its pace along each line the solve's own: the tool's place on the
+        line never goes back by more than 0.01 mm, two lines sharing B included."""
+        import bpy
+
+        wp = modules("ops.waypoints")
+        _job(builder, arm6, TIGHT, moves)
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        at = {w.name: np.array(wp.pose_of(w))[:3, 3] for w in arm6.kinema_waypoints}
+        lines = [index for index, move in enumerate(moves) if index and move == "LINEAR"]
+        for index in lines:
+            start, end = at["ABCD"[index - 1]], at["ABCD"[index]]
+            line = end - start
+            places = []
+            for frame in range(TIGHT[index - 1], TIGHT[index] + 1):
+                bpy.context.scene.frame_set(frame)
+                tool = np.array(arm6.pose.bones[wp._tool_bone(arm6)].matrix)[:3, 3]
+                places.append(float((tool - start) @ line / (line @ line)))
+            steps = np.diff(places) * float(np.linalg.norm(line))
+            assert 1000.0 * -steps.min() < 0.01, ("ABCD"[index], 1000.0 * -steps.min())
+            assert places[0] == pytest.approx(0.0, abs=1e-4)
+            assert places[-1] == pytest.approx(1.0, abs=1e-4)
+        assert not any(_problems(modules, arm6).values()), _problems(modules, arm6)
 
     def test_a_turn_in_place_keeps_generate_motion_s_pace(self, arm6, builder, modules):
         """C taught where B is, the last joint turned 0.5 rad: a linear move with no
