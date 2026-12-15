@@ -183,6 +183,80 @@ class TestLinearMoves:
         result = self._turning([0.0, 0.8, 1.0], [0.0, 0.5, 1.0], length=0.001)
         assert math.degrees(result.twist_error) == pytest.approx(18.0, abs=1e-4)
 
+    def _spinning(self, turns, frames=None):
+        """A turn in place from 0 to 30 degrees about Z, the tool at ``turns`` degrees."""
+        start, end = _pose(), _pose(turn=math.radians(30))
+        frames = frames or list(range(1, len(turns) + 1))
+        tools = [_pose(turn=math.radians(turn)) for turn in turns]
+        return check.check_move(
+            "spin", "LINEAR", frames[0], frames[-1], start, end,
+            _samples(frames, [[0.0]] * len(frames), tools), [JOINT], FPS,
+        )
+
+    def test_a_turn_that_stops_halfway_misses_its_end(self):
+        """On its path the whole way, but at 15 degrees on the last frame, where
+        the waypoint is at 30: its timing is free between its ends, not at them."""
+        result = self._spinning([0, 5, 10, 15], frames=[1, 15, 30, 41])
+        assert result.twist_error == pytest.approx(0.0, abs=1e-6)
+        assert math.degrees(result.end_turn_miss) == pytest.approx(15.0, abs=1e-6)
+        assert "turned 15.0° from its waypoint at an end" in check.problems(result)
+
+    def test_a_line_that_stops_halfway_misses_its_end(self):
+        result = self._turning([0.0, 0.25, 0.5], [0.0, 0.25, 0.5])
+        assert result.line_error == pytest.approx(0.0, abs=1e-12)
+        assert result.end_miss == pytest.approx(0.1)
+        assert math.degrees(result.end_turn_miss) == pytest.approx(45.0, abs=1e-6)
+        assert "100.0 mm from its waypoint at an end" in check.problems(result)
+
+    def test_a_turn_that_backs_up_is_flagged(self):
+        """20 degrees, back to 10, then on to 30: every orientation on the turn,
+        and both ends met, but 10 degrees of it run backwards."""
+        result = self._spinning([0, 20, 10, 30], frames=[1, 15, 26, 41])
+        assert result.twist_error == pytest.approx(0.0, abs=1e-6)
+        assert result.end_turn_miss == pytest.approx(0.0, abs=1e-6)
+        assert math.degrees(result.turned_back) == pytest.approx(10.0, abs=1e-6)
+        assert "turned 10.0° back" in check.problems(result)
+
+    def test_a_line_run_back_along_is_flagged(self):
+        places = [0.0, 0.5, 0.3, 1.0]
+        result = self._turning(places, places)
+        assert result.went_back == pytest.approx(0.04)
+        assert "went 40.0 mm back along the line" in check.problems(result)
+
+    def test_pausing_on_a_line_or_a_turn_goes_nowhere_back(self):
+        places = [0.0, 0.3, 0.3, 0.3, 1.0]
+        line = self._turning(places, places)
+        spin = self._spinning([30 * place for place in places])
+        for result in (line, spin):
+            assert check.problems(result) == []
+            assert result.went_back == pytest.approx(0.0, abs=1e-9)
+            assert result.turned_back == pytest.approx(0.0, abs=1e-9)
+
+    @pytest.mark.parametrize("end", ["start", "end"])
+    def test_slack_past_an_end_is_counted_from_where_the_tool_is(self, end):
+        """A 1 mm line turning 90 degrees, the tool 0.09 mm past an end and turned
+        for 0.09 mm inside it: 0.18 mm out, 0.08 mm past the slack, 7.2 degrees.
+        Held to the line before the slack was added, it read as on it."""
+        outside, inside = (-0.09, 0.09) if end == "start" else (1.09, 0.91)
+        result = self._turning([0.0, outside, 1.0], [0.0, inside, 1.0], length=0.001)
+        assert math.degrees(result.twist_error) == pytest.approx(7.2, abs=1e-4)
+        assert "turned 7.2° off" in check.problems(result)
+
+    def test_a_turn_whose_ends_are_float_noise_apart_has_no_line(self):
+        """A wrist turn in place, its ends 60 nm apart in float32, the tool standing
+        0.15 mm off that, past the slack, and halfway round: off its line, but on its
+        turn. Placed by the noise, it was thousands of the line's lengths past an
+        end, and judged turned 15 degrees off the end's turn."""
+        start, end = _pose(), _pose((6e-8, 0, 0), turn=math.radians(30))
+        tools = [start, _pose((1.5e-4, 0, 0), turn=math.radians(15)), end]
+        result = check.check_move(
+            "spin", "LINEAR", 1, 3, start, end, _samples([1, 2, 3], [[0.0]] * 3, tools),
+            [JOINT], FPS,
+        )
+        assert result.twist_error == pytest.approx(0.0, abs=1e-6)
+        assert not any("turned" in found for found in check.problems(result))
+        assert "0.1 mm off the line" in check.problems(result)
+
     def test_a_turn_without_a_line_is_measured_from_the_turn(self):
         """No length to place the tool by: anywhere on the turn is on it, and off it
         is measured from its nearest point."""

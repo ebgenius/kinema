@@ -357,7 +357,10 @@ solves it, and each move gets a row listing what went wrong:
 - how far a linear move's tool strayed from its line, past 0.1 mm, or turned off the
   shortest turn, past 0.1°. Both are about the path, not the pace: the turn is compared
   with the turn at the point along the line the tool has reached, give or take that 0.1 mm,
-  so a tool behind or ahead of Generate Motion's steady pace isn't flagged for it;
+  so a tool behind or ahead of Generate Motion's steady pace isn't flagged for it. The pace
+  is free only between the ends, and only forward: on its first and last frames the tool
+  must be at its waypoints, and a tool that goes back along its line, or back round a turn
+  made in place, is flagged with how far;
 - a joint that reached its limit;
 - the fastest joint against its velocity limit;
 - the hardest-accelerating joint against its acceleration limit, measured at the waypoints
