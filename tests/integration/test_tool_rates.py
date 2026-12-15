@@ -87,6 +87,30 @@ class TestTheTightJob:
     def test_a_check_from_before_shows_none(self, addon):
         assert _panel(addon).tool_lines(SimpleNamespace(tool_speed=-1.0), degrees=True) == []
 
+    def test_a_tiny_acceleration_keeps_its_exponent(self, addon):
+        row = SimpleNamespace(
+            start_frame=1, end_frame=10, tool_speed=0.1, tool_accel_start=5e-05,
+            tool_accel_end=0.3, tool_accel=0.3, tool_accel_frame=10, tool_turn_speed=0.0,
+            tool_turn_accel_start=0.0, tool_turn_accel_end=0.0, tool_turn_accel=0.0,
+            tool_turn_accel_frame=10,
+        )
+        assert _panel(addon).tool_lines(row, degrees=True)[0] == "Tool 0.1 m/s, 5e-05 → 0.3 m/s²"
+
+    def test_a_scaled_root_turns_the_tool_as_trace_tool_sees_it(self, arm6, builder, modules):  # noqa: F811
+        """Root scaled 2: B's turning is read off the tool's rotation, not its scaled
+        matrix, and is what Trace Tool measures over the same frames."""
+        import bpy
+
+        trace, rates = modules("ops.trace"), modules("rig.trace")
+        _job(builder, arm6, TIGHT)
+        arm6.pose.bones[builder.ROOT_BONE].scale = (2.0, 2.0, 2.0)
+        assert "FINISHED" in bpy.ops.kinema.check_motion()
+        row = _rows(arm6)["B"]
+        traced = trace.measure(bpy.context, arm6, row.start_frame, row.end_frame).rates
+        assert row.tool_turn_speed == pytest.approx(max(traced[rates.ANGULAR_SPEED][1:]), rel=1e-4)
+        hardest = max(traced[rates.ANGULAR_ACCELERATION])
+        assert row.tool_turn_accel == pytest.approx(hardest, rel=1e-4)
+
 
 class TestTheTcpSpeedLimit:
     def test_it_flags_the_linear_move_only(self, arm6, builder, modules):  # noqa: F811
@@ -107,6 +131,28 @@ class TestTheTcpSpeedLimit:
         )
         for name in ("B", "D"):
             assert not any("the tool" in problem for problem in found[name]), name
+
+    def test_changing_it_marks_the_check_out_of_date(self, addon, arm6, builder, modules):  # noqa: F811
+        import bpy
+
+        outdated = _panel(addon).check_outdated
+        _job(builder, arm6, TIGHT)
+        assert outdated(arm6, bpy.context.scene) == "", "precondition: current"
+        arm6.kinema_tcp_speed_limit = 0.1
+        changed = "The TCP speed limit has changed since this check"
+        assert outdated(arm6, bpy.context.scene) == changed
+        assert "FINISHED" in bpy.ops.kinema.check_motion()
+        assert outdated(arm6, bpy.context.scene) == ""
+
+    def test_it_is_one_number_in_m_s_for_the_whole_job(self, arm6):  # noqa: F811
+        """Not a velocity unit, which Blender scales by the scene's unit scale, and not
+        animatable, which would make the check read it at the playhead."""
+        prop = arm6.bl_rna.properties["kinema_tcp_speed_limit"]
+        assert prop.unit == "NONE"
+        assert "(m/s)" in prop.name
+        assert not prop.is_animatable
+        with pytest.raises(TypeError):
+            arm6.keyframe_insert("kinema_tcp_speed_limit")
 
     def test_without_one_nothing_is_flagged(self, arm6, builder, modules):  # noqa: F811
         check = modules("rig.motion_check")

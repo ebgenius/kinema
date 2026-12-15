@@ -336,6 +336,15 @@ class TestTheTool:
         assert result.tool_speed == pytest.approx(0.0, abs=1e-9)
         assert result.tool_accel_start == pytest.approx(5.76)
 
+    def test_a_scaled_root_doesn_t_scale_a_turn(self):
+        """A Root bone scaled 2 scales the tool's posed matrix: its turn is still its
+        rotation's, and its speed its translation's."""
+        samples = [replace(s, tool=s.tool @ np.diag([2.0, 2.0, 2.0, 1.0])) for s in self._kinked()]
+        result = self._move(11, 21, samples=samples)
+        assert result.tool_turn_speed == pytest.approx(0.48)
+        assert result.tool_turn_accel_start == pytest.approx(11.52)
+        assert result.tool_speed == pytest.approx(0.24)
+
     def test_without_a_frame_either_side_it_is_not_measured(self):
         result = self._move(11, 21, samples=self._kinked(range(11, 22)))
         assert (result.tool_speed, result.tool_accel, result.tool_accel_start) == (-1.0,) * 3

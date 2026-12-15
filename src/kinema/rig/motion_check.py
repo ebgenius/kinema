@@ -336,7 +336,7 @@ def _tool_peaks(result: MoveCheck, samples: list[Sample], fps: float) -> None:
     frames = range(start - 1, end + 2)
     if end <= start or any(frame not in tools for frame in frames):
         return
-    measured = tool_rates([tools[frame] for frame in frames], fps)
+    measured = tool_rates([_unscaled(tools[frame]) for frame in frames], fps)
     # measured[kind][i] is at frame start + i.
     for kind, field, first in (
         (SPEED, "tool_speed", 1),
@@ -351,6 +351,16 @@ def _tool_peaks(result: MoveCheck, samples: list[Sample], fps: float) -> None:
         if not first:
             setattr(result, f"{field}_start", float(values[0]))
             setattr(result, f"{field}_end", float(values[-1]))
+
+
+def _unscaled(pose: np.ndarray) -> np.ndarray:
+    """``pose`` with its rotation made a rotation: a scaled Root bone scales the
+    tool's posed matrix, and a turn read off it would be scaled too. Its
+    translation is kept, as Trace Tool keeps it."""
+    pose = np.array(pose, dtype=float)
+    u, _, vt = np.linalg.svd(pose[:3, :3])
+    pose[:3, :3] = u @ vt
+    return pose
 
 
 def tool_speed_ratio(check) -> float:

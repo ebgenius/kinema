@@ -1061,6 +1061,13 @@ def check_outdated(rig, scene) -> str:
         return "The waypoints or motions have changed since this check"
     if not collision.check_measured_this(rig, scene):
         return "The obstacles or capsules have changed since this check"
+    # Kept on each linear move's row, as checked: a joint move isn't held to it.
+    limit = rig.kinema_tcp_speed_limit
+    if any(
+        check.move == MOVE_LINEAR and abs(check.tool_speed_limit - limit) > 1e-6
+        for check in rig.kinema_motion_check
+    ):
+        return "The TCP speed limit has changed since this check"
     if collision.capsules_stale(rig):
         # Its clearances were measured with capsules that no longer fit the links.
         return "Meshes or capsule counts changed since the fit: Fit Again, then Check Again"
@@ -1116,8 +1123,9 @@ def tool_lines(check, *, degrees: bool) -> list[str]:
         def shown(value, order):
             return format_rate(value, prismatic=prismatic, degrees=degrees, order=order)
 
-        # The unit once, after the second: "0.35 → 2.94 m/s²".
-        first = re.match(r"[-\d.]+", shown(start, 2)).group()
+        # The unit once, after the second: "0.35 → 2.94 m/s²". Its whole number,
+        # exponent and all: 5e-05 is not 5.
+        first = re.match(r"[-+]?[\d.]+(?:e[-+]?\d+)?", shown(start, 2)).group()
         text = f"{shown(speed, 1)}, {first} → {shown(end, 2)}"
         if most > max(start, end) and check.start_frame < frame < check.end_frame:
             text += f", most {shown(most, 2)} at {frame}"

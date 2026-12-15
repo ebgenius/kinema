@@ -460,17 +460,22 @@ def register_props() -> None:
     # Held to on linear moves by the Motion Check, as a controller holds one to
     # its programmed speed. Not a joint's, so ignoring the joints' doesn't
     # ignore it, and the check flags the joints regardless anyway.
+    #
+    # In m/s as the check measures, not a velocity unit: Blender would scale one
+    # by the scene's unit scale, and the check reads the rig in metres. Not
+    # animatable: one limit for the whole job, not the one at the playhead.
     bpy.types.Object.kinema_tcp_speed_limit = FloatProperty(
-        name="TCP Speed Limit",
+        name="TCP Speed Limit (m/s)",
         description=(
-            "The fastest the tool may move on a linear move, measured in the robot's own "
-            "space. The Motion Check flags a linear move that goes faster. 0 for none"
+            "The fastest the tool may move on a linear move, in metres per second, measured "
+            "in the robot's own space. The Motion Check flags a linear move that goes "
+            "faster. 0 for none"
         ),
         default=0.0,
         min=0.0,
         soft_max=10.0,
-        unit="VELOCITY",
         precision=3,
+        options=set(),
     )
 
 
