@@ -633,7 +633,7 @@ def _lines(frames=10):
     corner[0:5] = corner[5:10] = 1.0
     return trajectory.Lines(
         start=start, end=end, weight=inside, step=step, from_start=from_start,
-        to_end=to_end, corner=corner, correction=np.eye(4), speed_limit=0.5,
+        to_end=to_end, pace=step * 0.2, corner=corner, correction=np.eye(4), speed_limit=0.5,
         measure=np.diag([2.0, 2.0, 2.0]),
     )
 
@@ -651,7 +651,7 @@ class TestLines:
             np.testing.assert_array_equal(
                 pose[own.stop:], held[-1:].repeat(after, 0), err_msg=name
             )
-        for name in ("weight", "step", "from_start", "to_end", "corner"):
+        for name in ("weight", "step", "from_start", "to_end", "pace", "corner"):
             field = getattr(got, name)
             assert len(field) == padded.frames, name
             np.testing.assert_array_equal(field[own], getattr(lines, name), err_msg=name)

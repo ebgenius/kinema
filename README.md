@@ -378,8 +378,8 @@ before Kinema measured the tool, there are none until you Check Again: its faste
 then its acceleration on the move's first frame and on its last, where it meets the moves
 either side. *Tool 0.129 m/s, 7.92 → 5.83 m/s²* is a linear move entering its line hard and
 leaving it hard, as Generate Motion keys it; after Optimize Motion, the same move reads
-*0.172 m/s, 0.0809 → 0.721 m/s²*. Where a frame inside the move accelerates harder than both
-ends, the line adds it with its frame: *, most 1.17 m/s² at 54*. The second line is the same for the
+*0.183 m/s, 0.143 → 0.766 m/s²*. Where a frame inside the move accelerates harder than both
+ends, the line adds it with its frame: *, most 1.54 m/s² at 54*. The second line is the same for the
 tool's turning. They are measured as Trace Tool measures them, but in the robot's own
 space: moving or scaling the robot's object doesn't change them, as it doesn't change what
 a controller reports. A turn is read from the tool's rotation alone, as Trace Tool reads it,
@@ -502,10 +502,10 @@ quaternion rotations that turn smoothly where Euler angles would jump.
   with live IK solving its linear moves, after on the keys Optimize wrote. The report counts
   the time they take: 0.2 s for the two on arm6's 166-frame job in the tests.
 
-On arm6 in the tests, optimizing eases the linear move: from its steady 0.129 m/s to 0.172
-m/s in its middle, changing speed far less hard where it meets the moves either side: 0.081
-m/s² entering it, from 7.9, and 0.72 leaving it, from 5.8. The joints' traces show the same:
-entering the line, no joint changes speed by more than 0.40 rad/s², from up to 9.2, and the
+On arm6 in the tests, optimizing eases the linear move: from its steady 0.129 m/s to 0.183
+m/s in its middle, changing speed far less hard where it meets the moves either side: 0.14
+m/s² entering it, from 7.9, and 0.77 leaving it, from 5.8. The joints' traces show the same:
+entering the line, no joint changes speed by more than 0.55 rad/s², from up to 9.2, and the
 hardest anywhere is 5.9 rad/s², inside the 6 rad/s² limit, from 9.2.
 
 When the shot is right, **Bake IK to Keyframes** turns the whole thing into plain joint

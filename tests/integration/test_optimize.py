@@ -313,6 +313,58 @@ class TestOptimizing:
             assert places[-1] == pytest.approx(1.0, abs=1e-4)
         assert not any(_problems(modules, arm6).values()), _problems(modules, arm6)
 
+    def test_a_line_before_a_move_without_the_frames_stays_on_its_segment(
+        self, arm6, builder, modules
+    ):
+        """TIGHT with D, the joint move after the line, ending at 141: far too few
+        frames, so the solve leaves D over its limits. The line is kept to anyway:
+        the tool isn't aimed at the line beyond its end, where running on past it
+        and coming back would cost nothing. Aimed there, it went 0.27 mm past
+        and 0.32 mm back."""
+        import bpy
+
+        _job(builder, arm6, (1, 61, 121, 141))
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        found = _problems(modules, arm6)
+        assert any("needs about" in problem for problem in found["D"]), "precondition"
+        assert not any(
+            "off the line" in problem or "back along" in problem for problem in found["C"]
+        ), found["C"]
+
+    @pytest.mark.parametrize("move", [0.05, 0.1])
+    def test_a_line_whose_end_moves_along_it_still_goes_forward(
+        self, arm6, builder, modules, move
+    ):
+        """ROOMY with C alone on an Empty that goes ``move`` metres on along B-C and
+        back while the line runs: the line grows and shrinks. Going back is
+        measured as the Motion Check measures it, in distance from the start,
+        which can shrink while the share of the line grows. Measured as a share,
+        the tool went 0.16 and 0.33 mm back."""
+        import bpy
+        from mathutils import Vector
+
+        wp = modules("ops.waypoints")
+        _job(builder, arm6, ROOMY)
+        names = {w.name: w for w in arm6.kinema_waypoints}
+        start = np.array(wp.pose_of(names["B"]))[:3, 3]
+        end = np.array(wp.pose_of(names["C"]))[:3, 3]
+        along = Vector((end - start) / np.linalg.norm(end - start) * move)
+        empty = bpy.data.objects.new("Workpiece", None)
+        bpy.context.scene.collection.objects.link(empty)
+        empty.matrix_world = arm6.matrix_world.copy()
+        bpy.context.view_layer.update()
+        names["C"].reference = empty
+        empty.keyframe_insert(data_path="location", frame=ROOMY[1])
+        empty.location += along
+        empty.keyframe_insert(data_path="location", frame=(ROOMY[1] + ROOMY[2]) // 2)
+        empty.location -= along
+        empty.keyframe_insert(data_path="location", frame=ROOMY[2])
+        assert "FINISHED" in bpy.ops.kinema.generate_motion()
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        line = {row.name: row for row in arm6.kinema_motion_check}["C"]
+        assert 1000.0 * line.went_back < 0.01, 1000.0 * line.went_back
+        assert not any(_problems(modules, arm6).values()), _problems(modules, arm6)
+
     def test_a_turn_in_place_keeps_generate_motion_s_pace(self, arm6, builder, modules):
         """C taught where B is, the last joint turned 0.5 rad: a linear move with no
         line to read the tool's place off. It keeps the pace Generate Motion gave
@@ -352,7 +404,7 @@ class TestOptimizing:
             float(np.degrees(np.arccos(np.clip((np.trace(a.T @ b) - 1.0) / 2.0, -1.0, 1.0))))
             for a, b in zip(before, after, strict=True)
         )
-        # 0.1° by smoothing; read off a line with no length, 13°.
+        # 0.1° by smoothing; read off a line with no length, 27°.
         assert off < 0.5, f"{off:.4f}° from Generate Motion's turn"
         assert not any(_problems(modules, arm6).values()), _problems(modules, arm6)
 
@@ -1134,12 +1186,13 @@ class TestKeepingClear:
         assert _waypoint_error_mm(modules, arm6) < 0.01
 
     def test_the_second_start_doesn_t_end_settled_on_its_schedule(self, arm6, builder, modules):
-        """The crate 55 mm higher at 20 mm, where the second start's first pass,
-        at the schedule's 0.2, ends on jaxls's cost or gradient rule.
+        """TIGHT past the crate at 20 mm, where the second start's first pass, at
+        the schedule's 0.2, ends on jaxls's cost or gradient rule.
 
-        Whether it does is sensitive: rounding of 1e-7 in the tool's rest frame
-        flips it at 60 and 65 mm. 50 to 58 mm hold with the Tool on a joint and
-        on the Flange alike.
+        Whether it does is sensitive. With ROOMY and the crate 55 mm higher it
+        did until linear moves were paced by the solve (#170), and then no
+        height from 40 to 70 mm did. Here it holds at 20 and 30 mm, and not at
+        10.
 
         That settles the problem at 0.2, not the one each pass is judged by, so
         the start goes on, as it would after any pass that stopped short and
@@ -1150,8 +1203,8 @@ class TestKeepingClear:
 
         optimize = modules("ops.optimize")
         trajectory = modules("solver.trajectory")
-        _job(builder, arm6, ROOMY)
-        _in_the_way(builder, modules, arm6, up=0.055, size=CRATE)
+        _job(builder, arm6, TIGHT)
+        _in_the_way(builder, modules, arm6, up=0.0, size=CRATE)
         arm6.kinema_keep_clear = 0.02
         job = optimize.prepare(bpy.context, arm6)
         optimize.dispatch(job)

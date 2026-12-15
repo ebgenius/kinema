@@ -535,7 +535,9 @@ class TestTracing:
             rates = [_keys(e, f'["{joint} Acceleration"]') for joint in joints]
             peak[name] = max(max(r.values()) for r in rates)
             entering[name] = max(r[LINE[0]] for r in rates)
-        assert entering["b"] > 5.0 and entering["a"] < 0.5, entering
+        # Paced by the solve, the line's ends are eased by the tool's acceleration
+        # rather than the joints': 0.55 rad/s² where a steady pace left 0.38.
+        assert entering["b"] > 5.0 and entering["a"] < 1.0, entering
         assert peak["b"] > 6.0 > peak["a"], peak
 
 

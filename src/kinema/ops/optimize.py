@@ -521,7 +521,7 @@ def assemble(
     eye = np.repeat(np.eye(4)[None], count, axis=0)
     line_start, line_end = eye.copy(), eye.copy()
     line_weight, step = np.zeros(count), np.zeros(count)
-    from_start, to_end = np.zeros(count), np.zeros(count)
+    from_start, to_end, pace = np.zeros(count), np.zeros(count), np.zeros(count)
     corner = np.zeros(count)
 
     for span in plan:
@@ -559,8 +559,16 @@ def assemble(
                 step[row] = 1.0
                 from_start[row] = float(frame - 1 == span.start_frame)
                 to_end[row] = float(frame == span.end_frame)
+                # Its mean speed, in the rig's frame, as the Motion Check measures.
+                taught = np.array(wp.pose_of(span.end, placement, frame), dtype=float)[:3, 3]
+                taught = taught - np.array(
+                    wp.pose_of(span.start, placement, frame), dtype=float
+                )[:3, 3]
+                pace[row] = float(np.linalg.norm(taught)) / (span.frames * dt)
+                # On the last frame too, which aims at its waypoint: the step
+                # onto it measures going back in the line's own length.
+                line_start[row], line_end[row] = start, end
                 if frame < span.end_frame:
-                    line_start[row], line_end[row] = start, end
                     line_weight[row] = 1.0
 
     # The limits the Motion Check measures against: the bones'.
@@ -594,6 +602,7 @@ def assemble(
             step=step,
             from_start=from_start,
             to_end=to_end,
+            pace=pace,
             corner=corner,
             correction=np.array(correction, dtype=float),
             speed_limit=_tcp_speed_limit(rig),

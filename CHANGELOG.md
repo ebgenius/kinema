@@ -275,10 +275,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tool into the line and out of it, and keeps it under the TCP Speed Limit where the frames
   allow: where they don't, the Motion Check flags it as before. On arm6, a line that left
   at 5.83 m/s² as Generate Motion keys it, and at 2.94 after Optimize Motion, now leaves at
-  0.72, and runs at 0.172 m/s in its middle where it ran 0.129 throughout. The line's ends
-  are still met on their frames. A line shorter than a millimetre, such as a turn in place,
-  keeps the steady pace. Solves of jobs with a linear move take
-  longer: about 6 s where they took 1 on arm6 (#207).
+  0.77, and runs at 0.183 m/s in its middle where it ran 0.129 throughout. The line's ends
+  are still met on their frames, and the tool is held to the line between them. A line
+  shorter than a millimetre, such as a turn in place, keeps the steady pace. Solves of jobs
+  with a linear move take longer: 3 to 4 s where they took 0.9 on arm6 (#207).
 - **A linear move's turn is judged along its line** (#170). The Motion Check compared the
   tool's orientation with the turn at the frame's share of the move's time, so a tool on its
   line but ahead of or behind the steady pace read as turned off it. It now compares it with
