@@ -196,6 +196,20 @@ class TestTheTcpSpeedLimit:
         found = [problem for row in arm6.kinema_motion_check for problem in check.problems(row)]
         assert not any(problem.startswith("the tool at") for problem in found), found
 
+    def test_a_scaled_root_s_line_is_eased_as_the_check_measures_it(
+        self, arm6, builder, modules  # noqa: F811
+    ):
+        """Root scaled 2, no limit: the tool's acceleration where C meets D is kept
+        down as the Motion Check measures it, in the rig's frame. Measured in the
+        solver's, with Root's scale taken out, it was half as much and weighed a
+        quarter, and C left at 4.11 m/s²."""
+        import bpy
+
+        arm6.pose.bones[builder.ROOT_BONE].scale = (2.0, 2.0, 2.0)
+        _job(builder, arm6, TIGHT)
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        assert _rows(arm6)["C"].tool_accel_end < 1.5
+
     def test_a_limit_the_frames_can_t_keep_doesn_t_move_the_waypoints(
         self, arm6, builder, modules  # noqa: F811
     ):

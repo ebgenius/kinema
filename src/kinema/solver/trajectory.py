@@ -772,7 +772,8 @@ class Optimizer:
                 corner_cost(
                     batched, joint(lines["corner_rows"] - 1), joint(lines["corner_rows"]),
                     joint(lines["corner_rows"] + 1), lines["correction"][None],
-                    link_index[None], dt, lines["corner_weight"] * CORNER_WEIGHT,
+                    link_index[None], lines["measure"][None], dt,
+                    lines["corner_weight"] * CORNER_WEIGHT,
                 ),
             ]
             variables = [joint(ids)]
@@ -1188,7 +1189,7 @@ def _line_costs(jaxls, jaxlie):
 
         def placed(tool, start, end):
             """The tool's place along the line, 0 to 1 between its ends and not held
-            to them, the line's pose there, and its length.
+            to them, and the line's pose there.
 
             The pose is at the place held to the ends: past one, the tool is
             aimed back at it. Aimed at the line beyond it, a tool past an end
@@ -1201,15 +1202,14 @@ def _line_costs(jaxls, jaxlie):
             share = jnp.clip(place, 0.0, 1.0)
             turn = (first.rotation().inverse() @ last.rotation()).log()
             rotation = first.rotation() @ jaxlie.SO3.exp(turn * share)
-            pose = jaxlie.SE3.from_rotation_and_translation(rotation, a + share * segment)
-            return place, pose, jnp.sqrt(squared + 1e-12)
+            return place, jaxlie.SE3.from_rotation_and_translation(rotation, a + share * segment)
 
         def aimed(vals, robot, joint_var, fixed, start, end, correction, link_index,
                   on_line, pos_weight, ori_weight):
             """PyRoki's pose residual, aimed at ``fixed`` or, ``on_line``, at the
             line's pose at the tool's place along it."""
             link, tool = link_and_tool(robot, vals[joint_var], correction, link_index)
-            _, there, _ = placed(tool, start, end)
+            _, there = placed(tool, start, end)
             along_line = (there @ jaxlie.SE3(correction)).wxyz_xyz
             target = jaxlie.SE3(jnp.where(on_line > 0.0, along_line, fixed))
             residual = (link.inverse() @ target).log()
@@ -1237,8 +1237,18 @@ def _line_costs(jaxls, jaxlie):
             tool as well as the tool going along it."""
             _, tool_before = link_and_tool(robot, vals[previous], correction, link_index)
             _, tool_now = link_and_tool(robot, vals[var], correction, link_index)
-            place_before, _, length_before = placed(tool_before, start_before, end_before)
-            place_now, _, length = placed(tool_now, start, end)
+            def rig_length(start, end):
+                """The line's length in the rig's frame, as the Motion Check reads
+                it: a Root scaled more one way than another changes it."""
+                a, b = jaxlie.SE3(start).translation(), jaxlie.SE3(end).translation()
+                segment = measure @ (b - a)
+                return jnp.sqrt(jnp.sum(segment * segment) + 1e-12)
+
+            # A share of the line is the same in either frame; its length isn't.
+            place_before = placed(tool_before, start_before, end_before)[0]
+            place_now = placed(tool_now, start, end)[0]
+            length_before = rig_length(start_before, end_before)
+            length = rig_length(start, end)
             before = place_before * (1.0 - from_start) * length_before
             now = (place_now * (1.0 - to_end) + to_end) * length
             back = hinge(jnp, (before - now) / length, ORDER_BAND) * order_weight
@@ -1249,15 +1259,16 @@ def _line_costs(jaxls, jaxlie):
             over = over * speed_weight
             return jnp.stack([back, over]).flatten()
 
-        def tool_acceleration(vals, robot, before, now, after, correction, link_index, dt,
-                              weight):
+        def tool_acceleration(vals, robot, before, now, after, correction, link_index,
+                              measure, dt, weight):
             """The tool's acceleration on a frame, from the frames either side, as
-            the Motion Check measures it: the link's, carried to the tool."""
+            the Motion Check measures it: the link's, carried to the tool, in the
+            rig's frame."""
 
             def tool_at(var):
                 return link_and_tool(robot, vals[var], correction, link_index)[1].translation()
 
-            change = tool_at(before) - 2.0 * tool_at(now) + tool_at(after)
+            change = measure @ (tool_at(before) - 2.0 * tool_at(now) + tool_at(after))
             return (change / dt**2 * weight).flatten()
 
         _costs["aim"] = jaxls.Cost.factory(aimed)
