@@ -531,12 +531,17 @@ class TestAutoConfiguration:
     ):
         """Moved on, but sooner than AUTO_INTERVAL after the last search: searched
         once the interval is up, though the target is let go of and nothing else
-        would solve again."""
+        would solve again.
+
+        The interval is set, not waited for, either way: 60 s for "too soon",
+        however long a busy machine takes between the two solves, then 0 for "up".
+        """
         import bpy
         from mathutils import Vector
 
         arm6.kinema_ik_enabled = True
         goal = self._out_of_reach(arm6, builder, manager, handlers)
+        monkeypatch.setattr(ik_ops, "AUTO_INTERVAL", 60.0)
         goal.location += Vector((0.0, 0.02, 0.0))
         bpy.context.view_layer.update()
         handlers.solve_rig(arm6, force=True, live=True)
