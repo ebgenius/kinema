@@ -257,6 +257,18 @@ class TestLinearMoves:
         assert not any("turned" in found for found in check.problems(result))
         assert "0.1 mm off the line" in check.problems(result)
 
+    def test_a_line_shorter_than_its_tolerance_is_still_measured_from_the_segment(self):
+        """A line 0.08 mm long, the tool 0.05 mm past its end: 0.05 mm from the
+        segment, not the 0.13 mm from its start that a turn in place is placed by."""
+        start, end = _pose(), _pose((8e-5, 0, 0), turn=math.radians(30))
+        tools = [start, _pose((1.3e-4, 0, 0), turn=math.radians(15)), end]
+        result = check.check_move(
+            "spin", "LINEAR", 1, 3, start, end, _samples([1, 2, 3], [[0.0]] * 3, tools),
+            [JOINT], FPS,
+        )
+        assert result.line_error == pytest.approx(5e-5)
+        assert check.problems(result) == []
+
     def test_a_turn_without_a_line_is_measured_from_the_turn(self):
         """No length to place the tool by: anywhere on the turn is on it, and off it
         is measured from its nearest point."""

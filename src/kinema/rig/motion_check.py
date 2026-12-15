@@ -573,7 +573,11 @@ def _line_errors(
             # place, where noise a micron long put the tool thousands of its
             # lengths past an end. Anywhere on the turn is on it.
             place, slack = 0.0, 1.0
-        nearest = min(max(place, 0.0), 1.0)
+        # The distance is to the segment however short: held to its ends, the
+        # projection is well defined for any length but none.
+        nearest = 0.0
+        if length > 0.0:
+            nearest = min(max(float((point - a) @ segment / length**2), 0.0), 1.0)
         found.line = max(found.line, float(np.linalg.norm(point - (a + nearest * segment))))
         found.twist = max(
             found.twist,
