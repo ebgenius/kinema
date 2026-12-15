@@ -1051,6 +1051,7 @@ class TestALineIntoALimit:
         else:
             # The tool stands on its line, turned for where it stands: late, not
             # off it. The jump to the move's end says so.
+            assert not any("turned " in found for found in problems), problems
             assert any("jumps" in found for found in problems), problems
 
     def test_a_stop_made_a_joint_move_is_cleared(self, arm6, builder, wp_ops):
