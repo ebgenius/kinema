@@ -119,6 +119,14 @@ class MoveCheck:
     line_error: float = -1.0
     #: Radians; negative on a joint move.
     twist_error: float = -1.0
+    #: How far a linear move's tool went back along its line, metres, or round
+    #: its turn where the line has no length, radians; negative on a joint move.
+    went_back: float = -1.0
+    turned_back: float = -1.0
+    #: How far a linear move's tool was from its waypoint on its first or last
+    #: frame, metres, and turned from it, radians; negative on a joint move.
+    end_miss: float = -1.0
+    end_turn_miss: float = -1.0
     limit_joint: str = ""
     speed_joint: str = ""
     #: Fastest speed as a fraction of that joint's limit; 0 when none has one.
@@ -204,9 +212,10 @@ def check_move(
         return result
 
     if move == MOVE_LINEAR:
-        result.line_error, result.twist_error = _line_errors(
-            own, start_frame, end_frame, start_pose, end_pose, along
-        )
+        path = _line_errors(own, start_frame, end_frame, start_pose, end_pose, along)
+        result.line_error, result.twist_error = path.line, path.twist
+        result.went_back, result.turned_back = path.back, path.back_turn
+        result.end_miss, result.end_turn_miss = path.miss, path.miss_turn
         result.tool_speed_limit = max(float(tool_speed_limit or 0.0), 0.0)
     _tool_peaks(result, samples, fps)
 
@@ -417,6 +426,14 @@ def problems(check) -> list[str]:
         found.append(f"{check.line_error * 1000:.1f} mm off the line")
     if check.twist_error > TWIST_TOLERANCE:
         found.append(f"turned {math.degrees(check.twist_error):.1f}° off")
+    if getattr(check, "end_miss", -1.0) > LINE_TOLERANCE:
+        found.append(f"{check.end_miss * 1000:.1f} mm from its waypoint at an end")
+    if getattr(check, "end_turn_miss", -1.0) > TWIST_TOLERANCE:
+        found.append(f"turned {math.degrees(check.end_turn_miss):.1f}° from its waypoint at an end")
+    if getattr(check, "went_back", -1.0) > LINE_TOLERANCE:
+        found.append(f"went {check.went_back * 1000:.1f} mm back along the line")
+    if getattr(check, "turned_back", -1.0) > TWIST_TOLERANCE:
+        found.append(f"turned {math.degrees(check.turned_back):.1f}° back")
     if check.limit_joint:
         found.append(f"{check.limit_joint} at its limit")
     if check.speed_ratio > 1.0 + SPEED_TOLERANCE:
@@ -487,6 +504,24 @@ def frames_needed(check, samples, joints, fps, starts_job: bool, ends_job: bool)
 # --------------------------------------------------------------------------
 # measuring
 # --------------------------------------------------------------------------
+@dataclass
+class LinePath:
+    """How a linear move's tool kept to its path: what :func:`_line_errors` finds."""
+
+    #: Worst distance from the segment, metres.
+    line: float = 0.0
+    #: Worst angle off the turn at its place along the line, radians.
+    twist: float = 0.0
+    #: Furthest it went back along its line, metres; along its turn, radians,
+    #: on a line with no length to go back along.
+    back: float = 0.0
+    back_turn: float = 0.0
+    #: Worst miss of the waypoint on the move's first or last frame: distance,
+    #: metres, and angle, radians.
+    miss: float = 0.0
+    miss_turn: float = 0.0
+
+
 def _line_errors(
     samples: list[Sample],
     start_frame: int,
@@ -494,42 +529,83 @@ def _line_errors(
     start_pose: np.ndarray,
     end_pose: np.ndarray,
     along: dict | None = None,
-) -> tuple[float, float]:
-    """Worst distance from the segment, and worst angle off the shortest turn.
+) -> LinePath:
+    """How a linear move's tool kept to its path, against the segment as it is on
+    each sample's frame, where ``along`` says it moves.
 
-    Against the segment as it is on each sample's frame, where ``along`` says
-    it moves.
+    About the path, not the timing: a linear move claims where the tool goes,
+    and Optimize Motion is free to change when it gets there. So:
+    - Its distance is to the *segment*, not to where the tool should be at
+      that frame.
+    - Its turn is compared with the turn at the tool's own place along the
+      segment, give or take :data:`LINE_TOLERANCE` along it either way. A line
+      millimetres long turns its whole turn in those millimetres, and the slack
+      keeps noise in where the tool is along it from reading as a turn off it.
+      On a segment shorter than that, that's anywhere on the turn: the nearest
+      point of it, as for a position the nearest point of the segment.
 
-    Distance to the *segment*, not to where the tool should be at that frame:
-    the claim a linear move makes is about the path. The turn is compared at the
-    frame's own fraction of the move, since orientation has no path to measure
-    against otherwise.
+    The timing is free only between the ends, and only forward:
+    - On the move's first and last frames the tool is at its waypoints, as
+      taught: a turn that stops halfway is on its path, but misses its end.
+    - The path is run once, start to end: how far the tool goes back along
+      the line, or along the turn where the line has no length, is measured.
+      Easing and pausing go nowhere back.
     """
-    span = max(end_frame - start_frame, 1)
-
-    worst_line = worst_twist = 0.0
-    for sample in samples:
+    found = LinePath()
+    furthest = None
+    for sample in sorted(samples, key=lambda s: s.frame + s.subframe):
         first, last = start_pose, end_pose
         if along is not None and int(sample.frame) in along:
             first, last = along[int(sample.frame)]
-        a = np.asarray(first, dtype=float)[:3, 3]
-        b = np.asarray(last, dtype=float)[:3, 3]
+        first, last = np.asarray(first, dtype=float), np.asarray(last, dtype=float)
+        a, b = first[:3, 3], last[:3, 3]
         segment = b - a
-        length_squared = float(segment @ segment)
+        length = float(np.linalg.norm(segment))
         point = np.asarray(sample.tool, dtype=float)[:3, 3]
-        if length_squared > 0.0:
-            fraction = float(np.clip((point - a) @ segment / length_squared, 0.0, 1.0))
+        q_tool = quaternion(np.asarray(sample.tool)[:3, :3])
+        q_first, q_last = quaternion(first[:3, :3]), quaternion(last[:3, :3])
+        if length > LINE_TOLERANCE:
+            # Unclipped: past an end is further from the other end's turn.
+            place = float((point - a) @ segment / length**2)
+            slack = LINE_TOLERANCE / length
         else:
-            fraction = 0.0
-        worst_line = max(worst_line, float(np.linalg.norm(point - (a + fraction * segment))))
-
-        q_start = quaternion(np.asarray(first)[:3, :3])
-        q_end = quaternion(np.asarray(last)[:3, :3])
-        expected = slerp(q_start, q_end, (sample.frame - start_frame) / span)
-        worst_twist = max(
-            worst_twist, angle_between(quaternion(np.asarray(sample.tool)[:3, :3]), expected)
+            # No line to place the tool by, or float noise for one: a turn in
+            # place, where noise a micron long put the tool thousands of its
+            # lengths past an end. Anywhere on the turn is on it.
+            place, slack = 0.0, 1.0
+        # The distance is to the segment however short: held to its ends, the
+        # projection is well defined for any length but none.
+        nearest = 0.0
+        if length > 0.0:
+            nearest = min(max(float((point - a) @ segment / length**2), 0.0), 1.0)
+        found.line = max(found.line, float(np.linalg.norm(point - (a + nearest * segment))))
+        found.twist = max(
+            found.twist,
+            off_turn(
+                q_tool, q_first, q_last,
+                min(max(place - slack, 0.0), 1.0),
+                min(max(place + slack, 0.0), 1.0),
+            ),
         )
-    return worst_line, worst_twist
+
+        # How far along it has got: metres along the line, or radians along
+        # the turn where there is no line to go along.
+        if length > LINE_TOLERANCE:
+            gone, which = place * length, "back"
+        else:
+            gone, which = turn_place(q_tool, q_first, q_last), "back_turn"
+        if furthest is not None and furthest[1] == which:
+            setattr(found, which, max(getattr(found, which), furthest[0] - gone))
+            gone = max(gone, furthest[0])
+        furthest = (gone, which)
+
+        if not sample.subframe and int(sample.frame) in (start_frame, end_frame):
+            taught = first if int(sample.frame) == start_frame else last
+            found.miss = max(found.miss, float(np.linalg.norm(point - taught[:3, 3])))
+            found.miss_turn = max(
+                found.miss_turn, angle_between(q_tool, quaternion(taught[:3, :3]))
+            )
+    return found
 
 
 def _limit_joint(values: np.ndarray, joints: list[Joint]) -> str:
@@ -566,3 +642,58 @@ def slerp(a: np.ndarray, b: np.ndarray, fraction: float) -> np.ndarray:
 def angle_between(a: np.ndarray, b: np.ndarray) -> float:
     """The rotation angle taking one orientation to the other, in radians."""
     return 2.0 * math.acos(min(abs(float(a @ b)), 1.0))
+
+
+def _arc(start: np.ndarray, end: np.ndarray):
+    """The short turn from ``start`` to ``end`` as an arc of a great circle: the
+    unit quaternion across it from ``start``, and the arc's angle. None for no turn."""
+    end = -end if float(start @ end) < 0.0 else end
+    across = end - float(start @ end) * start
+    norm = float(np.linalg.norm(across))
+    if norm < 1e-12:
+        return None
+    return across / norm, math.atan2(norm, float(start @ end))
+
+
+def turn_place(q: np.ndarray, start: np.ndarray, end: np.ndarray) -> float:
+    """How far round the short turn from ``start`` to ``end`` ``q`` is, in radians
+    of rotation: where it projects onto the turn's great circle, unclipped.
+
+    An angle on that circle is half the rotation it stands for. ``q`` and ``-q``
+    project to opposite points; the one nearer the arc is taken.
+    """
+    arc = _arc(start, end)
+    if arc is None:
+        return 0.0
+    across, turn = arc
+    x, y = float(q @ start), float(q @ across)
+
+    def outside(phi: float) -> float:
+        return max(-phi, phi - turn, 0.0)
+
+    return 2.0 * min((math.atan2(y, x), math.atan2(-y, -x)), key=outside)
+
+
+def off_turn(q: np.ndarray, start: np.ndarray, end: np.ndarray, low: float, high: float) -> float:
+    """How far ``q`` is from the nearest point of the short turn from ``start`` to
+    ``end``, between fractions ``low`` and ``high`` of it, in radians.
+
+    The turn is an arc of the great circle through the two quaternions, so the
+    nearest point is ``q`` projected onto that circle, held to the arc. ``q``
+    and ``-q`` are one orientation, and project to opposite points: both are
+    tried, and the ends of the arc.
+    """
+    arc = _arc(start, end)
+    if arc is None:
+        return angle_between(q, start)
+    across, turn = arc
+
+    def at(phi: float) -> np.ndarray:
+        return math.cos(phi) * start + math.sin(phi) * across
+
+    lowest, highest = low * turn, high * turn
+    x, y = float(q @ start), float(q @ across)
+    candidates = [lowest, highest]
+    for phi in (math.atan2(y, x), math.atan2(-y, -x)):
+        candidates.append(min(max(phi, lowest), highest))
+    return min(angle_between(q, at(phi)) for phi in candidates)

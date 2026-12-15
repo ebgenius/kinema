@@ -1004,7 +1004,7 @@ class TestALineIntoALimit:
 
     @pytest.mark.parametrize("what", ["line", "hold"])
     def test_playback_stops_where_the_limit_is_met_until_the_move_ends(
-        self, arm6, builder, wp_ops, ik_ops, what
+        self, addon, arm6, builder, wp_ops, ik_ops, what
     ):
         """As a controller's LIN stops at a software limit, rather than losing the
         line there and then turning joint6 a whole turn to the far side of its
@@ -1043,7 +1043,16 @@ class TestALineIntoALimit:
         assert stood[5] > 3.14 - math.radians(2.0), stood
         assert np.allclose(played[last][1], end, atol=1e-3), played[last][1]
         row = next(row for row in arm6.kinema_motion_check if row.name == label)
-        assert row.twist_error > 0.2, row.twist_error
+        problems = importlib.import_module(f"{addon.__name__}.rig.motion_check").problems(row)
+        assert "joint6 at its limit" in problems, problems
+        if what == "hold":
+            # The turntable turns on, and the tool stands: off the hold's turn.
+            assert row.twist_error > 0.2, row.twist_error
+        else:
+            # The tool stands on its line, turned for where it stands: late, not
+            # off it. The jump to the move's end says so.
+            assert not any("turned " in found for found in problems), problems
+            assert any("jumps" in found for found in problems), problems
 
     def test_a_stop_made_a_joint_move_is_cleared(self, arm6, builder, wp_ops):
         """The stop is on the channels the move keys anyway, so regenerating takes
