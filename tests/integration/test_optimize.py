@@ -133,6 +133,40 @@ def _job(builder, rig, frames):
     assert "FINISHED" in bpy.ops.kinema.generate_motion()
 
 
+def _on_a_moving_workpiece(builder, rig, across=0.03):
+    """The ROOMY job taught relative to an Empty that goes ``across`` metres out
+    across C's line and back while it runs, frames 61-121, and generated."""
+    import bpy
+    from mathutils import Vector
+
+    empty = bpy.data.objects.new("Workpiece", None)
+    bpy.context.scene.collection.objects.link(empty)
+    empty.matrix_world = rig.matrix_world.copy()
+    bpy.context.view_layer.update()
+    ik_name = rig[builder.PROP_IK_BONE]
+    tcp = rig.get(builder.PROP_TCP_BONE) or builder.TCP_BONE
+    for index, (frame, offset, move) in enumerate(zip(ROOMY, OFFSETS, MOVES, strict=True)):
+        bpy.context.scene.frame_set(frame)
+        _set_q(builder, rig, HOME + np.array(offset))
+        rig.pose.bones[ik_name].matrix = rig.pose.bones[tcp].matrix.copy()
+        bpy.context.view_layer.update()
+        assert "FINISHED" in bpy.ops.kinema.add_waypoint(name="ABCD"[index])
+        if index:
+            rig.kinema_motions[-1].move = move
+        else:
+            rig.kinema_waypoints[0].reference = empty
+    # Slid only after teaching, so what was taught is where the Empty stood.
+    empty.keyframe_insert(data_path="location", frame=61)
+    empty.location += Vector((0.0, across, 0.0))
+    empty.keyframe_insert(data_path="location", frame=91)
+    empty.location -= Vector((0.0, across, 0.0))
+    # Eased, as Blender keys it: a workpiece that turned back at once would
+    # take more than any joint's acceleration limit to follow.
+    empty.keyframe_insert(data_path="location", frame=121)
+    assert "FINISHED" in bpy.ops.kinema.generate_motion()
+    return empty
+
+
 def _problems(modules, rig):
     check = modules("rig.motion_check")
     return {row.name: check.problems(row) for row in rig.kinema_motion_check}
@@ -301,35 +335,9 @@ class TestOptimizing:
         the Empty has it then. Its pace along the line is the solve's own (#170),
         but always forward."""
         import bpy
-        from mathutils import Vector
 
         wp = modules("ops.waypoints")
-        empty = bpy.data.objects.new("Workpiece", None)
-        bpy.context.scene.collection.objects.link(empty)
-        empty.matrix_world = arm6.matrix_world.copy()
-        bpy.context.view_layer.update()
-        ik_name = arm6[builder.PROP_IK_BONE]
-        tcp = arm6.get(builder.PROP_TCP_BONE) or builder.TCP_BONE
-        for index, (frame, offset, move) in enumerate(zip(ROOMY, OFFSETS, MOVES, strict=True)):
-            bpy.context.scene.frame_set(frame)
-            _set_q(builder, arm6, HOME + np.array(offset))
-            arm6.pose.bones[ik_name].matrix = arm6.pose.bones[tcp].matrix.copy()
-            bpy.context.view_layer.update()
-            assert "FINISHED" in bpy.ops.kinema.add_waypoint(name="ABCD"[index])
-            if index:
-                arm6.kinema_motions[-1].move = move
-            else:
-                arm6.kinema_waypoints[0].reference = empty
-        # Slid only after teaching, so what was taught is where the Empty stood.
-        empty.keyframe_insert(data_path="location", frame=61)
-        empty.location += Vector((0.0, 0.03, 0.0))
-        empty.keyframe_insert(data_path="location", frame=91)
-        empty.location -= Vector((0.0, 0.03, 0.0))
-        # Eased, as Blender keys it: a workpiece that turned back at once would
-        # take more than any joint's acceleration limit to follow.
-        empty.keyframe_insert(data_path="location", frame=121)
-        assert "FINISHED" in bpy.ops.kinema.generate_motion()
-
+        empty = _on_a_moving_workpiece(builder, arm6)
         assert "FINISHED" in bpy.ops.kinema.optimize_motion()
         # Where the Empty has each waypoint, read off the Empty itself rather
         # than Kinema's placement of it.
@@ -481,6 +489,7 @@ class TestWhileSolving:
             "held joint's keys edited",
             "root posed",
             "frame rate",
+            "tcp speed limit",
             "strip moved",
             "after strip moved",
         ],
@@ -521,6 +530,8 @@ class TestWhileSolving:
             bpy.ops.object.mode_set(mode="EDIT")
             arm6.data.edit_bones[tcp.name].head.z += 0.05
             bpy.ops.object.mode_set(mode="OBJECT")
+        elif change == "tcp speed limit":
+            arm6.kinema_tcp_speed_limit = 0.15
         elif change == "held joint dragged":
             held.rotation_euler[1] += 0.1
         elif change == "held joint's keys edited":

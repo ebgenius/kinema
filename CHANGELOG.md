@@ -271,11 +271,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Optimize Motion paces linear moves** (#170). It kept the timing Generate Motion gave a
   line, the tool running along it at a steady speed, so it changed direction at the line's
   ends at full speed. It now chooses how far along the line the tool is on each frame,
-  keeping it on the line, turned as its place calls for, going forward, and under the TCP
-  Speed Limit. It eases the tool into the line and out of it. On arm6, a line that left at
-  2.94 m/s² now leaves at 0.72, and runs at 0.172 m/s in its middle where it ran 0.129
-  throughout. The line's ends are still met on their frames, and a turn in place, a line
-  shorter than a millimetre, keeps the steady pace. Solves of jobs with a linear move take
+  keeping it on the line, turned as its place calls for, and going forward. It eases the
+  tool into the line and out of it, and keeps it under the TCP Speed Limit where the frames
+  allow: where they don't, the Motion Check flags it as before. On arm6, a line that left
+  at 5.83 m/s² as Generate Motion keys it, and at 2.94 after Optimize Motion, now leaves at
+  0.72, and runs at 0.172 m/s in its middle where it ran 0.129 throughout. The line's ends
+  are still met on their frames. A line shorter than a millimetre, such as a turn in place,
+  keeps the steady pace. Solves of jobs with a linear move take
   longer: about 6 s where they took 1 on arm6 (#207).
 - **A linear move's turn is judged along its line** (#170). The Motion Check compared the
   tool's orientation with the turn at the frame's share of the move's time, so a tool on its

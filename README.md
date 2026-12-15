@@ -410,10 +410,11 @@ chain to the tool bone that isn't held.
 A linear move keeps its line and its turn, but not the timing Generate Motion gave it.
 Generate Motion runs the tool along the line at a steady speed, so it turns from one
 direction to the next at the line's ends at full speed. Optimize Motion chooses how far along
-the line the tool is on each frame. It eases the tool into the line and out of it, keeps it
-going forward, and holds it under the TCP Speed Limit where one is set, so the middle of the
-line runs faster than the steady speed. The line's ends are still met on their frames. A line
-shorter than a millimetre, a turn in place, keeps the steady pace.
+the line the tool is on each frame. It eases the tool into the line and out of it and keeps
+it going forward, so the middle of the line runs faster than the steady speed. Where a TCP
+Speed Limit is set, it keeps the tool under it where the frames allow, measured as the Motion
+Check measures it, which flags it where they don't. The line's ends are still met on their
+frames. A line shorter than a millimetre, such as a turn in place, keeps the steady pace.
 
 Where a move hasn't the frames to keep within its limits, it comes out over them by as little
 as the waypoints leave room for, and its row in the Motion Check says about how many frames it

@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from ..conftest import requires_bpy
-from .test_optimize import TIGHT, _job, arm6, builder, modules  # noqa: F401
+from .test_optimize import TIGHT, _job, _on_a_moving_workpiece, arm6, builder, modules  # noqa: F401
 
 pytestmark = requires_bpy
 
@@ -24,6 +24,8 @@ pytestmark = requires_bpy
 #: itself (#170), easing in and out of it, so it runs faster in the middle.
 BEFORE = (0.129, 7.92, 5.83)
 AFTER = (0.172, 0.0809, 0.721)
+#: A TCP Speed Limit a line on a moving workpiece can keep to, m/s.
+LIMIT_ON_THE_MOVE = 0.15
 
 
 def _rows(rig):
@@ -149,6 +151,42 @@ class TestTheTcpSpeedLimit:
         assert line.tool_speed <= 0.15
         assert line.tool_accel_end < 1.0
         assert not any(check.problems(row) for row in arm6.kinema_motion_check)
+
+    def test_a_line_a_workpiece_carries_is_held_under_it_as_the_check_measures(
+        self, arm6, builder, modules  # noqa: F811
+    ):
+        """The tool's speed is its own step, not its progress along the line: on a
+        workpiece going 30 mm across C's line and back, it is both. Held to its
+        progress alone, C went 0.176 m/s, 117% of the limit."""
+        import bpy
+
+        check = modules("rig.motion_check")
+        _on_a_moving_workpiece(builder, arm6, across=0.03)
+        arm6.kinema_tcp_speed_limit = LIMIT_ON_THE_MOVE
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        line = _rows(arm6)["C"]
+        assert line.tool_speed <= LIMIT_ON_THE_MOVE
+        assert not any(check.problems(row) for row in arm6.kinema_motion_check)
+
+    def test_a_scaled_root_s_line_is_held_under_it_in_the_rig_s_space(
+        self, arm6, builder, modules  # noqa: F811
+    ):
+        """Root scaled 2: the robot twice the size, and its line twice as fast, in
+        the space the Motion Check measures in. The solve's own frame has Root's
+        pose taken out, where the line is half as fast. Without Root's scale, C
+        went 0.347 m/s, 116% of the limit. The job, scaled, has a hard wrist
+        turn on C: what else the check finds is not this test's."""
+        import bpy
+
+        check = modules("rig.motion_check")
+        arm6.pose.bones[builder.ROOT_BONE].scale = (2.0, 2.0, 2.0)
+        _job(builder, arm6, TIGHT)
+        arm6.kinema_tcp_speed_limit = 0.3
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        line = _rows(arm6)["C"]
+        assert line.tool_speed <= 0.3
+        found = [problem for row in arm6.kinema_motion_check for problem in check.problems(row)]
+        assert not any(problem.startswith("the tool at") for problem in found), found
 
     def test_changing_it_marks_the_check_out_of_date(self, addon, arm6, builder, modules):  # noqa: F811
         import bpy

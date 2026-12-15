@@ -168,7 +168,7 @@ a kernel, and an edit to the waypoints only changes the arrays. A kernel holds
 from __future__ import annotations
 
 from collections import OrderedDict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -420,8 +420,6 @@ class Lines:
     #: lines share ends one and starts the other.
     from_start: np.ndarray
     to_end: np.ndarray
-    #: (frames,): on a step, the length of its line on the frame, in metres.
-    length: np.ndarray
     #: (frames,): 1 within :data:`CORNER_FRAMES` of a linear move's end, where
     #: the tool's acceleration is kept down.
     corner: np.ndarray
@@ -430,6 +428,10 @@ class Lines:
     correction: np.ndarray
     #: The tool's top speed along a line, m/s; :data:`UNLIMITED` for none.
     speed_limit: float = UNLIMITED
+    #: (3, 3): the solver's frame to the rig's, without the translation: what
+    #: a step of the tool is measured in, as the Motion Check measures it. The
+    #: solver's frame is the rig's with Root's pose taken out.
+    measure: np.ndarray = field(default_factory=lambda: np.eye(3))
 
     @classmethod
     def none(cls, frames: int) -> Lines:
@@ -438,7 +440,7 @@ class Lines:
         return cls(
             start=eye, end=eye.copy(), weight=np.zeros(frames),
             step=np.zeros(frames), from_start=np.zeros(frames), to_end=np.zeros(frames),
-            length=np.zeros(frames), corner=np.zeros(frames), correction=np.eye(4),
+            corner=np.zeros(frames), correction=np.eye(4),
         )
 
 
@@ -564,7 +566,6 @@ def at_rest(problem: Problem) -> tuple[Problem, slice]:
         step=zero(lines.step),
         from_start=zero(lines.from_start),
         to_end=zero(lines.to_end),
-        length=zero(lines.length),
         corner=zero(lines.corner),
     )
     padded_problem = replace(
@@ -756,11 +757,11 @@ class Optimizer:
                     batched, joint(ids[1:]), joint(ids[:-1]), lines["start"][:-1],
                     lines["end"][:-1], lines["start"][1:], lines["end"][1:],
                     lines["correction"][None], link_index[None], lines["from_start"][1:],
-                    lines["to_end"][1:], lines["length"][1:], dt, lines["speed_limit"],
+                    lines["to_end"][1:], lines["measure"][None], dt, lines["speed_limit"],
                     lines["step"][1:] * ORDER_WEIGHT, lines["step"][1:] * LIMIT_WEIGHT,
                 ),
-                # Only on the frames by a line's ends: three forward
-                # kinematics a frame, on a few frames.
+                # On every frame with one either side, weighing nothing off
+                # the frames by a line's ends.
                 corner_cost(
                     batched, joint(lines["corner_rows"] - 1), joint(lines["corner_rows"]),
                     joint(lines["corner_rows"] + 1), lines["correction"][None],
@@ -906,7 +907,7 @@ class Optimizer:
             "step": jnp.asarray(lines.step, dtype=jnp.float32),
             "from_start": jnp.asarray(lines.from_start, dtype=jnp.float32),
             "to_end": jnp.asarray(lines.to_end, dtype=jnp.float32),
-            "length": jnp.asarray(lines.length, dtype=jnp.float32),
+            "measure": jnp.asarray(lines.measure, dtype=jnp.float32),
             **_corner_rows(jnp, lines.corner),
             "speed_limit": jnp.asarray(
                 lines.speed_limit * (1.0 - LIMIT_MARGIN), dtype=jnp.float32
@@ -1142,19 +1143,11 @@ def _collision_cost(jaxls):
 
 
 def _corner_rows(jnp, corner: np.ndarray) -> dict:
-    """The padded frames the corner cost is on, as a fixed number of rows for the
-    kernel: half its frames, the rest at frame 1 and weighing nothing."""
-    size = len(corner)
-    most = size // 2
-    rows = np.flatnonzero(corner[1:-1] > 0.0) + 1
-    if len(rows) > most:
-        raise SolverError(
-            f"too many linear moves' ends to ease in {size} frames: "
-            f"{len(rows)} frames by them, the most is {most}"
-        )
-    weight = np.zeros(most)
-    weight[: len(rows)] = corner[rows]
-    rows = np.concatenate([rows, np.ones(most - len(rows), dtype=int)])
+    """The frames the corner cost is on: every frame with one either side, as
+    a fixed number of rows for the kernel, weighing nothing off a corner. Any
+    frame can be one: a job of four-frame lines is corners throughout."""
+    rows = np.arange(1, len(corner) - 1)
+    weight = np.asarray(corner[rows], dtype=float)
     return {
         "corner_rows": jnp.asarray(rows, dtype=jnp.int32),
         "corner_weight": jnp.asarray(weight, dtype=jnp.float32),
@@ -1187,7 +1180,9 @@ def _line_costs(jaxls, jaxlie):
 
         def placed(tool, start, end):
             """The tool's place along the line, 0 to 1 between its ends and not held
-            to them, and the line's pose there."""
+            to them, and the line's pose there, which is: the nearest of its ends
+            to a tool past one. The going-back cost holds the place between the
+            ends; this holds the tool to the segment, not the whole line, too."""
             first, last = jaxlie.SE3(start), jaxlie.SE3(end)
             a, segment = first.translation(), last.translation() - first.translation()
             place = jnp.dot(tool.translation() - a, segment) / jnp.maximum(
@@ -1211,19 +1206,25 @@ def _line_costs(jaxls, jaxlie):
             ).flatten()
 
         def stepped(vals, robot, var, previous, start_before, end_before, start, end,
-                    correction, link_index, from_start, to_end, length, dt, limit,
+                    correction, link_index, from_start, to_end, measure, dt, limit,
                     order_weight, speed_weight):
             """A step along a line, from the frame before: how far it goes back,
             rounded over :data:`ORDER_BAND`, and how far past the TCP limit its
-            speed is, as a fraction of it, rounded over :data:`LIMIT_BAND`, as
-            the Motion Check measures a speed. A line's ends are 0 and 1 on its
-            first and last steps, whatever the frame two lines share says."""
+            speed is, as a fraction of it, rounded over :data:`LIMIT_BAND`. A
+            line's ends are 0 and 1 on its first and last steps, whatever the
+            frame two lines share says.
+
+            The speed is the tool's own step, in the rig's frame, as the Motion
+            Check measures it: on an object that moves, the line carries the
+            tool as well as the tool going along it."""
             _, tool_before = link_and_tool(robot, vals[previous], correction, link_index)
             _, tool_now = link_and_tool(robot, vals[var], correction, link_index)
             before = placed(tool_before, start_before, end_before)[0] * (1.0 - from_start)
             now = placed(tool_now, start, end)[0] * (1.0 - to_end) + to_end
             back = hinge(jnp, before - now, ORDER_BAND) * order_weight
-            speed = jnp.abs(now - before) * length / dt
+            moved = measure @ (tool_now.translation() - tool_before.translation())
+            # Not jnp.linalg.norm: its gradient at a standstill is NaN.
+            speed = jnp.sqrt(jnp.sum(moved * moved) + 1e-12) / dt
             over = hinge(jnp, speed / limit - 1.0, LIMIT_BAND) * speed_weight
             return jnp.stack([back, over]).flatten()
 

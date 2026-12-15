@@ -262,9 +262,10 @@ def model_signature(rig, scene) -> tuple:
     The joints, which of them are held, their limits, and the TCP; where the
     bones the solve doesn't move are: each held joint, and Root, which places
     the whole robot; the frame rate, which every speed and acceleration is
-    measured by; and, while it keeps clear of obstacles, the capsules and
-    whether they still fit the meshes, the obstacles, where the robot stands
-    among them, and how far it keeps away.
+    measured by; the TCP Speed Limit, which a linear move is held under; and,
+    while it keeps clear of obstacles, the capsules and whether they still fit
+    the meshes, the obstacles, where the robot stands among them, and how far
+    it keeps away.
     Blender stays live while a solve runs, so any of them can
     change before its result lands, and keying that result would then write a
     motion solved for another robot, for one standing elsewhere, or for frames
@@ -285,6 +286,7 @@ def model_signature(rig, scene) -> tuple:
         unmoved.append(root)
     placed = tuple((pose_bone.name, _placement(rig, pose_bone)) for pose_bone in unmoved)
     fps = _number(wp.scene_fps(scene))
+    tcp_limit = _number(getattr(rig, "kinema_tcp_speed_limit", 0.0))
     # What it keeps clear of, and by how much: the capsules, the obstacles and
     # where the robot stands among them. And whether the capsules still fit
     # the meshes: a solve isn't started on capsules that don't, nor written.
@@ -299,10 +301,10 @@ def model_signature(rig, scene) -> tuple:
     )
     tcp = rig.data.bones.get(wp._tool_bone(rig))
     if tcp is None:
-        return joints, placed, fps, clear, None
+        return joints, placed, fps, tcp_limit, clear, None
     parent = tcp.parent.name if tcp.parent is not None else ""
     pose = tuple(_number(value) for row in tcp.matrix_local for value in row)
-    return joints, placed, fps, clear, (tcp.name, parent, pose)
+    return joints, placed, fps, tcp_limit, clear, (tcp.name, parent, pose)
 
 
 def _placement(rig, pose_bone) -> tuple:
@@ -519,7 +521,7 @@ def assemble(
     eye = np.repeat(np.eye(4)[None], count, axis=0)
     line_start, line_end = eye.copy(), eye.copy()
     line_weight, step = np.zeros(count), np.zeros(count)
-    from_start, to_end, length = np.zeros(count), np.zeros(count), np.zeros(count)
+    from_start, to_end = np.zeros(count), np.zeros(count)
     corner = np.zeros(count)
 
     for span in plan:
@@ -557,7 +559,6 @@ def assemble(
                 step[row] = 1.0
                 from_start[row] = float(frame - 1 == span.start_frame)
                 to_end[row] = float(frame == span.end_frame)
-                length[row] = float(np.linalg.norm(end[:3, 3] - start[:3, 3]))
                 if frame < span.end_frame:
                     line_start[row], line_end[row] = start, end
                     line_weight[row] = 1.0
@@ -593,10 +594,10 @@ def assemble(
             step=step,
             from_start=from_start,
             to_end=to_end,
-            length=length,
             corner=corner,
             correction=np.array(correction, dtype=float),
             speed_limit=_tcp_speed_limit(rig),
+            measure=np.linalg.inv(to_solver)[:3, :3],
         ),
     )
     return problem, free

@@ -620,6 +620,7 @@ class TestPaddingTheCell:
 def _lines(frames=10):
     """One line over frames 2-7: its start and end a step apart along x on each frame."""
     start = np.repeat(np.eye(4)[None], frames, axis=0)
+    start[:, 1, 3] = 0.02 * np.arange(frames)
     end = start.copy()
     end[:, 0, 3] = 0.1 + 0.01 * np.arange(frames)
     inside = np.zeros(frames)
@@ -632,8 +633,8 @@ def _lines(frames=10):
     corner[0:5] = corner[5:10] = 1.0
     return trajectory.Lines(
         start=start, end=end, weight=inside, step=step, from_start=from_start,
-        to_end=to_end, length=step * 0.1, corner=corner, correction=np.eye(4),
-        speed_limit=0.5,
+        to_end=to_end, corner=corner, correction=np.eye(4), speed_limit=0.5,
+        measure=np.diag([2.0, 2.0, 2.0]),
     )
 
 
@@ -643,15 +644,20 @@ class TestLines:
         padded, own = trajectory.at_rest(replace(_problem(frames=10), lines=lines))
         rest, after = trajectory.REST_FRAMES, padded.frames - own.stop
         got = padded.lines
-        np.testing.assert_array_equal(got.end[own], lines.end)
-        np.testing.assert_array_equal(got.end[:rest], lines.end[:1].repeat(rest, 0))
-        np.testing.assert_array_equal(got.end[own.stop:], lines.end[-1:].repeat(after, 0))
-        for name in ("weight", "step", "from_start", "to_end", "length", "corner"):
+        for name in ("start", "end"):
+            pose, held = getattr(got, name), getattr(lines, name)
+            np.testing.assert_array_equal(pose[own], held, err_msg=name)
+            np.testing.assert_array_equal(pose[:rest], held[:1].repeat(rest, 0), err_msg=name)
+            np.testing.assert_array_equal(
+                pose[own.stop:], held[-1:].repeat(after, 0), err_msg=name
+            )
+        for name in ("weight", "step", "from_start", "to_end", "corner"):
             field = getattr(got, name)
             assert len(field) == padded.frames, name
             np.testing.assert_array_equal(field[own], getattr(lines, name), err_msg=name)
             assert not field[:rest].any() and not field[own.stop:].any(), name
         assert got.speed_limit == 0.5
+        np.testing.assert_array_equal(got.measure, lines.measure)
 
     def test_a_job_without_lines_frees_no_frame(self):
         padded, _ = trajectory.at_rest(_problem(frames=10))
@@ -660,16 +666,15 @@ class TestLines:
         for name in ("weight", "step", "corner"):
             assert not getattr(lines, name).any(), name
 
-    def test_corner_rows_are_the_corner_frames_padded_with_rows_weighing_nothing(self):
+    def test_corner_rows_are_every_frame_with_one_either_side_weighing_the_corners(self):
         """The first and last frames have no frame either side, and are left out."""
         corner = np.zeros(12)
         corner[[0, 2, 3, 9, 11]] = 1.0
         rows = trajectory._corner_rows(np, corner)
-        np.testing.assert_array_equal(rows["corner_rows"], [2, 3, 9, 1, 1, 1])
-        np.testing.assert_array_equal(rows["corner_weight"], [1, 1, 1, 0, 0, 0])
+        np.testing.assert_array_equal(rows["corner_rows"], np.arange(1, 11))
+        np.testing.assert_array_equal(rows["corner_weight"], corner[1:11])
 
-    def test_more_corner_frames_than_half_the_frames_are_refused(self):
-        corner = np.zeros(12)
-        corner[1:8] = 1.0
-        with pytest.raises(base.SolverError, match="7 frames by them, the most is 6"):
-            trajectory._corner_rows(np, corner)
+    def test_a_job_that_is_corners_throughout_is_eased_throughout(self):
+        """Four-frame lines end to end: every frame is by a line's end."""
+        rows = trajectory._corner_rows(np, np.ones(12))
+        np.testing.assert_array_equal(rows["corner_weight"], np.ones(10))
