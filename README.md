@@ -363,9 +363,9 @@ solves it, and each move gets a row listing what went wrong:
   configuration flip shows;
 - on a linear move, the tool going faster than the robot's **TCP Speed Limit**, with the
   frame, as a controller holds a linear move to its programmed speed. It is set in **Motion
-  Limits**, in m/s; 0, the default, is none. It is one limit for the whole job, not keyed,
-  and changing it marks the check out of date. Joint moves are held to the joints' limits
-  alone.
+  Limits**, in m/s; 0, the default, is none. It is one limit for the whole job, not keyed.
+  On a job with a linear move, changing it marks the check out of date. Joint moves are held
+  to the joints' limits alone.
 
 Under each move, two lines say how the tool moved, whatever was found -- on a check made
 before Kinema measured the tool, there are none until you Check Again: its fastest speed,
