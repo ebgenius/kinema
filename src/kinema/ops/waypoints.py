@@ -2615,9 +2615,10 @@ def _root_scale_animated(rig, root) -> str | None:
 
     Read in every action that may play on the rig or be written by Generate:
     the active action, the job's, and the strips the NLA plays. Every value a
-    curve there can give Root's scale -- keys, handles, samples -- must be the
-    size Root has now, on every axis: a strip holding Root at another size
-    changes it mid-job as surely as keys that ramp. A muted curve, strip or
+    curve there can give Root's scale -- keys, handles, samples -- must be what
+    Root has now on that axis, sign included: a strip holding Root at another
+    size changes it mid-job as surely as keys that ramp, and one flipping its
+    sign mirrors the robot. A muted curve, strip or
     track plays nothing, so it is passed over; keys that hold Root at its size,
     as a whole keying set leaves, are taken."""
     from .ik import _iter_fcurve_containers
@@ -2629,6 +2630,7 @@ def _root_scale_animated(rig, root) -> str | None:
     if any(driver.data_path == path and not driver.mute for driver in anim.drivers):
         return "driven"
     size = max(abs(float(value)) for value in root.scale)
+    now = [float(value) for value in root.scale]
     played = [(anim.action, getattr(anim.action_slot, "handle", None))]
     job = getattr(rig, "kinema_job_action", None)
     if job is not None:
@@ -2655,7 +2657,7 @@ def _root_scale_animated(rig, root) -> str | None:
             and not curve.mute
             and not getattr(curve.group, "mute", False)
         ]
-        if not all(_holds(curve, size) for curve in curves):
+        if not all(_holds(curve, now[curve.array_index], size) for curve in curves):
             return f'keyed in "{action.name}"'
     return None
 
@@ -2671,9 +2673,10 @@ def _played_tracks(anim) -> list:
     return [track for track in tracks if not track.mute]
 
 
-def _holds(curve, size: float) -> bool:
-    """Whether ``curve`` holds Root's scale at ``size``: every key, handle and
-    sample at it, and nothing modifying it."""
+def _holds(curve, value_now: float, size: float) -> bool:
+    """Whether ``curve`` holds Root's scale at ``value_now``, sign included:
+    every key, handle and sample within ROOT_SCALE_TOLERANCE of ``size`` of
+    it, and nothing modifying it."""
     if len(curve.modifiers):
         return False
     values = [
@@ -2682,7 +2685,7 @@ def _holds(curve, size: float) -> bool:
         for value in (point.co[1], point.handle_left[1], point.handle_right[1])
     ]
     values += [point.co[1] for point in curve.sampled_points]
-    return all(abs(abs(value) - size) <= ROOT_SCALE_TOLERANCE * size for value in values)
+    return all(abs(value - value_now) <= ROOT_SCALE_TOLERANCE * size for value in values)
 
 
 def _plan(rig):

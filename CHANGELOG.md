@@ -373,7 +373,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Motion, Check Again and Optimize Motion now refuse it, naming Root's scale, and refuse
   a Root whose scale is keyed to change or driven, naming the action the keys are in,
   wherever the keys play from: the active action, the job's, or an NLA strip holding Root
-  at another size. Scaled the same on every axis, or keyed to hold the size it has, Root
+  at another size or mirrored. Scaled the same on every axis, or keyed to hold the size it has, Root
   is taken as before. The
   Motion Check is marked outdated while Root is refused.
 - **The Graph Editor and Action Editor showed nothing after Generate Motion.** With the job

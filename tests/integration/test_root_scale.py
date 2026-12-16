@@ -143,6 +143,9 @@ def _key_scale(action, slot, root, keys):
 GROWING = [(ROOMY[0], (1.0, 1.0, 1.0)), (ROOMY[1], (2.0, 1.0, 1.0))]
 # Another size, held: the same on every axis, but not Root's.
 BIGGER = [(ROOMY[1], (2.0, 2.0, 2.0)), (ROOMY[1] + 10, (2.0, 2.0, 2.0))]
+# Root's size, mirrored: the robot turned inside out.
+MIRRORED = [(ROOMY[1], (-1.0, -1.0, -1.0)), (ROOMY[1] + 10, (-1.0, -1.0, -1.0))]
+STRIPS = {"a strip of another size": BIGGER, "a strip mirroring Root": MIRRORED}
 
 
 def _keyed(where, rig, builder, modules, monkeypatch):  # noqa: F811
@@ -162,16 +165,17 @@ def _keyed(where, rig, builder, modules, monkeypatch):  # noqa: F811
     else:
         action = bpy.data.actions.new("Grow")
         slot = action.slots.new("OBJECT", rig.name)
-    bag = _key_scale(action, slot, root, BIGGER if where == "a strip of another size" else GROWING)
+    keys = STRIPS.get(where, GROWING)
+    bag = _key_scale(action, slot, root, keys)
     if where == "sampled keys":
         for curve in bag.fcurves:
             if curve.data_path.endswith(".scale"):
                 curve.convert_to_samples(ROOMY[0], ROOMY[1])
         scales = [c for c in bag.fcurves if c.data_path.endswith(".scale")]
         assert not any(len(c.keyframe_points) for c in scales), "precondition: samples only"
-    if where in ("another track", "a strip of another size", "a muted track soloed"):
+    if where in ("another track", "a muted track soloed", *STRIPS):
         track = anim.nla_tracks.new()
-        start = ROOMY[1] if where == "a strip of another size" else ROOMY[0]
+        start = ROOMY[1] if where in STRIPS else ROOMY[0]
         strip = track.strips.new("Grow", start, action)
         strip.action_slot = slot
         strip.extrapolation = "NOTHING"
@@ -179,13 +183,14 @@ def _keyed(where, rig, builder, modules, monkeypatch):  # noqa: F811
             track.mute = True
             track.is_solo = True
     bpy.context.scene.frame_set(ROOMY[1])
-    assert root.scale[0] > 1.99, "precondition: the keys play"
+    on_b = dict(keys).get(ROOMY[1])
+    assert tuple(root.scale)[0] == pytest.approx(on_b[0], abs=0.01), "precondition: the keys play"
     if where == "the job's strips, muted":
         # As Play Before Optimize leaves them: Generate writes to them all the same.
         for track in modules("ops.strips")._job_tracks(rig):
             track.mute = True
     bpy.context.scene.frame_set(ROOMY[0])
-    if where in ("the job's strips, muted", "a strip of another size"):
+    if where in ("the job's strips, muted", *STRIPS):
         root.scale = (1.0, 1.0, 1.0)  # Nothing plays it back here, so it stays as left.
     assert tuple(root.scale) == (1.0, 1.0, 1.0), "precondition: even where it starts"
     return action
@@ -193,7 +198,7 @@ def _keyed(where, rig, builder, modules, monkeypatch):  # noqa: F811
 
 REFUSED = [
     "the active action", "the job's strips", "the job's strips, muted", "another track",
-    "a strip of another size", "sampled keys", "a muted track soloed",
+    "a strip of another size", "a strip mirroring Root", "sampled keys", "a muted track soloed",
 ]
 
 
