@@ -413,8 +413,8 @@ laid over what is below it is fine while it leaves Root as it is: holding 0 with
 Subtract blending, and 1 with Multiply or Combine.
 
 What doesn't play is ignored: muted curves, muted strips and tracks, all strips with the NLA
-off. A soloed track plays even when muted, as in Blender. The job's own action is the exception: it is read even while its strips don't play,
-since Generate writes to it.
+off. A soloed track plays even when muted, as in Blender. The job's own action is the
+exception: it is read even while its strips don't play, since Generate writes to it.
 
 **Check Again** plays it through after you've edited the curves by hand. Once the waypoints
 change, the panel says the check is out of date. On a job Optimize Motion wrote, it also says
