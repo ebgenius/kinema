@@ -2560,9 +2560,188 @@ def check_motion(context, rig) -> Outcome:
     return Outcome(True, "WARNING" if flagged or job.notes else "INFO", message, flagged)
 
 
+#: How far apart Root's scale on its three axes may be, as a share of the
+#: largest, and Root still count as scaled the same on each.
+ROOT_SCALE_TOLERANCE = 1e-4
+
+
+def uneven_root(rig, evaluate: bool = True) -> str | None:
+    """Why ``rig``'s Root is refused, or None: a Root scaled more along one axis
+    than another shears every rotation under it, so the robot isn't rigid, and
+    neither a line nor a turn means what it says. Scaled the same on each, it
+    is a robot of another size, which is fine.
+
+    A Root whose scale is keyed to change, or driven, is refused too, uneven
+    or not: a robot keeps one size, and what it is on each frame of a job
+    depends on strips, their timing and the keys Generate merges, which can't
+    all be read before generating.
+
+    ``evaluate`` brings Root's pose up to date first, for a script that set its
+    scale and runs at once; never from a redraw, which mustn't update the
+    scene, and where the pose is up to date already."""
+    if evaluate:
+        bpy.context.view_layer.update()
+    root = rig.pose.bones.get(builder.ROOT_BONE)
+    # The scale whatever the axes, Root's rest turn included.
+    scale = np.linalg.svd(manager.root_pose(rig)[:3, :3], compute_uv=False)
+    if _uneven(scale):
+        # As Root's Scale field shows it, where that is what scales it unevenly.
+        if root is not None and _uneven(root.scale):
+            scale = root.scale
+        # Enough figures to show a difference just past ROOT_SCALE_TOLERANCE.
+        shown = ", ".join(f"{float(value):.6g}" for value in scale)
+        return (
+            f"Root is scaled unevenly, ({shown}): a robot is rigid, so scale Root "
+            f"the same on every axis"
+        )
+    if root is None:
+        return None
+    where = _root_scale_animated(rig, root)
+    if where:
+        return (
+            f"Root's scale is {where}: a robot keeps one size, so remove the keys "
+            f"or drivers on Root's Scale"
+        )
+    return None
+
+
+def _uneven(scale) -> bool:
+    values = [abs(float(value)) for value in scale]
+    return max(values) - min(values) > ROOT_SCALE_TOLERANCE * max(values)
+
+
+def _root_scale_animated(rig, root) -> str | None:
+    """Where ``root``'s scale is keyed to change or driven, or None.
+
+    Read in every action that may play on the rig or be written by Generate:
+    the active action, the job's, and the strips the NLA plays. Every value a
+    curve there can give Root's scale -- keys, handles, samples -- must be what
+    Root has now on that axis, sign included: a strip holding Root at another
+    size changes it mid-job as surely as keys that ramp, and one flipping its
+    sign mirrors the robot. Laid over what's below rather than replacing it,
+    a curve must instead hold what leaves Root as it is: 0 added or taken
+    away, 1 multiplied or combined. A muted curve, strip or track plays
+    nothing, so it is passed over; keys that hold Root at its size, as a whole
+    keying set leaves, are taken."""
+    from .ik import _iter_fcurve_containers
+
+    anim = rig.animation_data
+    if anim is None:
+        return None
+    path = f'pose.bones["{root.name}"].scale'
+    if any(driver.data_path == path and not driver.mute for driver in anim.drivers):
+        return "driven"
+    size = max(abs(float(value)) for value in root.scale)
+    now = [float(value) for value in root.scale]
+    # Influence isn't read: the active action plays in full whatever its
+    # influence while no NLA track is below it, and a strip's influence is
+    # used only animated, when it can rise mid-job.
+    # How the active action plays, as measured in Blender 5.2: straight,
+    # whatever its blend says, with the NLA off or no track playing -- muted
+    # tracks don't count, a playing track does even with its strips muted or
+    # elsewhere; not at all while a track is soloed; else by its blend.
+    # Strips carry their modifiers along.
+    tracks = list(anim.nla_tracks)
+    if anim.use_nla and any(track.is_solo for track in tracks):
+        played = []
+    else:
+        straight = not anim.use_nla or all(track.mute for track in tracks)
+        blend = "REPLACE" if straight else anim.action_blend_type
+        played = [(anim.action, getattr(anim.action_slot, "handle", None), blend, False)]
+    job = getattr(rig, "kinema_job_action", None)
+    if job is not None:
+        # Read whether its strips play or not: Generate writes to it regardless.
+        played.append((job, getattr(strips._slot(rig), "handle", None), "REPLACE", False))
+    played += [
+        (
+            strip.action,
+            getattr(getattr(strip, "action_slot", None), "handle", None),
+            strip.blend_type,
+            _strip_modified(strip),
+        )
+        for track in _played_tracks(anim)
+        for strip in track.strips
+        if not strip.mute
+    ]
+    seen = set()
+    for action, handle, blend, modified in played:
+        if action is None or (action.name, handle, blend, modified) in seen:
+            continue
+        seen.add((action.name, handle, blend, modified))
+        if getattr(action, "layers", None) and handle is None:
+            continue  # A slotted action with no slot animates nothing here.
+        curves = [
+            curve
+            for container in _iter_fcurve_containers(action, handle)
+            for curve in container
+            if curve.data_path == path
+            and not curve.mute
+            and not getattr(curve.group, "mute", False)
+        ]
+        # Held to Root's own value, or added to it, relative to Root's size; a
+        # factor it's multiplied by has no size, so relative to 1.
+        if blend == "REPLACE":
+            unchanged, basis = now, size
+        elif blend in ("ADD", "SUBTRACT"):
+            unchanged, basis = [0.0] * 3, size
+        else:
+            unchanged, basis = [_LEAVES_AS_IS[blend]] * 3, 1.0
+        # A strip's own modifiers reshape every curve in it after the keys.
+        if curves and modified:
+            return f'keyed in "{action.name}"'
+        if not all(_holds(curve, unchanged[curve.array_index], basis) for curve in curves):
+            return f'keyed in "{action.name}"'
+    return None
+
+
+def _strip_modified(strip) -> bool:
+    """Whether ``strip`` has modifiers of its own, reshaping every curve in it."""
+    return bool(len(strip.modifiers))
+
+
+def _played_tracks(anim) -> list:
+    """The NLA tracks Blender plays: none with the NLA off; the soloed ones,
+    muted or not, where any is; otherwise those not muted."""
+    if not anim.use_nla:
+        return []
+    tracks = list(anim.nla_tracks)
+    if any(track.is_solo for track in tracks):
+        return [track for track in tracks if track.is_solo]
+    return [track for track in tracks if not track.mute]
+
+
+# What a curve laid over Root's scale holds to leave it as it is, by blend.
+_LEAVES_AS_IS = {"ADD": 0.0, "SUBTRACT": 0.0, "MULTIPLY": 1.0, "COMBINE": 1.0}
+
+# Interpolations that stay between their keys: elastic and back easing swing
+# past them, even between keys and handles all at one value.
+_BETWEEN_KEYS = {"CONSTANT", "LINEAR", "BEZIER"}
+
+
+def _holds(curve, value_now: float, size: float) -> bool:
+    """Whether ``curve`` holds Root's scale at ``value_now``, sign included:
+    every key, handle and sample within ROOT_SCALE_TOLERANCE of it, relative
+    to ``size``, nothing modifying it, and nothing easing between keys."""
+    if len(curve.modifiers):
+        return False
+    if any(point.interpolation not in _BETWEEN_KEYS for point in curve.keyframe_points[:-1]):
+        return False
+    values = [
+        value
+        for point in curve.keyframe_points
+        for value in (point.co[1], point.handle_left[1], point.handle_right[1])
+    ]
+    values += [point.co[1] for point in curve.sampled_points]
+    return all(abs(value - value_now) <= ROOT_SCALE_TOLERANCE * size for value in values)
+
+
 def _plan(rig):
     """The rig's job, and None; or None, and why there is none: a warning for an
-    overlap, which only the user can resolve, and an error for the rest."""
+    overlap, which only the user can resolve, and an error for the rest, a Root
+    scaled unevenly included (see :func:`uneven_root`)."""
+    uneven = uneven_root(rig)
+    if uneven:
+        return None, Outcome(False, "ERROR", f"{uneven}. Nothing was generated or checked")
     try:
         return job_plan(rig), None
     except MotionsOverlap as exc:

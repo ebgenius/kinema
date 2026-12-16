@@ -177,6 +177,9 @@ def prepare(context, rig) -> Job:
     though it turns Play Before Optimize off, to read the job as optimized.
     """
     before_optimize.play_optimized(rig)
+    uneven = wp.uneven_root(rig)
+    if uneven:
+        raise Refused(f"{uneven}. Nothing was optimized")
     try:
         job_plan = wp.job_plan(rig)
     except MotionsOverlap as exc:
