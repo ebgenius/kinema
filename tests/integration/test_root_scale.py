@@ -382,9 +382,22 @@ def test_a_strip_with_modifiers_of_its_own_is_refused(
     assert waypoints.uneven_root(arm6).startswith(says)
 
 
-def test_an_active_action_played_straight_ignores_its_blend(arm6, builder, modules):  # noqa: F811
-    """With no NLA, Blender plays the active action whatever its blend: one
-    set to Add and holding Root at (1, 1, 1) leaves it at (1, 1, 1)."""
+@pytest.mark.parametrize(
+    "stack, plays, taken",
+    [
+        ("no NLA", 1.0, True),
+        ("only a muted track", 1.0, True),
+        ("a track soloed", 1.0, True),
+        ("a track playing elsewhere", 2.0, False),
+    ],
+)
+def test_an_active_action_is_judged_as_it_plays(
+    arm6, builder, modules, stack, plays, taken  # noqa: F811
+):
+    """Keyed to hold Root at 1 and set to Add: played straight, whatever its
+    blend, with no track playing; not at all while a track is soloed, Root
+    then at its default; added to the stack once a track plays, even one
+    with its strip elsewhere."""
     import bpy
 
     root = arm6.pose.bones[builder.ROOT_BONE]
@@ -392,7 +405,16 @@ def test_an_active_action_played_straight_ignores_its_blend(arm6, builder, modul
     root.keyframe_insert("scale", frame=21)
     anim = arm6.animation_data
     anim.action_blend_type = "ADD"
-    assert not len(anim.nla_tracks), "precondition: no NLA"
+    if stack != "no NLA":
+        elsewhere = bpy.data.actions.new("Elsewhere")
+        track = anim.nla_tracks.new()
+        track.strips.new("Elsewhere", 200, elsewhere)
+        track.mute = stack == "only a muted track"
+        track.is_solo = stack == "a track soloed"
+    bpy.context.scene.frame_set(5)
     bpy.context.scene.frame_set(11)
-    assert tuple(root.scale) == (1.0, 1.0, 1.0), "precondition: played straight"
-    assert modules("ops.waypoints").uneven_root(arm6) is None
+    assert tuple(root.scale) == (plays,) * 3, "precondition: it plays so"
+    root.scale = (1.0, 1.0, 1.0)
+    bpy.context.scene.frame_set(1)
+    found = modules("ops.waypoints").uneven_root(arm6)
+    assert (found is None) == taken, found

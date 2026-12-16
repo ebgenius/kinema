@@ -2636,11 +2636,18 @@ def _root_scale_animated(rig, root) -> str | None:
     # Influence isn't read: the active action plays in full whatever its
     # influence while no NLA track is below it, and a strip's influence is
     # used only animated, when it can rise mid-job.
-    # Played straight, with no NLA below it, the active action replaces
-    # whatever its blend says. Strips carry their modifiers along.
-    direct = not anim.use_nla or not len(anim.nla_tracks)
-    active_blend = "REPLACE" if direct else anim.action_blend_type
-    played = [(anim.action, getattr(anim.action_slot, "handle", None), active_blend, False)]
+    # How the active action plays, as measured in Blender 5.2: straight,
+    # whatever its blend says, with the NLA off or no track playing -- muted
+    # tracks don't count, a playing track does even with its strips muted or
+    # elsewhere; not at all while a track is soloed; else by its blend.
+    # Strips carry their modifiers along.
+    tracks = list(anim.nla_tracks)
+    if anim.use_nla and any(track.is_solo for track in tracks):
+        played = []
+    else:
+        straight = not anim.use_nla or all(track.mute for track in tracks)
+        blend = "REPLACE" if straight else anim.action_blend_type
+        played = [(anim.action, getattr(anim.action_slot, "handle", None), blend, False)]
     job = getattr(rig, "kinema_job_action", None)
     if job is not None:
         # Read whether its strips play or not: Generate writes to it regardless.
