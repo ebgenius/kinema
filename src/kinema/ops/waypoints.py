@@ -2571,9 +2571,10 @@ def uneven_root(rig, evaluate: bool = True) -> str | None:
     neither a line nor a turn means what it says. Scaled the same on each, it
     is a robot of another size, which is fine.
 
-    Read as it stands, and, where its scale is keyed, on every frame of the
-    job, so a Root even here and uneven mid-job is refused too, naming the
-    frame it is most uneven on.
+    A Root whose scale is keyed to change, or driven, is refused too, uneven
+    or not: a robot keeps one size, and what it is on each frame of a job
+    depends on strips, their timing and the keys Generate merges, which can't
+    all be read before generating.
 
     ``evaluate`` brings Root's pose up to date first, for a script that set its
     scale and runs at once; never from a redraw, which mustn't update the
@@ -2587,52 +2588,90 @@ def uneven_root(rig, evaluate: bool = True) -> str | None:
         # As Root's Scale field shows it, where that is what scales it unevenly.
         if root is not None and _uneven(root.scale):
             scale = root.scale
-        return _uneven_text(scale, None)
+        # Enough figures to show a difference just past ROOT_SCALE_TOLERANCE.
+        shown = ", ".join(f"{float(value):.6g}" for value in scale)
+        return (
+            f"Root is scaled unevenly, ({shown}): a robot is rigid, so scale Root "
+            f"the same on every axis"
+        )
     if root is None:
         return None
-    keyed = _root_scale_curves(rig, root)
-    frames = [(m.frame_start, m.frame_end) for m in getattr(rig, "kinema_motions", ())]
-    if not any(keyed) or not frames:
-        return None
-    first, last = min(f for f, _ in frames), max(f for _, f in frames)
-    worst = None
-    for frame in range(int(first), int(last) + 1):
-        at = [
-            float(curve.evaluate(frame)) if curve is not None else float(root.scale[axis])
-            for axis, curve in enumerate(keyed)
-        ]
-        spread = (max(at) - min(at)) / max(at)
-        if _uneven(at) and (worst is None or spread > worst[0]):
-            worst = (spread, frame, at)
-    return None if worst is None else _uneven_text(worst[2], worst[1])
+    where = _root_scale_animated(rig, root)
+    if where:
+        return (
+            f"Root's scale is {where}: a robot keeps one size, so remove the keys "
+            f"or drivers on Root's Scale"
+        )
+    return None
 
 
 def _uneven(scale) -> bool:
-    values = [float(value) for value in scale]
+    values = [abs(float(value)) for value in scale]
     return max(values) - min(values) > ROOT_SCALE_TOLERANCE * max(values)
 
 
-def _uneven_text(scale, frame: int | None) -> str:
-    # Enough figures to show a difference just past ROOT_SCALE_TOLERANCE.
-    shown = ", ".join(f"{float(value):.6g}" for value in scale)
-    where = f" on frame {frame}" if frame is not None else ""
-    return (
-        f"Root is scaled unevenly{where}, ({shown}): a robot is rigid, so scale Root "
-        f"the same on every axis"
-    )
+def _root_scale_animated(rig, root) -> str | None:
+    """Where ``root``'s scale is keyed to change or driven, or None.
 
+    Read in every action that may play on the rig or be written by Generate:
+    the active action, the job's, and the strips of every NLA track not muted.
+    A muted curve plays nothing, so it is passed over; keys that hold Root at
+    one size, the same on every axis, change nothing, so they are taken, which
+    keeps a Root keyed with a whole keying set usable."""
+    from .ik import _iter_fcurve_containers
 
-def _root_scale_curves(rig, root) -> list:
-    """The curves keying Root's scale on each axis, the one that plays first,
-    or None for an axis not keyed."""
+    anim = rig.animation_data
+    if anim is None:
+        return None
     path = f'pose.bones["{root.name}"].scale'
-    curves = [None, None, None]
-    for container in own_fcurve_containers(rig):
-        for curve in container:
-            if curve.data_path == path and 0 <= curve.array_index < 3:
-                if curves[curve.array_index] is None:
-                    curves[curve.array_index] = curve
-    return curves
+    if any(driver.data_path == path for driver in anim.drivers):
+        return "driven"
+    played = [(anim.action, getattr(anim.action_slot, "handle", None))]
+    job = getattr(rig, "kinema_job_action", None)
+    if job is not None:
+        played.append((job, getattr(strips._slot(rig), "handle", None)))
+    played += [
+        (strip.action, getattr(getattr(strip, "action_slot", None), "handle", None))
+        for track in anim.nla_tracks
+        if not track.mute
+        for strip in track.strips
+    ]
+    seen = set()
+    for action, handle in played:
+        if action is None or (action.name, handle) in seen:
+            continue
+        seen.add((action.name, handle))
+        if getattr(action, "layers", None) and handle is None:
+            continue  # A slotted action with no slot animates nothing here.
+        curves = [
+            curve
+            for container in _iter_fcurve_containers(action, handle)
+            for curve in container
+            if curve.data_path == path
+            and not curve.mute
+            and not getattr(curve.group, "mute", False)
+        ]
+        if curves and not _holds_one_size(curves, root):
+            return f'keyed in "{action.name}"'
+    return None
+
+
+def _holds_one_size(curves, root) -> bool:
+    """Whether ``curves`` hold Root at one size, the same on every axis: each
+    key and handle at one value, the unkeyed axes at it too, nothing modifying."""
+    values = {
+        float(root.scale[axis])
+        for axis in range(3)
+        if not any(curve.array_index == axis for curve in curves)
+    }
+    for curve in curves:
+        if len(curve.modifiers):
+            return False
+        for point in curve.keyframe_points:
+            values.update((point.co[1], point.handle_left[1], point.handle_right[1]))
+    if not values:
+        return True
+    return max(values) - min(values) <= ROOT_SCALE_TOLERANCE * max(abs(v) for v in values)
 
 
 def _plan(rig):

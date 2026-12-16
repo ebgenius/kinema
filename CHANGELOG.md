@@ -370,9 +370,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Root shears every rotation under it, and Generate Motion and Optimize Motion missed the
   waypoints' lines and turns: on arm6, Root at (2, 1, 1) left a line turned 22.9° off
   after Generate Motion, and 25.4 mm from its waypoint after Optimize Motion. Generate
-  Motion, Check Again and Optimize Motion now refuse it, naming Root's scale, and where
-  the scale is keyed and uneven anywhere in the job, the frame it is most uneven on.
-  Scaled the same on every axis, Root is taken as before.
+  Motion, Check Again and Optimize Motion now refuse it, naming Root's scale, and refuse
+  a Root whose scale is keyed to change or driven, naming the action the keys are in.
+  Scaled the same on every axis, or keyed to hold one size, Root is taken as before. The
+  Motion Check is marked outdated while Root is refused.
 - **The Graph Editor and Action Editor showed nothing after Generate Motion.** With the job
   laid out as NLA strips, no action is active, and those editors list only the active
   action's keys. **Graph Editor** now opens the job in NLA tweak mode on the last motion's

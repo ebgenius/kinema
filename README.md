@@ -401,8 +401,9 @@ whatever scale the Root bone has.
 Root may be scaled, but the same on every axis: a robot of another size. Scaled more along
 one axis than another, it shears every rotation under it, so the robot isn't rigid and
 neither a line nor a turn means what it says. Generate Motion, Check Again and Optimize
-Motion refuse it, naming Root's scale. Where Root's scale is keyed, they read it on every
-frame of the job, and name the frame it is most uneven on.
+Motion refuse it, naming Root's scale. They refuse a Root whose scale is keyed to change, or
+driven, too, even or not: a robot keeps one size. Keys that hold Root at one size, the same on
+every axis, as a whole keying set leaves, are taken, and muted curves and tracks play nothing.
 
 **Check Again** plays it through after you've edited the curves by hand. Once the waypoints
 change, the panel says the check is out of date. On a job Optimize Motion wrote, it also says

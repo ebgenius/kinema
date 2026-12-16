@@ -127,31 +127,108 @@ def test_the_panel_marks_a_check_outdated_once_root_is_uneven(
     )
 
 
-def test_a_root_keyed_uneven_during_the_job_is_refused(arm6, builder, modules):  # noqa: F811
-    """Even on the frame it's generated from, and keyed to (2, 1, 1) by B's
-    frame: refused, naming the frame it is most uneven on."""
+def _key_scale(action, slot, root, keys):
+    """Key ``root``'s scale in ``action``, for ``slot``, at each (frame, scale)."""
+    if not action.layers:
+        action.layers.new("Layer").strips.new(type="KEYFRAME")
+    bag = action.layers[0].strips[0].channelbag(slot, ensure=True)
+    path = f'pose.bones["{root.name}"].scale'
+    for axis in range(3):
+        curve = bag.fcurves.find(path, index=axis) or bag.fcurves.new(path, index=axis)
+        for frame, scale in keys:
+            curve.keyframe_points.insert(frame, scale[axis])
+    return bag
+
+
+GROWING = [(ROOMY[0], (1.0, 1.0, 1.0)), (ROOMY[1], (2.0, 1.0, 1.0))]
+
+
+def _keyed(where, rig, builder, modules, monkeypatch):  # noqa: F811
+    """A job generated with Root even on its first frame and keyed, in
+    ``where``, to (2, 1, 1) by B's frame; the action the keys are in."""
     import bpy
 
-    _job(builder, arm6, ROOMY)
-    root = arm6.pose.bones[builder.ROOT_BONE]
-    root.keyframe_insert("scale", frame=ROOMY[0])
-    root.scale = (2.0, 1.0, 1.0)
-    root.keyframe_insert("scale", frame=ROOMY[1])
+    if where.startswith("the job's strips"):
+        monkeypatch.setattr(modules("prefs").get_prefs(), "job_as_strips", True)
+    _job(builder, rig, ROOMY)
+    root, anim = rig.pose.bones[builder.ROOT_BONE], rig.animation_data
+    if where == "the active action":
+        action, slot = anim.action, anim.action_slot
+    elif where.startswith("the job's strips"):
+        assert modules("ops.strips").laid_out(rig), "precondition: laid out as strips"
+        action, slot = rig.kinema_job_action, modules("ops.strips")._slot(rig)
+    else:
+        action = bpy.data.actions.new("Grow")
+        slot = action.slots.new("OBJECT", rig.name)
+    _key_scale(action, slot, root, GROWING)
+    if where == "another track":
+        strip = anim.nla_tracks.new().strips.new("Grow", ROOMY[0], action)
+        strip.action_slot = slot
+    bpy.context.scene.frame_set(ROOMY[1])
+    assert root.scale[0] > 1.99, "precondition: the keys play"
+    if where == "the job's strips, muted":
+        # As Play Before Optimize leaves them: Generate writes to them all the same.
+        for track in modules("ops.strips")._job_tracks(rig):
+            track.mute = True
+        root.scale = (1.0, 1.0, 1.0)  # Nothing plays it back once they're muted.
     bpy.context.scene.frame_set(ROOMY[0])
     assert tuple(root.scale) == (1.0, 1.0, 1.0), "precondition: even where it starts"
+    return action
+
+
+@pytest.mark.parametrize(
+    "where", ["the active action", "the job's strips", "the job's strips, muted", "another track"]
+)
+def test_a_root_keyed_to_change_is_refused(arm6, builder, modules, monkeypatch, where):  # noqa: F811
+    """Even on the frame it's generated from, uneven on B's: refused wherever
+    the keys are, before anything is keyed or stored."""
+    import bpy
+
+    action = _keyed(where, arm6, builder, modules, monkeypatch)
     before = _stored(arm6, modules)
-    says = rf"Root is scaled unevenly on frame {ROOMY[1]}, \(2, 1, 1\)"
+    says = f'Root\'s scale is keyed in "{re.escape(action.name)}": a robot keeps one size'
     for run in (bpy.ops.kinema.generate_motion, bpy.ops.kinema.check_motion,
                 bpy.ops.kinema.optimize_motion):
         with pytest.raises(RuntimeError, match=says):
             run()
+    for report in (modules("api").generate(arm6), modules("api").check(arm6)):
+        assert not report.done and re.match(says, report.message)
     assert _stored(arm6, modules) == before
 
 
-def test_a_root_scaled_the_same_on_every_axis_is_taken(arm6, builder, modules):  # noqa: F811
+def test_a_driven_root_scale_is_refused(arm6, builder, modules):  # noqa: F811
     import bpy
 
-    _scale_root(arm6, builder, (2.0, 2.0, 2.0))
     _job(builder, arm6, ROOMY)
+    root = arm6.pose.bones[builder.ROOT_BONE]
+    root.driver_add("scale", 0).driver.expression = "1.0"
+    with pytest.raises(RuntimeError, match=r"Root's scale is driven: a robot keeps one size"):
+        bpy.ops.kinema.check_motion()
+
+
+@pytest.mark.parametrize("how", ["muted curves", "a muted track", "one size kept"])
+def test_keys_that_dont_change_roots_size_are_taken(
+    arm6, builder, modules, monkeypatch, how  # noqa: F811
+):
+    """Muted, they play nothing; holding Root at one size on every axis, as a
+    whole keying set does, they change nothing."""
+    import bpy
+
+    if how == "one size kept":
+        _job(builder, arm6, ROOMY)
+        root, anim = arm6.pose.bones[builder.ROOT_BONE], arm6.animation_data
+        _key_scale(anim.action, anim.action_slot, root,
+                   [(ROOMY[0], (1.0,) * 3), (ROOMY[1], (1.0,) * 3)])
+    else:
+        action = _keyed(
+            "the active action" if how == "muted curves" else "another track",
+            arm6, builder, modules, monkeypatch,
+        )
+        if how == "muted curves":
+            for curve in action.layers[0].strips[0].channelbags[0].fcurves:
+                if curve.data_path.endswith(".scale"):
+                    curve.mute = True
+        else:
+            arm6.animation_data.nla_tracks[-1].mute = True
+    assert modules("ops.waypoints").uneven_root(arm6) is None
     assert "FINISHED" in bpy.ops.kinema.check_motion()
-    assert "FINISHED" in bpy.ops.kinema.optimize_motion()
