@@ -15,14 +15,25 @@ import numpy as np
 import pytest
 
 from ..conftest import requires_bpy
-from .test_optimize import TIGHT, _job, arm6, builder, modules  # noqa: F401
+from .test_optimize import (  # noqa: F401
+    TIGHT,
+    _job,
+    _on_a_moving_workpiece,
+    _waypoint_error_mm,
+    arm6,
+    builder,
+    modules,
+)
 
 pytestmark = requires_bpy
 
 #: The linear move, before and after Optimize Motion: its fastest speed, and its
-#: acceleration entering the line and leaving it -- the issue's table.
+#: acceleration entering the line and leaving it. Optimize Motion paces the line
+#: itself (#170), easing in and out of it, so it runs faster in the middle.
 BEFORE = (0.129, 7.92, 5.83)
-AFTER = (0.129, 0.35, 2.94)
+AFTER = (0.183, 0.143, 0.766)
+#: A TCP Speed Limit a line on a moving workpiece can keep to, m/s.
+LIMIT_ON_THE_MOVE = 0.15
 
 
 def _rows(rig):
@@ -78,11 +89,11 @@ class TestTheTightJob:
         assert lines(rows["C"], degrees=True)[1].startswith("Turning ")
         assert "FINISHED" in bpy.ops.kinema.optimize_motion()
         rows = _rows(arm6)
-        assert lines(rows["C"], degrees=True)[0] == "Tool 0.129 m/s, 0.348 → 2.94 m/s²"
-        # B's hardest is inside it, at 3, harder than at either end: said so.
+        assert lines(rows["C"], degrees=True)[0] == "Tool 0.183 m/s, 0.143 → 0.766 m/s²"
+        # B's hardest is inside it, at 54, harder than at either end: said so.
         tool = lines(rows["B"], degrees=True)[0]
         assert rows["B"].tool_accel > max(rows["B"].tool_accel_start, rows["B"].tool_accel_end)
-        assert tool == "Tool 0.572 m/s, 0.833 → 0.348 m/s², most 0.964 m/s² at 3"
+        assert tool == "Tool 0.652 m/s, 0.621 → 0.143 m/s², most 1.54 m/s² at 54"
 
     def test_a_check_from_before_shows_none(self, addon):
         assert _panel(addon).tool_lines(SimpleNamespace(tool_speed=-1.0), degrees=True) == []
@@ -131,6 +142,92 @@ class TestTheTcpSpeedLimit:
         )
         for name in ("B", "D"):
             assert not any("the tool" in problem for problem in found[name]), name
+
+    def test_optimize_motion_keeps_a_line_under_it(self, arm6, builder, modules):  # noqa: F811
+        """Paced by the solve, C runs at 0.183 m/s in its middle: at 0.15 m/s it is
+        held under that instead, and the check finds nothing."""
+        import bpy
+
+        check = modules("rig.motion_check")
+        _job(builder, arm6, TIGHT)
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        assert _rows(arm6)["C"].tool_speed > 0.16, "precondition: faster than the limit"
+        arm6.kinema_tcp_speed_limit = 0.15
+        assert "FINISHED" in bpy.ops.kinema.generate_motion()
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        line = _rows(arm6)["C"]
+        assert line.tool_speed <= 0.15
+        assert line.tool_accel_end < 1.0
+        assert not any(check.problems(row) for row in arm6.kinema_motion_check)
+
+    def test_a_line_a_workpiece_carries_is_held_under_it_as_the_check_measures(
+        self, arm6, builder, modules  # noqa: F811
+    ):
+        """The tool's speed is its own step, not its progress along the line: on a
+        workpiece going 30 mm across C's line and back, it is both. Held to its
+        progress alone, C went 0.160 m/s, 107% of the limit."""
+        import bpy
+
+        check = modules("rig.motion_check")
+        _on_a_moving_workpiece(builder, arm6, across=0.03)
+        arm6.kinema_tcp_speed_limit = LIMIT_ON_THE_MOVE
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        line = _rows(arm6)["C"]
+        assert line.tool_speed <= LIMIT_ON_THE_MOVE
+        assert not any(check.problems(row) for row in arm6.kinema_motion_check)
+
+    def test_a_scaled_root_s_line_is_held_under_it_in_the_rig_s_space(
+        self, arm6, builder, modules  # noqa: F811
+    ):
+        """Root scaled 2: the robot twice the size, and its line twice as fast, in
+        the space the Motion Check measures in. The solve's own frame has Root's
+        pose taken out, where the line is half as fast. Without Root's scale, C
+        went 0.444 m/s, 148% of the limit. The job, scaled, has a hard wrist
+        turn on C: what else the check finds is not this test's."""
+        import bpy
+
+        check = modules("rig.motion_check")
+        arm6.pose.bones[builder.ROOT_BONE].scale = (2.0, 2.0, 2.0)
+        _job(builder, arm6, TIGHT)
+        arm6.kinema_tcp_speed_limit = 0.3
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        line = _rows(arm6)["C"]
+        assert line.tool_speed <= 0.3
+        found = [problem for row in arm6.kinema_motion_check for problem in check.problems(row)]
+        assert not any(problem.startswith("the tool at") for problem in found), found
+
+    def test_a_scaled_root_s_line_is_eased_as_the_check_measures_it(
+        self, arm6, builder, modules  # noqa: F811
+    ):
+        """Root scaled 2, no limit: the tool's acceleration where C meets D is kept
+        down as the Motion Check measures it, in the rig's frame. Measured in the
+        solver's, with Root's scale taken out, it was half as much and weighed a
+        quarter, and C left at 4.11 m/s²."""
+        import bpy
+
+        arm6.pose.bones[builder.ROOT_BONE].scale = (2.0, 2.0, 2.0)
+        _job(builder, arm6, TIGHT)
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        assert _rows(arm6)["C"].tool_accel_end < 1.5
+
+    def test_a_limit_the_frames_can_t_keep_doesn_t_move_the_waypoints(
+        self, arm6, builder, modules  # noqa: F811
+    ):
+        """0.01 m/s, where C's 258 mm in 60 frames needs 0.129 on average: it can't
+        be kept to, and the check says so, with the frames C needs. The waypoints
+        are still met, to 0.02 mm. When the excess was measured as a share of the
+        limit, it outweighed them the more the lower the limit, and C ended 3.5 mm
+        from one."""
+        import bpy
+
+        _job(builder, arm6, TIGHT)
+        arm6.kinema_tcp_speed_limit = 0.01
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        found = modules("rig.motion_check").problems(_rows(arm6)["C"])
+        assert any(problem.startswith("the tool at") for problem in found), found
+        assert any("needs about" in problem for problem in found), found
+        assert not any("from its waypoint" in problem for problem in found), found
+        assert _waypoint_error_mm(modules, arm6) < 0.05
 
     def test_changing_it_marks_the_check_out_of_date(self, addon, arm6, builder, modules):  # noqa: F811
         import bpy

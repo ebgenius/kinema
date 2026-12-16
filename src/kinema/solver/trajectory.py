@@ -7,7 +7,10 @@ Check is where that shows. **Optimize Motion** takes the job as it plays and
 solves all of its frames as one least-squares problem over the joint values:
 
 - the tool at each waypoint, in the configuration it was taught in;
-- on a linear move, the tool where the line puts it on every frame;
+- on a linear move, the tool on its line, turned as its place on it says, at a
+  pace of the solve's own, going forward and under the TCP Speed Limit;
+- where a linear move meets the moves either side, as little acceleration of
+  the tool as that leaves room for (:data:`CORNER_WEIGHT`);
 - every joint inside its range;
 - every joint under its top speed, and its acceleration limit where it has one;
 - every capsule of the robot clear of every obstacle, given both;
@@ -165,7 +168,7 @@ a kernel, and an edit to the waypoints only changes the arrays. A kernel holds
 from __future__ import annotations
 
 from collections import OrderedDict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -206,6 +209,18 @@ UNLIMITED = 1.0e4
 #: What a joint costs past its range, per radian or metre: a millimetre or a
 #: milliradian past costs what a tenth of a millimetre off a waypoint does.
 RANGE_WEIGHT = 1000.0
+#: How hard a linear move's tool is kept going forward along its line, per unit
+#: of the line it would go back, and the band its corner is rounded over.
+ORDER_WEIGHT = 1000.0
+ORDER_BAND = 1e-4
+#: How hard the tool's acceleration is kept down where a linear move meets the
+#: move before or after it, per m/s², and over how many frames either side of
+#: the waypoint.
+CORNER_WEIGHT = 0.1
+CORNER_FRAMES = 2
+#: Lines shorter than this, metres, keep Generate Motion's pace: a turn in place
+#: has no line to read the tool's place along it off.
+SHORTEST_LINE = 1e-3
 #: Iterations at most. A job that has not settled by then is returned as it is.
 MAX_ITERATIONS = 100
 #: How far conjugate gradient cuts its residual for each step, at most, against
@@ -329,6 +344,9 @@ class Problem:
     #: The robot's capsules and the obstacles to keep them clear of, or None
     #: to solve without: see :class:`Collision`.
     collision: Collision | None = None
+    #: Linear moves whose pace along their line is free, or None for none:
+    #: see :class:`Lines`.
+    lines: Lines | None = None
 
     @property
     def frames(self) -> int:
@@ -375,6 +393,60 @@ class Collision:
     def shape(self) -> tuple[int, int]:
         """Capsules and obstacles, padded: what a kernel is compiled for."""
         return padded(len(self.link), CAPSULE_BUCKETS), padded(len(self.kind), OBSTACLE_BUCKETS)
+
+
+@dataclass(frozen=True)
+class Lines:
+    """Linear moves, each with its tool's place along its line left free.
+
+    On a frame inside a line, the tool is aimed at the point of the line it is
+    nearest, turned as that place calls for, not at where Generate Motion put
+    it: the solve chooses how far along the tool is on each frame, and so its
+    pace. The line itself is fixed, and so are its ends on their frames.
+    """
+
+    #: (frames, 4, 4): the tool at the line's start and end, on each frame, in
+    #: the solver's frame; on an object that moves, where it has them then.
+    start: np.ndarray
+    end: np.ndarray
+    #: (frames,): 1 on a frame inside a line, where the place is free; 0 elsewhere,
+    #: where the frame's own target is aimed at.
+    weight: np.ndarray
+    #: (frames,): 1 where the frame and the one before it are on one line: kept
+    #: going forward there, and under the TCP limit.
+    step: np.ndarray
+    #: (frames,): 1 on a step from a line's first frame, or onto its last. Its
+    #: ends are 0 and 1 there, whatever the frame's own place: a frame two
+    #: lines share ends one and starts the other.
+    from_start: np.ndarray
+    to_end: np.ndarray
+    #: (frames,): on a step, the line's mean speed in the rig's frame, m/s: its
+    #: length over its move's time. A TCP limit under it can't be kept to, and
+    #: the excess is measured against it instead, so as not to outweigh the
+    #: waypoints the more, the lower the limit is set.
+    pace: np.ndarray
+    #: (frames,): 1 within :data:`CORNER_FRAMES` of a linear move's end, where
+    #: the tool's acceleration is kept down.
+    corner: np.ndarray
+    #: (4, 4): the solver's link in the tool's frame. The tool runs along the
+    #: line, and the link wherever that puts it.
+    correction: np.ndarray
+    #: The tool's top speed along a line, m/s; :data:`UNLIMITED` for none.
+    speed_limit: float = UNLIMITED
+    #: (3, 3): the solver's frame to the rig's, without the translation: what
+    #: a step of the tool is measured in, as the Motion Check measures it. The
+    #: solver's frame is the rig's with Root's pose taken out.
+    measure: np.ndarray = field(default_factory=lambda: np.eye(3))
+
+    @classmethod
+    def none(cls, frames: int) -> Lines:
+        """No lines: every frame's place held where it is."""
+        eye = np.repeat(np.eye(4)[None], frames, axis=0)
+        return cls(
+            start=eye, end=eye.copy(), weight=np.zeros(frames),
+            step=np.zeros(frames), from_start=np.zeros(frames), to_end=np.zeros(frames),
+            pace=np.zeros(frames), corner=np.zeros(frames), correction=np.eye(4),
+        )
 
 
 def asked(collision: Collision) -> np.ndarray:
@@ -490,8 +562,21 @@ def at_rest(problem: Problem) -> tuple[Problem, slice]:
             weight=zero(collision.weight),
             allow=None if collision.allow is None else held(collision.allow),
         )
+    lines = problem.lines if problem.lines is not None else Lines.none(frames)
+    lines = replace(
+        lines,
+        start=held(lines.start),
+        end=held(lines.end),
+        weight=zero(lines.weight),
+        step=zero(lines.step),
+        from_start=zero(lines.from_start),
+        to_end=zero(lines.to_end),
+        pace=zero(lines.pace),
+        corner=zero(lines.corner),
+    )
     padded_problem = replace(
         problem,
+        lines=lines,
         q_init=held(problem.q_init),
         targets=held(problem.targets),
         position_weight=zero(problem.position_weight),
@@ -635,11 +720,12 @@ class Optimizer:
         )
         speed_cost, acceleration_cost = _limit_costs(jaxls)
         collision_cost = _collision_cost(jaxls)
+        aim_cost, step_cost, corner_cost = _line_costs(jaxls, jaxlie)
 
         @jdc.jit
         def solve(robot, q_init, targets, position_weight, orientation_weight,
                   prior, prior_weight, speed_limit, acceleration_limit, dt, link_index,
-                  collision, saturation, most):
+                  collision, saturation, most, lines):
             frames = q_init.shape[0]
             joint = robot.joint_var_cls
             ids = np.arange(frames)
@@ -665,11 +751,32 @@ class Optimizer:
                     joint(j - 3), dt, JERK_SMOOTHING,
                 ),
                 pk.costs.rest_cost(joint(ids), prior, prior_weight),
-                pk.costs.pose_cost(
-                    batched, joint(ids), jaxlie.SE3(targets), link_index[None],
-                    position_weight, orientation_weight,
+                # The tool at its target; inside a linear move, on the line at
+                # its own place along it. One cost, so one forward kinematics a frame.
+                aim_cost(
+                    batched, joint(ids), targets, lines["start"], lines["end"],
+                    lines["correction"][None], link_index[None], lines["weight"],
+                    position_weight + lines["weight"] * POSITION_WEIGHT,
+                    orientation_weight + lines["weight"] * ORIENTATION_WEIGHT,
+                ),
+                step_cost(
+                    batched, joint(ids[1:]), joint(ids[:-1]), lines["start"][:-1],
+                    lines["end"][:-1], lines["start"][1:], lines["end"][1:],
+                    lines["correction"][None], link_index[None], lines["from_start"][1:],
+                    lines["to_end"][1:], lines["measure"][None], dt, lines["speed_limit"],
+                    lines["pace"][1:],
+                    lines["step"][1:] * ORDER_WEIGHT, lines["step"][1:] * LIMIT_WEIGHT,
+                ),
+                # On every frame with one either side, weighing nothing off
+                # the frames by a line's ends.
+                corner_cost(
+                    batched, joint(lines["corner_rows"] - 1), joint(lines["corner_rows"]),
+                    joint(lines["corner_rows"] + 1), lines["correction"][None],
+                    link_index[None], lines["measure"][None], dt,
+                    lines["corner_weight"] * CORNER_WEIGHT,
                 ),
             ]
+            variables = [joint(ids)]
 
             def problem_at(level):
                 """The problem with the collision cost levelling off past ``level``."""
@@ -680,15 +787,17 @@ class Optimizer:
                     shared["saturation"] = level[None]
                     own = {key: collision[key] for key in _PER_FRAME}
                     every.append(collision_cost(batched, joint(ids), shared, own))
-                return jaxls.LeastSquaresProblem(costs=every, variables=[joint(ids)]).analyze()
+                return jaxls.LeastSquaresProblem(costs=every, variables=variables).analyze()
 
             # Every pass of every start is judged at the saturation each ends
             # on, :data:`SATURATION`: the cost the result is chosen by.
             final = problem_at(saturation[0, -1])
 
+            def values_at(q):
+                return jaxls.VarValues.make([joint(ids).with_value(q)])
+
             def cost_at(q):
-                values = jaxls.VarValues.make([joint(ids).with_value(q)])
-                return jnp.sum(final.compute_residual_vector(values) ** 2)
+                return jnp.sum(final.compute_residual_vector(values_at(q)) ** 2)
 
             def run(start_with):
                 """One start: a pass at each saturation of its ``row`` in turn,
@@ -724,7 +833,7 @@ class Optimizer:
                 q, cost, solves, _, _, why = state
                 problem = problem_at(row[solves])
                 solution, summary = problem.solve(
-                    initial_vals=jaxls.VarValues.make([joint(ids).with_value(q)]),
+                    initial_vals=values_at(q),
                     linear_solver=jaxls.ConjugateGradientConfig(tolerance_max=STEP_TOLERANCE),
                     termination=jaxls.TerminationConfig(max_iterations=MAX_ITERATIONS),
                     verbose=self.verbose,
@@ -791,6 +900,28 @@ class Optimizer:
             jaxlie.SE3.from_matrix(jnp.asarray(padded.targets, dtype=jnp.float32)).wxyz_xyz
         )
         levels, most = saturations(padded.collision is not None)
+        lines = padded.lines
+        line_poses = {
+            key: np.asarray(
+                jaxlie.SE3.from_matrix(jnp.asarray(value, dtype=jnp.float32)).wxyz_xyz
+            )
+            for key, value in (
+                ("start", lines.start), ("end", lines.end), ("correction", lines.correction),
+            )
+        }
+        line_arrays = {
+            **{key: jnp.asarray(value, dtype=jnp.float32) for key, value in line_poses.items()},
+            "weight": jnp.asarray(lines.weight, dtype=jnp.float32),
+            "step": jnp.asarray(lines.step, dtype=jnp.float32),
+            "from_start": jnp.asarray(lines.from_start, dtype=jnp.float32),
+            "to_end": jnp.asarray(lines.to_end, dtype=jnp.float32),
+            "pace": jnp.asarray(lines.pace, dtype=jnp.float32),
+            "measure": jnp.asarray(lines.measure, dtype=jnp.float32),
+            **_corner_rows(jnp, lines.corner),
+            "speed_limit": jnp.asarray(
+                lines.speed_limit * (1.0 - LIMIT_MARGIN), dtype=jnp.float32
+            ),
+        }
         q, iterations, why, clear = solve(
             robot,
             jnp.asarray(padded.q_init, dtype=jnp.float32),
@@ -806,6 +937,7 @@ class Optimizer:
             _collision_arrays(jnp, padded.collision),
             jnp.asarray(levels, dtype=jnp.float32),
             jnp.asarray(most, dtype=jnp.int32),
+            line_arrays,
         )
         self.compiled = True
         count = None
@@ -1017,6 +1149,132 @@ def _collision_cost(jaxls):
     if "collision" not in _costs:
         _costs["collision"] = jaxls.Cost.factory(clearance_short)
     return _costs["collision"]
+
+
+def _corner_rows(jnp, corner: np.ndarray) -> dict:
+    """The frames the corner cost is on: every frame with one either side, as
+    a fixed number of rows for the kernel, weighing nothing off a corner. Any
+    frame can be one: a job of four-frame lines is corners throughout."""
+    rows = np.arange(1, len(corner) - 1)
+    weight = np.asarray(corner[rows], dtype=float)
+    return {
+        "corner_rows": jnp.asarray(rows, dtype=jnp.int32),
+        "corner_weight": jnp.asarray(weight, dtype=jnp.float32),
+    }
+
+
+def _line_costs(jaxls, jaxlie):
+    """The aim and line costs, made once per jaxls, as the limit costs are.
+
+    On a frame inside a linear move, the tool's place along its line is read
+    off where the tool is: its projection onto the line. The pose there is the
+    one Generate Motion keys at that share of the way (``ops/waypoints._between``):
+    on the straight line, turned the short way. Aimed at it, the tool is held to
+    the line and to the turn its place calls for, and nothing holds the place
+    itself, so the pace is free.
+
+    A variable of its own for the place, aimed at with the joints, moved the
+    tool along the line two ways, each held at the pose weight, and only the
+    smoothing told them apart: on arm6 each iteration took three times as long,
+    and a solve 9 times as many. Read off the projection, a solve still takes
+    34 to 59 iterations on arm6 where a fixed pace took 12 to 19 (#207).
+    """
+    _limit_costs(jaxls)
+    if "aim" not in _costs:
+        from jax import numpy as jnp
+
+        def link_and_tool(robot, q, correction, link_index):
+            link = jaxlie.SE3(robot.forward_kinematics(q)[..., link_index, :])
+            return link, link @ jaxlie.SE3(correction).inverse()
+
+        def placed(tool, start, end):
+            """The tool's place along the line, 0 to 1 between its ends and not held
+            to them, and the line's pose there.
+
+            The pose is at the place held to the ends: past one, the tool is
+            aimed back at it. Aimed at the line beyond it, a tool past an end
+            costs nothing, and where the move after the line hasn't the frames,
+            it runs on past the end and comes back."""
+            first, last = jaxlie.SE3(start), jaxlie.SE3(end)
+            a, segment = first.translation(), last.translation() - first.translation()
+            squared = jnp.dot(segment, segment)
+            place = jnp.dot(tool.translation() - a, segment) / jnp.maximum(squared, 1e-12)
+            share = jnp.clip(place, 0.0, 1.0)
+            turn = (first.rotation().inverse() @ last.rotation()).log()
+            rotation = first.rotation() @ jaxlie.SO3.exp(turn * share)
+            return place, jaxlie.SE3.from_rotation_and_translation(rotation, a + share * segment)
+
+        def aimed(vals, robot, joint_var, fixed, start, end, correction, link_index,
+                  on_line, pos_weight, ori_weight):
+            """PyRoki's pose residual, aimed at ``fixed`` or, ``on_line``, at the
+            line's pose at the tool's place along it."""
+            link, tool = link_and_tool(robot, vals[joint_var], correction, link_index)
+            _, there = placed(tool, start, end)
+            along_line = (there @ jaxlie.SE3(correction)).wxyz_xyz
+            target = jaxlie.SE3(jnp.where(on_line > 0.0, along_line, fixed))
+            residual = (link.inverse() @ target).log()
+            return jnp.concatenate(
+                [residual[..., :3] * pos_weight, residual[..., 3:] * ori_weight]
+            ).flatten()
+
+        def stepped(vals, robot, var, previous, start_before, end_before, start, end,
+                    correction, link_index, from_start, to_end, measure, dt, limit, pace,
+                    order_weight, speed_weight):
+            """A step along a line, from the frame before: how far it goes back,
+            rounded over :data:`ORDER_BAND`, and how far past the TCP limit its
+            speed is, rounded over :data:`LIMIT_BAND`. A line's ends are 0 and 1
+            on its first and last steps, whatever the frame two lines share says.
+
+            Going back is measured as the Motion Check measures it, in distance
+            from the line's start, which on an object that moves can shrink
+            while the share of the line grows; as a share of the line's length
+            now, as a place is. The excess speed is a share of the limit, or of
+            the line's mean speed where that is the higher: a limit the frames
+            can't keep to is kept to as nearly as the waypoints allow.
+
+            The speed is the tool's own step, in the rig's frame, as the Motion
+            Check measures it: on an object that moves, the line carries the
+            tool as well as the tool going along it."""
+            _, tool_before = link_and_tool(robot, vals[previous], correction, link_index)
+            _, tool_now = link_and_tool(robot, vals[var], correction, link_index)
+            def rig_length(start, end):
+                """The line's length in the rig's frame, as the Motion Check reads
+                it: a Root scaled more one way than another changes it."""
+                a, b = jaxlie.SE3(start).translation(), jaxlie.SE3(end).translation()
+                segment = measure @ (b - a)
+                return jnp.sqrt(jnp.sum(segment * segment) + 1e-12)
+
+            # A share of the line is the same in either frame; its length isn't.
+            place_before = placed(tool_before, start_before, end_before)[0]
+            place_now = placed(tool_now, start, end)[0]
+            length_before = rig_length(start_before, end_before)
+            length = rig_length(start, end)
+            before = place_before * (1.0 - from_start) * length_before
+            now = (place_now * (1.0 - to_end) + to_end) * length
+            back = hinge(jnp, (before - now) / length, ORDER_BAND) * order_weight
+            moved = measure @ (tool_now.translation() - tool_before.translation())
+            # Not jnp.linalg.norm: its gradient at a standstill is NaN.
+            speed = jnp.sqrt(jnp.sum(moved * moved) + 1e-12) / dt
+            over = hinge(jnp, (speed - limit) / jnp.maximum(limit, pace), LIMIT_BAND)
+            over = over * speed_weight
+            return jnp.stack([back, over]).flatten()
+
+        def tool_acceleration(vals, robot, before, now, after, correction, link_index,
+                              measure, dt, weight):
+            """The tool's acceleration on a frame, from the frames either side, as
+            the Motion Check measures it: the link's, carried to the tool, in the
+            rig's frame."""
+
+            def tool_at(var):
+                return link_and_tool(robot, vals[var], correction, link_index)[1].translation()
+
+            change = measure @ (tool_at(before) - 2.0 * tool_at(now) + tool_at(after))
+            return (change / dt**2 * weight).flatten()
+
+        _costs["aim"] = jaxls.Cost.factory(aimed)
+        _costs["step"] = jaxls.Cost.factory(stepped)
+        _costs["corner"] = jaxls.Cost.factory(tool_acceleration)
+    return _costs["aim"], _costs["step"], _costs["corner"]
 
 
 # --------------------------------------------------------------------------

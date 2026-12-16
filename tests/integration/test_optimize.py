@@ -110,13 +110,14 @@ def _set_q(builder, rig, q):
     bpy.context.view_layer.update()
 
 
-def _teach(builder, rig, frames):
-    """Four waypoints at ``frames``, the third arrived at in a line."""
+def _teach(builder, rig, frames, moves=MOVES):
+    """Four waypoints at ``frames``, the third arrived at in a line unless ``moves``
+    says otherwise."""
     import bpy
 
     ik_name = rig[builder.PROP_IK_BONE]
     tcp = rig.get(builder.PROP_TCP_BONE) or builder.TCP_BONE
-    for index, (frame, offset, move) in enumerate(zip(frames, OFFSETS, MOVES, strict=True)):
+    for index, (frame, offset, move) in enumerate(zip(frames, OFFSETS, moves, strict=True)):
         bpy.context.scene.frame_set(frame)
         _set_q(builder, rig, HOME + np.array(offset))
         rig.pose.bones[ik_name].matrix = rig.pose.bones[tcp].matrix.copy()
@@ -126,11 +127,45 @@ def _teach(builder, rig, frames):
             rig.kinema_motions[-1].move = move
 
 
-def _job(builder, rig, frames):
+def _job(builder, rig, frames, moves=MOVES):
     import bpy
 
-    _teach(builder, rig, frames)
+    _teach(builder, rig, frames, moves)
     assert "FINISHED" in bpy.ops.kinema.generate_motion()
+
+
+def _on_a_moving_workpiece(builder, rig, across=0.03):
+    """The ROOMY job taught relative to an Empty that goes ``across`` metres out
+    across C's line and back while it runs, frames 61-121, and generated."""
+    import bpy
+    from mathutils import Vector
+
+    empty = bpy.data.objects.new("Workpiece", None)
+    bpy.context.scene.collection.objects.link(empty)
+    empty.matrix_world = rig.matrix_world.copy()
+    bpy.context.view_layer.update()
+    ik_name = rig[builder.PROP_IK_BONE]
+    tcp = rig.get(builder.PROP_TCP_BONE) or builder.TCP_BONE
+    for index, (frame, offset, move) in enumerate(zip(ROOMY, OFFSETS, MOVES, strict=True)):
+        bpy.context.scene.frame_set(frame)
+        _set_q(builder, rig, HOME + np.array(offset))
+        rig.pose.bones[ik_name].matrix = rig.pose.bones[tcp].matrix.copy()
+        bpy.context.view_layer.update()
+        assert "FINISHED" in bpy.ops.kinema.add_waypoint(name="ABCD"[index])
+        if index:
+            rig.kinema_motions[-1].move = move
+        else:
+            rig.kinema_waypoints[0].reference = empty
+    # Slid only after teaching, so what was taught is where the Empty stood.
+    empty.keyframe_insert(data_path="location", frame=61)
+    empty.location += Vector((0.0, across, 0.0))
+    empty.keyframe_insert(data_path="location", frame=91)
+    empty.location -= Vector((0.0, across, 0.0))
+    # Eased, as Blender keys it: a workpiece that turned back at once would
+    # take more than any joint's acceleration limit to follow.
+    empty.keyframe_insert(data_path="location", frame=121)
+    assert "FINISHED" in bpy.ops.kinema.generate_motion()
+    return empty
 
 
 def _problems(modules, rig):
@@ -251,22 +286,98 @@ class TestOptimizing:
             tool = np.array(arm6.pose.bones[wp._tool_bone(arm6)].matrix)
             assert 1000.0 * np.linalg.norm(tool[:3, 3] - goal[:3, 3]) < 0.01, frame
 
-    def test_a_job_on_a_moving_workpiece_stays_on_it(self, arm6, builder, modules):
-        """The ROOMY job taught relative to an Empty that goes 30 mm out across C's
-        line and back while it runs, frames 61-121. Optimized, the tool keeps to the
-        line where the Empty has it on each frame, and meets each waypoint where
-        the Empty has it then."""
+    @pytest.mark.parametrize(
+        "moves", [MOVES, ("JOINT", "LINEAR", "LINEAR", "JOINT")], ids=["one line", "two lines"]
+    )
+    def test_the_tool_only_goes_forward_along_a_paced_line(self, arm6, builder, modules, moves):
+        """TIGHT, its pace along each line the solve's own: the tool's place on the
+        line never goes back by more than 0.01 mm, two lines sharing B included."""
+        import bpy
+
+        wp = modules("ops.waypoints")
+        _job(builder, arm6, TIGHT, moves)
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        at = {w.name: np.array(wp.pose_of(w))[:3, 3] for w in arm6.kinema_waypoints}
+        lines = [index for index, move in enumerate(moves) if index and move == "LINEAR"]
+        for index in lines:
+            start, end = at["ABCD"[index - 1]], at["ABCD"[index]]
+            line = end - start
+            places = []
+            for frame in range(TIGHT[index - 1], TIGHT[index] + 1):
+                bpy.context.scene.frame_set(frame)
+                tool = np.array(arm6.pose.bones[wp._tool_bone(arm6)].matrix)[:3, 3]
+                places.append(float((tool - start) @ line / (line @ line)))
+            steps = np.diff(places) * float(np.linalg.norm(line))
+            assert 1000.0 * -steps.min() < 0.01, ("ABCD"[index], 1000.0 * -steps.min())
+            assert places[0] == pytest.approx(0.0, abs=1e-4)
+            assert places[-1] == pytest.approx(1.0, abs=1e-4)
+        assert not any(_problems(modules, arm6).values()), _problems(modules, arm6)
+
+    def test_a_line_before_a_move_without_the_frames_stays_on_its_segment(
+        self, arm6, builder, modules
+    ):
+        """TIGHT with D, the joint move after the line, ending at 141: far too few
+        frames, so the solve leaves D over its limits. The line is kept to anyway:
+        the tool isn't aimed at the line beyond its end, where running on past it
+        and coming back would cost nothing. Aimed there, it went 0.27 mm past
+        and 0.32 mm back."""
+        import bpy
+
+        _job(builder, arm6, (1, 61, 121, 141))
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        found = _problems(modules, arm6)
+        assert any("needs about" in problem for problem in found["D"]), "precondition"
+        assert not any(
+            "off the line" in problem or "back along" in problem for problem in found["C"]
+        ), found["C"]
+
+    @pytest.mark.parametrize("move", [0.05, 0.1])
+    def test_a_line_whose_end_moves_along_it_still_goes_forward(
+        self, arm6, builder, modules, move
+    ):
+        """ROOMY with C alone on an Empty that goes ``move`` metres on along B-C and
+        back while the line runs: the line grows and shrinks. Going back is
+        measured as the Motion Check measures it, in distance from the start,
+        which can shrink while the share of the line grows. Measured as a share,
+        the tool went 0.16 and 0.33 mm back."""
         import bpy
         from mathutils import Vector
 
         wp = modules("ops.waypoints")
+        _job(builder, arm6, ROOMY)
+        names = {w.name: w for w in arm6.kinema_waypoints}
+        start = np.array(wp.pose_of(names["B"]))[:3, 3]
+        end = np.array(wp.pose_of(names["C"]))[:3, 3]
+        along = Vector((end - start) / np.linalg.norm(end - start) * move)
         empty = bpy.data.objects.new("Workpiece", None)
         bpy.context.scene.collection.objects.link(empty)
         empty.matrix_world = arm6.matrix_world.copy()
         bpy.context.view_layer.update()
+        names["C"].reference = empty
+        empty.keyframe_insert(data_path="location", frame=ROOMY[1])
+        empty.location += along
+        empty.keyframe_insert(data_path="location", frame=(ROOMY[1] + ROOMY[2]) // 2)
+        empty.location -= along
+        empty.keyframe_insert(data_path="location", frame=ROOMY[2])
+        assert "FINISHED" in bpy.ops.kinema.generate_motion()
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        line = {row.name: row for row in arm6.kinema_motion_check}["C"]
+        assert 1000.0 * line.went_back < 0.01, 1000.0 * line.went_back
+        assert not any(_problems(modules, arm6).values()), _problems(modules, arm6)
+
+    def test_a_turn_in_place_keeps_generate_motion_s_pace(self, arm6, builder, modules):
+        """C taught where B is, the last joint turned 0.5 rad: a linear move with no
+        line to read the tool's place off. It keeps the pace Generate Motion gave
+        it, turned as it was on each frame."""
+        import bpy
+
+        wp = modules("ops.waypoints")
+        trajectory = modules("solver.trajectory")
         ik_name = arm6[builder.PROP_IK_BONE]
         tcp = arm6.get(builder.PROP_TCP_BONE) or builder.TCP_BONE
-        for index, (frame, offset, move) in enumerate(zip(ROOMY, OFFSETS, MOVES, strict=True)):
+        offsets = list(OFFSETS)
+        offsets[2] = list(np.array(OFFSETS[1]) + [0.0, 0.0, 0.0, 0.0, 0.0, 0.5])
+        for index, (frame, offset, move) in enumerate(zip(ROOMY, offsets, MOVES, strict=True)):
             bpy.context.scene.frame_set(frame)
             _set_q(builder, arm6, HOME + np.array(offset))
             arm6.pose.bones[ik_name].matrix = arm6.pose.bones[tcp].matrix.copy()
@@ -274,18 +385,39 @@ class TestOptimizing:
             assert "FINISHED" in bpy.ops.kinema.add_waypoint(name="ABCD"[index])
             if index:
                 arm6.kinema_motions[-1].move = move
-            else:
-                arm6.kinema_waypoints[0].reference = empty
-        # Slid only after teaching, so what was taught is where the Empty stood.
-        empty.keyframe_insert(data_path="location", frame=61)
-        empty.location += Vector((0.0, 0.03, 0.0))
-        empty.keyframe_insert(data_path="location", frame=91)
-        empty.location -= Vector((0.0, 0.03, 0.0))
-        # Eased, as Blender keys it: a workpiece that turned back at once would
-        # take more than any joint's acceleration limit to follow.
-        empty.keyframe_insert(data_path="location", frame=121)
+        poses = [np.array(wp.pose_of(w)) for w in arm6.kinema_waypoints]
+        apart = float(np.linalg.norm(poses[2][:3, 3] - poses[1][:3, 3]))
+        assert apart < trajectory.SHORTEST_LINE, f"precondition: {1000 * apart:.3f} mm apart"
         assert "FINISHED" in bpy.ops.kinema.generate_motion()
 
+        def turns():
+            out = []
+            for frame in range(ROOMY[1], ROOMY[2] + 1):
+                bpy.context.scene.frame_set(frame)
+                out.append(np.array(arm6.pose.bones[wp._tool_bone(arm6)].matrix)[:3, :3])
+            return out
+
+        before = turns()
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        after = turns()
+        off = max(
+            float(np.degrees(np.arccos(np.clip((np.trace(a.T @ b) - 1.0) / 2.0, -1.0, 1.0))))
+            for a, b in zip(before, after, strict=True)
+        )
+        # 0.1° by smoothing; read off a line with no length, 27°.
+        assert off < 0.5, f"{off:.4f}° from Generate Motion's turn"
+        assert not any(_problems(modules, arm6).values()), _problems(modules, arm6)
+
+    def test_a_job_on_a_moving_workpiece_stays_on_it(self, arm6, builder, modules):
+        """The ROOMY job taught relative to an Empty that goes 30 mm out across C's
+        line and back while it runs, frames 61-121. Optimized, the tool keeps to the
+        line where the Empty has it on each frame, and meets each waypoint where
+        the Empty has it then. Its pace along the line is the solve's own (#170),
+        but always forward."""
+        import bpy
+
+        wp = modules("ops.waypoints")
+        empty = _on_a_moving_workpiece(builder, arm6)
         assert "FINISHED" in bpy.ops.kinema.optimize_motion()
         # Where the Empty has each waypoint, read off the Empty itself rather
         # than Kinema's placement of it.
@@ -295,7 +427,8 @@ class TestOptimizing:
             to_rig = np.linalg.inv(np.array(arm6.matrix_world)) @ np.array(empty.matrix_world)
             return (to_rig @ local[name])[:3, 3]
 
-        worst = behind = 0.0
+        worst = 0.0
+        places = []
         for frame in range(61, 122):
             bpy.context.scene.frame_set(frame)
             start, end = on_empty("B"), on_empty("C")
@@ -303,11 +436,11 @@ class TestOptimizing:
             line = end - start
             along = np.clip((tool - start) @ line / (line @ line), 0.0, 1.0)
             worst = max(worst, float(np.linalg.norm(tool - (start + along * line))))
-            # And at its pace along it.
-            paced = start + (frame - 61) / 60 * line
-            behind = max(behind, float(np.linalg.norm(tool - paced)))
+            places.append(float(along) * float(np.linalg.norm(line)))
         assert 1000.0 * worst < 0.01, f"{1000.0 * worst:.4f} mm off the moving line"
-        assert 1000.0 * behind < 0.01, f"{1000.0 * behind:.4f} mm from its place on the line"
+        # Going forward along it, however fast: never back by more than 0.01 mm.
+        back = max(before - after for before, after in itertools.pairwise(places))
+        assert 1000.0 * back < 0.01, f"{1000.0 * back:.4f} mm back along the moving line"
         for name, frame in zip("ABCD", ROOMY, strict=True):
             bpy.context.scene.frame_set(frame)
             tool = np.array(arm6.pose.bones[wp._tool_bone(arm6)].matrix)[:3, 3]
@@ -436,6 +569,7 @@ class TestWhileSolving:
             "held joint's keys edited",
             "root posed",
             "frame rate",
+            "tcp speed limit",
             "strip moved",
             "after strip moved",
         ],
@@ -476,6 +610,8 @@ class TestWhileSolving:
             bpy.ops.object.mode_set(mode="EDIT")
             arm6.data.edit_bones[tcp.name].head.z += 0.05
             bpy.ops.object.mode_set(mode="OBJECT")
+        elif change == "tcp speed limit":
+            arm6.kinema_tcp_speed_limit = 0.15
         elif change == "held joint dragged":
             held.rotation_euler[1] += 0.1
         elif change == "held joint's keys edited":
@@ -1050,12 +1186,13 @@ class TestKeepingClear:
         assert _waypoint_error_mm(modules, arm6) < 0.01
 
     def test_the_second_start_doesn_t_end_settled_on_its_schedule(self, arm6, builder, modules):
-        """The crate 55 mm higher at 20 mm, where the second start's first pass,
-        at the schedule's 0.2, ends on jaxls's cost or gradient rule.
+        """TIGHT past the crate at 20 mm, where the second start's first pass, at
+        the schedule's 0.2, ends on jaxls's cost or gradient rule.
 
-        Whether it does is sensitive: rounding of 1e-7 in the tool's rest frame
-        flips it at 60 and 65 mm. 50 to 58 mm hold with the Tool on a joint and
-        on the Flange alike.
+        Whether it does is sensitive. With ROOMY and the crate 55 mm higher it
+        did until linear moves were paced by the solve (#170), and then no
+        height from 40 to 70 mm did. Here it holds at 20 and 30 mm, and not at
+        10.
 
         That settles the problem at 0.2, not the one each pass is judged by, so
         the start goes on, as it would after any pass that stopped short and
@@ -1066,8 +1203,8 @@ class TestKeepingClear:
 
         optimize = modules("ops.optimize")
         trajectory = modules("solver.trajectory")
-        _job(builder, arm6, ROOMY)
-        _in_the_way(builder, modules, arm6, up=0.055, size=CRATE)
+        _job(builder, arm6, TIGHT)
+        _in_the_way(builder, modules, arm6, up=0.0, size=CRATE)
         arm6.kinema_keep_clear = 0.02
         job = optimize.prepare(bpy.context, arm6)
         optimize.dispatch(job)

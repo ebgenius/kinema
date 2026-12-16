@@ -521,12 +521,12 @@ class TestTracing:
         after = _traced(trace, job)
 
         _assert_matches_playback(builder, job, after)
-        speed = {name: _keys(e, '["Speed"]') for name, e in (("b", before), ("a", after))}
-        for frame in range(LINE[0] + 1, LINE[1] + 1):
-            assert speed["a"][frame] == pytest.approx(speed["b"][frame], abs=1e-3), frame
-        entering = {name: _keys(e, '["Acceleration"]')[LINE[0]] for name, e in
-                    (("b", before), ("a", after))}
-        assert entering["b"] > 5.0 and entering["a"] < 1.0
+        # The line paced by the solve (#170): eased in and out of it, so the tool
+        # changes speed gently at both its ends.
+        tool = {name: _keys(e, '["Acceleration"]') for name, e in (("b", before), ("a", after))}
+        for end in LINE:
+            assert tool["b"][end] > 5.0 and tool["a"][end] < 1.0, end
+        entering = {}
         # The joints, smoothed: entering the line each changes speed far less hard,
         # and none is over its 6 rad/s² anywhere, where one was before.
         joints = [bone.bone[builder.PROP_JOINT_NAME] for bone in builder.joint_bones(job)]
@@ -535,7 +535,9 @@ class TestTracing:
             rates = [_keys(e, f'["{joint} Acceleration"]') for joint in joints]
             peak[name] = max(max(r.values()) for r in rates)
             entering[name] = max(r[LINE[0]] for r in rates)
-        assert entering["b"] > 5.0 and entering["a"] < 0.5, entering
+        # Paced by the solve, the line's ends are eased by the tool's acceleration
+        # rather than the joints': 0.55 rad/s² where a steady pace left 0.38.
+        assert entering["b"] > 5.0 and entering["a"] < 1.0, entering
         assert peak["b"] > 6.0 > peak["a"], peak
 
 

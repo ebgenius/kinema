@@ -378,8 +378,8 @@ before Kinema measured the tool, there are none until you Check Again: its faste
 then its acceleration on the move's first frame and on its last, where it meets the moves
 either side. *Tool 0.129 m/s, 7.92 → 5.83 m/s²* is a linear move entering its line hard and
 leaving it hard, as Generate Motion keys it; after Optimize Motion, the same move reads
-*0.348 → 2.94 m/s²*. Where a frame inside the move accelerates harder than both ends, the
-line adds it with its frame: *, most 0.964 m/s² at 3*. The second line is the same for the
+*0.183 m/s, 0.143 → 0.766 m/s²*. Where a frame inside the move accelerates harder than both
+ends, the line adds it with its frame: *, most 1.54 m/s² at 54*. The second line is the same for the
 tool's turning. They are measured as Trace Tool measures them, but in the robot's own
 space: moving or scaling the robot's object doesn't change them, as it doesn't change what
 a controller reports. A turn is read from the tool's rotation alone, as Trace Tool reads it,
@@ -407,10 +407,14 @@ chain to the tool bone that isn't held.
   acceleration limit where a joint move met a linear one. It came back within every limit,
   at most 78% of one, solved in 3 s.
 
-A linear move keeps the timing Generate Motion gave it: the tool runs along the line at a
-steady speed, all the way to its ends. The joint moves either side ease into it and out of
-it, but the tool still turns from one direction to the other at the line's ends. Give the line
-more frames to make that gentler.
+A linear move keeps its line and its turn, but not the timing Generate Motion gave it.
+Generate Motion runs the tool along the line at a steady speed, so it turns from one
+direction to the next at the line's ends at full speed. Optimize Motion chooses how far along
+the line the tool is on each frame. It eases the tool into the line and out of it and keeps
+it going forward, so the middle of the line runs faster than the steady speed. Where a TCP
+Speed Limit is set, it keeps the tool under it where the frames allow, measured as the Motion
+Check measures it, which flags it where they don't. The line's ends are still met on their
+frames. A line shorter than a millimetre, such as a turn in place, keeps the steady pace.
 
 Where a move hasn't the frames to keep within its limits, it comes out over them by as little
 as the waypoints leave room for, and its row in the Motion Check says about how many frames it
@@ -498,11 +502,11 @@ quaternion rotations that turn smoothly where Euler angles would jump.
   with live IK solving its linear moves, after on the keys Optimize wrote. The report counts
   the time they take: 0.2 s for the two on arm6's 166-frame job in the tests.
 
-On arm6 in the tests, optimizing leaves the linear move at its steady 0.129 m/s. The tool
-still enters and leaves the line at full speed, but changes speed there much less hard: 0.35
-m/s² entering it, from 7.9, and 2.9 leaving it, from 5.8. The joints' traces show the same:
-entering the line, no joint changes speed by more than 0.38 rad/s², from up to 9.2, and the
-hardest anywhere is 5.7 rad/s², inside the 6 rad/s² limit, from 9.2.
+On arm6 in the tests, optimizing eases the linear move: from its steady 0.129 m/s to 0.183
+m/s in its middle, changing speed far less hard where it meets the moves either side: 0.14
+m/s² entering it, from 7.9, and 0.77 leaving it, from 5.8. The joints' traces show the same:
+entering the line, no joint changes speed by more than 0.55 rad/s², from up to 9.2, and the
+hardest anywhere is 5.9 rad/s², inside the 6 rad/s² limit, from 9.2.
 
 When the shot is right, **Bake IK to Keyframes** turns the whole thing into plain joint
 curves that render with Kinema uninstalled. Joint moves bake as they play, and linear moves
