@@ -22,6 +22,7 @@ its own.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -243,6 +244,11 @@ class Motion:
     #: The frame it leaves ``start``, and the frame it is at ``end``.
     frame_start: int
     frame_end: int
+    #: How close Optimize Motion has to bring the tool to ``end``, metres:
+    #: inside it, it cuts the corner into the next motion. 0 meets it exactly.
+    blend: float = 0.0
+    #: Whether Optimize Motion brings the tool to rest on ``end``.
+    stop: bool = False
 
 
 @dataclass(frozen=True)
@@ -661,6 +667,8 @@ def _as_motion(rig, motion) -> Motion:
         move=motion.move,
         frame_start=int(motion.frame_start),
         frame_end=int(motion.frame_end),
+        blend=float(motion.blend),
+        stop=bool(motion.stop),
     )
 
 
@@ -678,9 +686,16 @@ def add_motion(
     frame_end: int,
     move: str = "JOINT",
     name: str | None = None,
+    blend: float | None = None,
+    stop: bool = False,
 ) -> Motion:
     """A motion on ``rig`` from waypoint ``start`` to ``end``, by name, leaving on
     ``frame_start`` and arriving on ``frame_end``; named ``name``, or after ``end``.
+    It blends past ``end`` by ``blend`` metres, or the preferences' Blend Radius,
+    and comes to rest there with ``stop``. Both are for Optimize Motion, which
+    holds a blend to half the shorter of this motion and the next, and blends
+    none at the job's last waypoint or before a hold or a gap; Generate Motion
+    meets every waypoint.
     Motions that overlap are found when the job is generated or checked, and
     :func:`resolve_overlaps` moves the later ones back."""
     import bpy
@@ -693,6 +708,13 @@ def add_motion(
         raise Error(f"a move is one of {', '.join(MOVE_TYPES)}, not {move!r}")
     if int(frame_end) <= int(frame_start):
         raise Error(f"a motion ends after it starts: frames {frame_start}-{frame_end}")
+    if blend is not None:
+        try:
+            blend = float(blend)
+        except (TypeError, ValueError):
+            raise Error(f"a blend radius is a number of metres, not {blend!r}") from None
+        if not (math.isfinite(blend) and blend >= 0.0):
+            raise Error(f"a blend radius is 0 or more, and finite, not {blend!r}")
     frames = bpy.types.Scene.bl_rna.properties["frame_current"]
     if int(frame_start) - 1 < frames.hard_min or int(frame_end) + 1 > frames.hard_max:
         raise Error(
@@ -708,6 +730,8 @@ def add_motion(
         int(frame_end),
         move,
         name or "",
+        blend,
+        stop,
     )
     return _as_motion(rig, motion)
 

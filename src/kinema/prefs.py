@@ -7,6 +7,7 @@ from bpy.props import (
     BoolProperty,
     CollectionProperty,
     EnumProperty,
+    FloatProperty,
     IntProperty,
     StringProperty,
 )
@@ -149,6 +150,14 @@ class KinemaPreferences(AddonPreferences):
         ),
         default=False,
     )
+    blend_radius: FloatProperty(
+        name="Blend Radius",
+        description=(
+            "The blend radius a new motion starts with: how close Optimize Motion has "
+            "to bring the tool to its end waypoint. 0 meets every waypoint exactly"
+        ),
+        default=0.0, min=0.0, soft_max=0.5, unit="LENGTH",
+    )
     keep_compiled: BoolProperty(
         name="Keep Compiled Solvers",
         description=(
@@ -238,6 +247,7 @@ class KinemaPreferences(AddonPreferences):
         column.prop(self, "solve_timeout_ms")
         column.prop(self, "debug_logging")
         column.prop(self, "job_as_strips")
+        column.prop(self, "blend_radius")
         row = column.row(align=True)
         row.prop(self, "keep_compiled")
         entries, size = runtime.compile_cache_usage(runtime.compile_cache_folder())

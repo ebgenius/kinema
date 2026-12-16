@@ -962,6 +962,12 @@ class KINEMA_PT_motions(KinemaPanelBase, Panel):
                     box.prop_search(motion, "start_name", rig, "kinema_waypoints", text="From")
                     box.prop_search(motion, "end_name", rig, "kinema_waypoints", text="To")
                     box.prop(motion, "move")
+                    blend = box.row(align=True)
+                    radius = blend.row(align=True)
+                    # A stop meets the waypoint: no radius to blend by.
+                    radius.active = not motion.stop
+                    radius.prop(motion, "blend")
+                    blend.prop(motion, "stop", toggle=True)
                     frames = layout.row(align=True)
                     frames.prop(motion, "frame_start")
                     frames.prop(motion, "frame_end")
@@ -1100,10 +1106,23 @@ def _draw_motion_check(layout, context, rig) -> None:
             text=heading if its else f"{heading}, ok",
             icon="ERROR" if its else "CHECKMARK",
         )
-        for line in (*its, *tool_lines(check, degrees=degrees)):
+        for line in (*its, *blend_lines(check), *tool_lines(check, degrees=degrees)):
             row = column.row()
             row.separator(factor=2.0)
             row.label(text=line)
+
+
+def blend_lines(check) -> list[str]:
+    """Where ``check``'s move blends into the next, how close the tool came to the
+    waypoint between them: a line, or none where it meets it, or where the
+    tool was outside the blend on the waypoint's frame, which the check flags."""
+    blend, passed = getattr(check, "blend", 0.0), getattr(check, "passed", -1.0)
+    reached = getattr(check, "reached", -1.0)
+    if blend <= 0.0 or passed < 0.0 or reached > blend + motion_check.LINE_TOLERANCE:
+        return []
+    return [
+        f"Blended within {blend * 1000:.1f} mm: passed {passed * 1000:.1f} mm from its waypoint"
+    ]
 
 
 def tool_lines(check, *, degrees: bool) -> list[str]:

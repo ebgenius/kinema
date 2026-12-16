@@ -297,6 +297,170 @@ class TestLinearMoves:
         assert check.problems(result) == []
 
 
+#: Along a 100 mm line on frames 1-8, then cutting the corner at its end to the
+#: side: 11.2 mm from the end at the nearest, on frame 10.
+CUT = [(0.01 * (f - 1), 0.0, 0.0) for f in range(1, 9)] + [
+    (0.09, 0.005, 0.0), (0.095, 0.01, 0.0), (0.095, 0.012, 0.0),
+]
+
+
+class TestBlendsAndStops:
+    def _cut(self, frames=range(1, 12), **blending):
+        tools = [_pose(CUT[f - 1]) for f in frames]
+        return check.check_move(
+            "cut", "LINEAR", 1, 11, _pose(), _pose((0.1, 0, 0)),
+            _samples(frames, [[0.0]] * len(tools), tools), [JOINT], FPS, **blending,
+        )
+
+    def test_a_line_cutting_the_corner_within_its_blend_is_on_it(self):
+        result = self._cut(blend_end=0.02)
+        assert result.line_error == pytest.approx(0.0, abs=1e-12)
+        assert result.end_miss == pytest.approx(0.0, abs=1e-12)
+        assert result.blend == 0.02
+        assert result.passed == pytest.approx(math.hypot(0.01, 0.005))
+        assert check.problems(result) == []
+
+    def test_without_a_blend_the_same_cut_is_off_the_line(self):
+        result = self._cut()
+        assert result.line_error == pytest.approx(0.012)
+        assert result.passed < 0.0
+        assert "12.0 mm off the line" in check.problems(result)
+        assert "13.0 mm from its waypoint at an end" in check.problems(result)
+
+    def _line(self, xs, **blending):
+        """A 100 mm line along x over ``len(xs)`` frames, the tool at ``xs``."""
+        frames = range(1, len(xs) + 1)
+        tools = [_pose((x, 0.0, 0.0)) for x in xs]
+        return check.check_move(
+            "line", "LINEAR", 1, len(xs), _pose(), _pose((0.1, 0, 0)),
+            _samples(frames, [[0.0]] * len(xs), tools), [JOINT], FPS, **blending,
+        )
+
+    @pytest.mark.parametrize("parked", ["start", "end"])
+    def test_an_end_that_doesnt_blend_is_met_though_the_other_does(self, parked):
+        """The tool parked inside the blend at one end the whole move: the other,
+        exact, end is 100 mm away on its frame."""
+        x, blending = (0.0, {"blend_start": 0.02}) if parked == "start" else (
+            0.1, {"blend_end": 0.02}
+        )
+        result = self._line([x] * 11, **blending)
+        assert result.end_miss == pytest.approx(0.1)
+        assert "100.0 mm from its waypoint at an end" in check.problems(result)
+
+    def test_leaving_a_blend_backwards_is_going_back(self):
+        """Into the 20 mm blend at the end, out of it backwards to 78 mm, and on:
+        2 mm back from its edge, though no frame outside it was further on."""
+        xs = [0.0, 0.02, 0.04, 0.06, 0.077, 0.082, 0.078, 0.082, 0.09, 0.1]
+        result = self._line(xs, blend_end=0.02)
+        assert result.went_back == pytest.approx(0.002, abs=check.LINE_TOLERANCE)
+        assert any("back along the line" in problem for problem in check.problems(result))
+
+    def test_going_about_inside_a_blend_goes_nowhere_back(self):
+        xs = [0.0, 0.02, 0.04, 0.06, 0.085, 0.095, 0.088, 0.097, 0.092, 0.1]
+        assert self._line(xs, blend_end=0.02).went_back == 0.0
+
+    def test_a_tool_outside_its_blend_on_its_frame_is_flagged(self):
+        result = self._cut(blend_end=0.005)
+        assert result.reached == pytest.approx(math.hypot(0.005, 0.012))
+        assert "13.0 mm from its waypoint on its frame, outside its 5.0 mm blend" in (
+            check.problems(result)
+        )
+        assert "12.0 mm off the line" in check.problems(result)
+
+    def test_passing_close_on_another_frame_does_not_excuse_its_own(self):
+        """On its line, 20 mm short of its waypoint on its frame, and on it two
+        frames later: passing that close is no blend of 10 mm."""
+        tools = [_pose((x, 0.0, 0.0)) for x in (0.0, 0.04, 0.08, 0.09, 0.1)]
+        where = dict.fromkeys(range(1, 6), np.array([0.1, 0.0, 0.0]))
+        result = check.check_move(
+            "short", "LINEAR", 1, 3, _pose(), _pose((0.1, 0, 0)),
+            _samples(range(1, 6), [[0.0]] * 5, tools), [JOINT], FPS,
+            blend_end=0.01, passing=where,
+        )
+        assert result.passed == pytest.approx(0.0)
+        assert result.reached == pytest.approx(0.02)
+        assert "20.0 mm from its waypoint on its frame, outside its 10.0 mm blend" in (
+            check.problems(result)
+        )
+
+    def test_a_blend_at_the_start_frees_the_line_there(self):
+        """The same cut, run backwards: blended into from the move before."""
+        tools = [_pose(CUT[11 - f]) for f in range(1, 12)]
+        result = check.check_move(
+            "cut", "LINEAR", 1, 11, _pose((0.1, 0, 0)), _pose(),
+            _samples(range(1, 12), [[0.0]] * 11, tools), [JOINT], FPS, blend_start=0.02,
+        )
+        assert result.line_error == pytest.approx(0.0, abs=1e-12)
+        assert result.end_miss == pytest.approx(0.0, abs=1e-12)
+        assert result.passed < 0.0  # its blend is the move before's to report
+        assert check.problems(result) == []
+
+    def test_where_it_passes_is_read_on_the_next_move_too(self):
+        """Nearest the waypoint after the move's last frame, as a blend can be."""
+        tools = [_pose((0.5, 0.0, 0.0)), _pose((0.006, 0.0, 0.0)), _pose((0.003, 0.0, 0.0))]
+        samples = _samples([1, 2, 3], [[0.0]] * 3, tools)
+        where = dict.fromkeys([1, 2, 3], np.zeros(3))
+        result = check.check_move(
+            "in", "JOINT", 1, 2, _pose((0.5, 0, 0)), _pose(), samples, [JOINT], FPS,
+            blend_end=0.01, passing=where,
+        )
+        assert result.passed == pytest.approx(0.003)
+        assert result.reached == pytest.approx(0.006)
+        alone = check.check_move(
+            "in", "JOINT", 1, 2, _pose((0.5, 0, 0)), _pose(), samples, [JOINT],
+            FPS, blend_end=0.01,
+        )
+        assert alone.passed == pytest.approx(0.006)
+
+    def test_a_tool_at_rest_on_its_waypoint_stops(self):
+        """Still on the frames either side of it: the moves either side can be
+        anywhere else."""
+        tools = [_pose((0.0, 0.0, 0.0))] * 3 + [_pose((0.01, 0.0, 0.0))]
+        result = check.check_move(
+            "in", "LINEAR", 1, 2, _pose((-0.1, 0, 0)), _pose(),
+            _samples([1, 2, 3, 4], [[0.0]] * 4, tools), [JOINT], FPS, stop=True,
+        )
+        assert result.stop_speed == pytest.approx(0.0)
+        assert not any("stop" in problem for problem in check.problems(result))
+
+    def test_a_tool_moving_through_its_stop_is_flagged(self):
+        tools = [_pose((0.0, 0.0, 0.0)), _pose((0.001, 0.0, 0.0)), _pose((0.002, 0.0, 0.0))]
+        result = check.check_move(
+            "in", "LINEAR", 1, 2, _pose(), _pose((0.001, 0, 0)),
+            _samples([1, 2, 3], [[0.0]] * 3, tools), [JOINT], FPS, stop=True,
+        )
+        assert result.stop_speed == pytest.approx(0.001 * FPS)
+        assert "doesn't stop at its waypoint: the tool at 24.0 mm/s" in check.problems(result)
+
+    def test_a_stop_on_an_object_that_moves_rests_on_the_object(self):
+        """The waypoint carried 1 mm a frame, and the tool with it: at rest on it,
+        as a hold on a conveyor is, though it moves in the rig."""
+        tools = [_pose((0.001 * f, 0.0, 0.0)) for f in (1, 2, 3)]
+        samples = _samples([1, 2, 3], [[0.0]] * 3, tools)
+        resting = {f: _pose((0.001 * f, 0.0, 0.0)) for f in (1, 2, 3)}
+        result = check.check_move(
+            "in", "LINEAR", 1, 2, _pose(), _pose((0.002, 0, 0)), samples, [JOINT], FPS,
+            stop=True, resting=resting,
+        )
+        assert result.stop_speed == pytest.approx(0.0, abs=1e-9)
+        still = check.check_move(
+            "in", "LINEAR", 1, 2, _pose(), _pose((0.002, 0, 0)), samples, [JOINT], FPS,
+            stop=True,
+        )
+        assert still.stop_speed == pytest.approx(0.001 * FPS)
+
+    def test_a_tool_turning_on_its_stop_is_flagged(self):
+        tools = [_pose(turn=0.0), _pose(turn=0.0), _pose(turn=0.01)]
+        result = check.check_move(
+            "in", "JOINT", 1, 2, _pose((0.1, 0, 0)), _pose(),
+            _samples([1, 2, 3], [[0.0]] * 3, tools), [JOINT], FPS, stop=True,
+        )
+        assert result.stop_speed == pytest.approx(0.0)
+        assert "doesn't stop at its waypoint: the tool turning 13.8°/s" in (
+            check.problems(result)
+        )
+
+
 class TestJoints:
     def test_only_the_moves_own_frames_are_read(self):
         """A job's samples cover every move; each move reads its own."""

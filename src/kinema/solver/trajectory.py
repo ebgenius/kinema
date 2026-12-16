@@ -11,6 +11,10 @@ solves all of its frames as one least-squares problem over the joint values:
   pace of the solve's own, going forward and under the TCP Speed Limit;
 - where a linear move meets the moves either side, as little acceleration of
   the tool as that leaves room for (:data:`CORNER_WEIGHT`);
+- where a motion blends into the next, the tool within the blend's radius of
+  the waypoint between them on its frame, and, wherever it is within that
+  radius, held to no line but kept to the slower move's mean speed: it cuts
+  the corner instead of slowing for it;
 - every joint inside its range;
 - every joint under its top speed, and its acceleration limit where it has one;
 - every capsule of the robot clear of every obstacle, given both;
@@ -218,6 +222,17 @@ ORDER_BAND = 1e-4
 #: the waypoint.
 CORNER_WEIGHT = 0.1
 CORNER_FRAMES = 2
+#: Where a motion blends past its waypoint: the share of the blend's radius,
+#: inside it, over which a line lets go of the tool and the pull back into it
+#: on the waypoint's frame is rounded. At 0.1% of it, a 5 mm blend between two
+#: lines on arm6 ended at twice the cost, with a joint at 107% of its
+#: acceleration limit.
+ZONE_BAND = 0.1
+#: How hard the tool is held to its speed within a blend, per share of it
+#: lost. Slowing is the cheapest way round a corner, so without it a 5 mm
+#: blend between two lines on arm6 slowed to 0.062 m/s, where it keeps 0.104,
+#: and a joint reached its acceleration limit.
+KEEP_WEIGHT = 1.0
 #: Lines shorter than this, metres, keep Generate Motion's pace: a turn in place
 #: has no line to read the tool's place along it off.
 SHORTEST_LINE = 1e-3
@@ -437,6 +452,22 @@ class Lines:
     #: a step of the tool is measured in, as the Motion Check measures it. The
     #: solver's frame is the rig's with Root's pose taken out.
     measure: np.ndarray = field(default_factory=lambda: np.eye(3))
+    #: (frames, 3): on the frame of a waypoint a motion blends past, the
+    #: waypoint, in the solver's frame. None for no blends.
+    zone_centre: np.ndarray | None = None
+    #: (frames,): how far from it the tool may be there, metres in the rig's
+    #: frame, and 1 on those frames, 0 elsewhere.
+    zone_radius: np.ndarray | None = None
+    zone_weight: np.ndarray | None = None
+    #: (frames, 2, 3) and (frames, 2): on a frame inside a line, the waypoints
+    #: at its start and end, in the solver's frame, and the radius it blends
+    #: past each by, 0 where it meets it. Within one, the line isn't held.
+    gate_centre: np.ndarray | None = None
+    gate_radius: np.ndarray | None = None
+    #: (frames, 2): on a step of a move that blends at its start or its end,
+    #: the speed the tool keeps to at least within that blend, m/s in the
+    #: rig's frame, beside the sphere in ``gate_centre``; 0 elsewhere.
+    keep: np.ndarray | None = None
 
     @classmethod
     def none(cls, frames: int) -> Lines:
@@ -563,8 +594,22 @@ def at_rest(problem: Problem) -> tuple[Problem, slice]:
             allow=None if collision.allow is None else held(collision.allow),
         )
     lines = problem.lines if problem.lines is not None else Lines.none(frames)
+    if lines.zone_weight is None:
+        lines = replace(
+            lines, zone_centre=np.zeros((frames, 3)), zone_radius=np.zeros(frames),
+            zone_weight=np.zeros(frames), gate_centre=np.zeros((frames, 2, 3)),
+            gate_radius=np.zeros((frames, 2)), keep=np.zeros((frames, 2)),
+        )
     lines = replace(
         lines,
+        zone_centre=held(lines.zone_centre),
+        zone_radius=held(lines.zone_radius),
+        zone_weight=zero(lines.zone_weight),
+        gate_centre=held(lines.gate_centre),
+        gate_radius=np.concatenate(
+            [np.zeros((before, 2)), lines.gate_radius, np.zeros((after, 2))]
+        ),
+        keep=np.concatenate([np.zeros((before, 2)), lines.keep, np.zeros((after, 2))]),
         start=held(lines.start),
         end=held(lines.end),
         weight=zero(lines.weight),
@@ -758,6 +803,9 @@ class Optimizer:
                     lines["correction"][None], link_index[None], lines["weight"],
                     position_weight + lines["weight"] * POSITION_WEIGHT,
                     orientation_weight + lines["weight"] * ORIENTATION_WEIGHT,
+                    lines["zone_centre"], lines["zone_radius"],
+                    lines["zone_weight"] * POSITION_WEIGHT, lines["measure"][None],
+                    lines["gate_centre"], lines["gate_radius"],
                 ),
                 step_cost(
                     batched, joint(ids[1:]), joint(ids[:-1]), lines["start"][:-1],
@@ -766,6 +814,9 @@ class Optimizer:
                     lines["to_end"][1:], lines["measure"][None], dt, lines["speed_limit"],
                     lines["pace"][1:],
                     lines["step"][1:] * ORDER_WEIGHT, lines["step"][1:] * LIMIT_WEIGHT,
+                    lines["keep"][1:], (lines["keep"][1:] > 0.0) * KEEP_WEIGHT,
+                    lines["gate_centre"][:-1], lines["gate_radius"][:-1],
+                    lines["gate_centre"][1:], lines["gate_radius"][1:],
                 ),
                 # On every frame with one either side, weighing nothing off
                 # the frames by a line's ends.
@@ -917,6 +968,12 @@ class Optimizer:
             "to_end": jnp.asarray(lines.to_end, dtype=jnp.float32),
             "pace": jnp.asarray(lines.pace, dtype=jnp.float32),
             "measure": jnp.asarray(lines.measure, dtype=jnp.float32),
+            "zone_centre": jnp.asarray(lines.zone_centre, dtype=jnp.float32),
+            "zone_radius": jnp.asarray(lines.zone_radius, dtype=jnp.float32),
+            "zone_weight": jnp.asarray(lines.zone_weight, dtype=jnp.float32),
+            "gate_centre": jnp.asarray(lines.gate_centre, dtype=jnp.float32),
+            "gate_radius": jnp.asarray(lines.gate_radius, dtype=jnp.float32),
+            "keep": jnp.asarray(lines.keep, dtype=jnp.float32),
             **_corner_rows(jnp, lines.corner),
             "speed_limit": jnp.asarray(
                 lines.speed_limit * (1.0 - LIMIT_MARGIN), dtype=jnp.float32
@@ -973,6 +1030,44 @@ def speed_over(vals, var, previous, dt, limit, weight):
 
     speed = jnp.abs(vals[var] - vals[previous]) / dt
     return (hinge(jnp, speed / limit - 1.0, LIMIT_BAND) * weight).flatten()
+
+
+def sphere_hold(jnp, offset, radius):
+    """How much a line holds a tool ``offset`` from the waypoint a move blends
+    past by ``radius``, in the rig's frame: 1 outside the sphere, 0 inside it,
+    eased between over :data:`ZONE_BAND` of the radius inside it; 1 for no
+    sphere, a radius of 0."""
+    distance = jnp.sqrt(jnp.sum(offset * offset) + 1e-12)
+    edge = jnp.maximum(radius * ZONE_BAND, 1e-9)
+    t = jnp.clip((distance - radius + edge) / edge, 0.0, 1.0)
+    return jnp.where(radius > 0.0, t * t * (3.0 - 2.0 * t), 1.0)
+
+
+def blend_progress(place, length, holds, radii):
+    """How much further along a line of ``length`` metres a tool at ``place``
+    along it has got than ``place`` says, in metres: inside the sphere it blends
+    out of at its start, as far as that sphere's edge, ``radii[0]`` along, and
+    inside the one it blends into at its end, that one's, ``radii[1]`` short of
+    the end. ``holds`` says how far outside each the tool is, as
+    :func:`sphere_hold` does.
+
+    Added to ``place * length``, and nothing at all, value or slope, outside
+    both: a job without blends solves to the bit as it did without them."""
+    gone = place * length
+    return holds[1] * (1.0 - holds[0]) * (radii[0] - gone) + (1.0 - holds[1]) * (
+        length - radii[1] - gone
+    )
+
+
+def blend_floors(jnp, speed, keep, weight, holds):
+    """How far under each blend's ``keep`` the tool's ``speed`` is, as a share of
+    it, rounded over :data:`LIMIT_BAND`: for the blends at a move's start and
+    end, each only as far inside its own sphere as ``holds`` says it is."""
+    return [
+        hinge(jnp, (keep[k] - speed) / jnp.maximum(keep[k], 1e-6), LIMIT_BAND)
+        * weight[k] * (1.0 - holds[k])
+        for k in range(2)
+    ]
 
 
 def acceleration_over(vals, before, now, after, dt, limit, weight):
@@ -1204,26 +1299,56 @@ def _line_costs(jaxls, jaxlie):
             rotation = first.rotation() @ jaxlie.SO3.exp(turn * share)
             return place, jaxlie.SE3.from_rotation_and_translation(rotation, a + share * segment)
 
+        def held(tool, centre, radius, measure):
+            """:func:`sphere_hold` for the tool."""
+            return sphere_hold(jnp, measure @ (tool.translation() - centre), radius)
+
+        def line_hold(tool, centres, radii, measure):
+            """How much a line holds the tool: 1 outside the spheres at its start
+            and end, 0 inside either."""
+            return held(tool, centres[0], radii[0], measure) * held(
+                tool, centres[1], radii[1], measure
+            )
+
         def aimed(vals, robot, joint_var, fixed, start, end, correction, link_index,
-                  on_line, pos_weight, ori_weight):
+                  on_line, pos_weight, ori_weight, centre, radius, zone_weight, measure,
+                  gate_centre, gate_radius):
             """PyRoki's pose residual, aimed at ``fixed`` or, ``on_line``, at the
-            line's pose at the tool's place along it."""
+            line's pose at the tool's place along it, but not where it is within a
+            sphere the line blends into; and, on a waypoint's frame where a motion
+            blends past it, how far outside the blend's ``radius`` of ``centre``
+            the tool is, in the rig's frame, rounded over :data:`ZONE_BAND` of it
+            inside it."""
             link, tool = link_and_tool(robot, vals[joint_var], correction, link_index)
             _, there = placed(tool, start, end)
             along_line = (there @ jaxlie.SE3(correction)).wxyz_xyz
             target = jaxlie.SE3(jnp.where(on_line > 0.0, along_line, fixed))
             residual = (link.inverse() @ target).log()
+            gate = line_hold(tool, gate_centre, gate_radius, measure)
+            gate = jnp.where(on_line > 0.0, gate, 1.0)
+            pos_weight, ori_weight = pos_weight * gate, ori_weight * gate
+            offset = measure @ (tool.translation() - centre)
+            distance = jnp.sqrt(jnp.sum(offset * offset) + 1e-12)
+            scale = jnp.maximum(radius, 1e-6)
+            inside = (distance - radius) / scale + ZONE_BAND
+            outside = hinge(jnp, inside, ZONE_BAND) * scale * zone_weight
             return jnp.concatenate(
-                [residual[..., :3] * pos_weight, residual[..., 3:] * ori_weight]
+                [residual[..., :3] * pos_weight, residual[..., 3:] * ori_weight, outside[None]]
             ).flatten()
 
         def stepped(vals, robot, var, previous, start_before, end_before, start, end,
                     correction, link_index, from_start, to_end, measure, dt, limit, pace,
-                    order_weight, speed_weight):
+                    order_weight, speed_weight, keep, keep_weight,
+                    gate_centre_before, gate_radius_before, gate_centre, gate_radius):
             """A step along a line, from the frame before: how far it goes back,
             rounded over :data:`ORDER_BAND`, and how far past the TCP limit its
             speed is, rounded over :data:`LIMIT_BAND`. A line's ends are 0 and 1
             on its first and last steps, whatever the frame two lines share says.
+            Within a sphere it blends into, the tool has got as far along as the
+            sphere's edge, as the Motion Check counts it: going about inside it
+            goes nowhere back, but leaving it backwards does. And how far under
+            that sphere's ``keep`` its speed is counts, as a share of it: each
+            blend its own floor, so one at either end of a move keeps its own.
 
             Going back is measured as the Motion Check measures it, in distance
             from the line's start, which on an object that moves can shrink
@@ -1249,15 +1374,37 @@ def _line_costs(jaxls, jaxlie):
             place_now = placed(tool_now, start, end)[0]
             length_before = rig_length(start_before, end_before)
             length = rig_length(start, end)
+            holds = [held(tool_now, gate_centre[k], gate_radius[k], measure) for k in range(2)]
+            holds_before = [
+                held(tool_before, gate_centre_before[k], gate_radius_before[k], measure)
+                for k in range(2)
+            ]
+
             before = place_before * (1.0 - from_start) * length_before
             now = (place_now * (1.0 - to_end) + to_end) * length
+            gate = holds[0] * holds[1]
+            gate_before = holds_before[0] * holds_before[1]
             back = hinge(jnp, (before - now) / length, ORDER_BAND) * order_weight
+            back = back * gate * gate_before
+            # Where a sphere holds either end of the step, going back is
+            # measured from its edge. A residual of its own, nothing where no
+            # sphere is: folded into the one above, it moved what jobs without
+            # blends solve to.
+            edge_before = before + (1.0 - from_start) * blend_progress(
+                place_before, length_before, holds_before, gate_radius_before
+            )
+            edge_now = now + (1.0 - to_end) * blend_progress(
+                place_now, length, holds, gate_radius
+            )
+            back_edge = hinge(jnp, (edge_before - edge_now) / length, ORDER_BAND) * order_weight
+            back_edge = back_edge * (1.0 - gate * gate_before)
             moved = measure @ (tool_now.translation() - tool_before.translation())
             # Not jnp.linalg.norm: its gradient at a standstill is NaN.
             speed = jnp.sqrt(jnp.sum(moved * moved) + 1e-12) / dt
             over = hinge(jnp, (speed - limit) / jnp.maximum(limit, pace), LIMIT_BAND)
             over = over * speed_weight
-            return jnp.stack([back, over]).flatten()
+            slow = blend_floors(jnp, speed, keep, keep_weight, holds)
+            return jnp.stack([back, back_edge, over, *slow]).flatten()
 
         def tool_acceleration(vals, robot, before, now, after, correction, link_index,
                               measure, dt, weight):

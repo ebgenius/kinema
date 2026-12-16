@@ -23,6 +23,12 @@ Every span from the first frame to the last is a move, a hold or an added
 joint move, so whatever reads the job -- generation, the Motion Check,
 Optimize Motion -- sees it whole.
 
+**A motion may blend into the next one, or stop.** Its blend radius is how
+close Optimize Motion has to bring the tool to its end waypoint: inside that
+sphere it cuts the corner into the next motion instead of meeting the waypoint
+exactly. :func:`blends` says where that applies. Stop brings the tool to rest
+there instead. Generate Motion keys neither: it meets every waypoint.
+
 Files saved before motions kept the frame and the move on the waypoint, the
 move belonging to the waypoint arrived at, as ``MoveL(pick)`` says how to get
 *to* ``pick``. :func:`spans` still reads them that way, to convert them.
@@ -74,6 +80,11 @@ class Span:
     last: int | None = None
     name: str = ""
     made: str = MADE_MOTION
+    #: The motion's blend radius at its end waypoint, metres, as set: 0 meets
+    #: it exactly. :func:`blends` says where it applies, and how far.
+    blend: float = 0.0
+    #: Whether the tool comes to rest at the end waypoint.
+    stop: bool = False
 
     @property
     def start_frame(self) -> int:
@@ -174,9 +185,40 @@ def plan(motions, waypoints) -> Plan:
                     f"{before_last}-{first}: check its speed"
                 )
         out.append(
-            Span(start, end, _move_of(motion), first, last, str(motion.name), MADE_MOTION)
+            Span(
+                start, end, _move_of(motion), first, last, str(motion.name), MADE_MOTION,
+                blend=max(float(getattr(motion, "blend", 0.0) or 0.0), 0.0),
+                stop=bool(getattr(motion, "stop", False)),
+            )
         )
     return Plan(spans=out, notes=notes)
+
+
+def blends(spans, length) -> list[float]:
+    """How far each span may blend past its end waypoint, metres: 0 where it meets it.
+
+    ``length(span)`` is how far apart a span's waypoints are. A motion's blend
+    radius applies where the next span is the next motion, setting off from
+    that waypoint on that frame, and the motion doesn't stop there. Not at
+    the job's last waypoint, nor before a hold or a joint move added across a
+    gap: the tool is there to stay, or leaves for somewhere else. It is held
+    to half the shorter of the two motions, so a blend at either end of a
+    motion leaves room for the other.
+    """
+    out = []
+    for index, span in enumerate(spans):
+        after = spans[index + 1] if index + 1 < len(spans) else None
+        if (
+            span.made != MADE_MOTION
+            or span.stop
+            or span.blend <= 0.0
+            or after is None
+            or after.made != MADE_MOTION
+        ):
+            out.append(0.0)
+            continue
+        out.append(max(min(span.blend, 0.5 * length(span), 0.5 * length(after)), 0.0))
+    return out
 
 
 def _in_time(motions) -> list:

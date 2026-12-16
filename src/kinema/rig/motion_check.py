@@ -20,7 +20,9 @@ line per move:
   robot's TCP speed limit, as a controller holds a linear move to its
   programmed speed;
 * where the robot came closest to an obstacle, or into it: which capsule's
-  bone, which obstacle, on which frame (``rig/collision.py``).
+  bone, which obstacle, on which frame (``rig/collision.py``);
+* where a motion blends into the next, how close the tool came to the
+  waypoint between them; where it stops there, whether it came to rest.
 
 Deliberately free of ``bpy``, like ``rig/velocity.py``. Stepping the frames and
 reading the rig live in ``ops/waypoints.py``.
@@ -65,6 +67,10 @@ JUMP_PRISMATIC = 0.25
 #: next: see :func:`between_frames`. A capsule moving more than this many
 #: radii in a frame can still step over something thinner than that.
 MOST_BETWEEN = 16
+#: How fast the tool may still be moving, and turning, on a waypoint it stops
+#: at: 1 mm/s, and about half a degree a second.
+STOP_SPEED = 1e-3
+STOP_TURN = 0.01
 
 
 @dataclass(frozen=True)
@@ -178,6 +184,19 @@ class MoveCheck:
     #: The TCP speed limit the tool was held to, in m/s: a linear move's, as
     #: the robot had it when checked. 0 for none, and on a joint move.
     tool_speed_limit: float = 0.0
+    #: How far the move blends past its end waypoint, metres, as
+    #: ``rig/waypoints.blends`` gives it: 0 where it meets it.
+    blend: float = 0.0
+    #: Where it blends: how close the tool came to that waypoint, on this move
+    #: or the next, and how far from it the tool was on the waypoint's own
+    #: frame, metres. Negative where it doesn't blend.
+    passed: float = -1.0
+    reached: float = -1.0
+    #: Where it stops at its end waypoint: the tool's speed onto that frame or
+    #: off it, the faster, m/s, and its turning speed, rad/s. Negative where
+    #: it doesn't stop.
+    stop_speed: float = -1.0
+    stop_turn_speed: float = -1.0
 
 
 def check_move(
@@ -193,6 +212,11 @@ def check_move(
     capsules: tuple = (),
     along: dict | None = None,
     tool_speed_limit: float = 0.0,
+    blend_start: float = 0.0,
+    blend_end: float = 0.0,
+    passing: dict | None = None,
+    stop: bool = False,
+    resting: dict | None = None,
 ) -> MoveCheck:
     """Findings for the move from ``start_frame`` to ``end_frame``, both inclusive.
 
@@ -202,6 +226,16 @@ def check_move(
     on each frame, by frame, where they move -- a line on a moving workpiece:
     each frame is measured against the line as it is then.
     ``tool_speed_limit``, in m/s, is held to on a linear move only; 0 for none.
+
+    ``blend_start`` and ``blend_end`` are the radii the move blends by at its
+    start waypoint, the move before's, and at its end, in metres; 0 where it
+    meets them. Inside them a line isn't held. ``passing`` is where the end
+    waypoint is, by frame, from this move's first frame to the next move's
+    last: the frames the tool may come closest to it on. Without it, this
+    move's own frames, against ``end_pose``. ``stop`` asks the tool to come to
+    rest at the end waypoint; ``resting`` is where that is, by frame, on the
+    frames either side of it as well, for one on an object that moves: the
+    tool rests on the object there, as a hold does. Without it, ``end_pose``.
     """
     own = sorted(
         (s for s in samples if start_frame <= s.frame <= end_frame),
@@ -212,12 +246,24 @@ def check_move(
         return result
 
     if move == MOVE_LINEAR:
-        path = _line_errors(own, start_frame, end_frame, start_pose, end_pose, along)
+        path = _line_errors(
+            own, start_frame, end_frame, start_pose, end_pose, along, blend_start, blend_end
+        )
         result.line_error, result.twist_error = path.line, path.twist
         result.went_back, result.turned_back = path.back, path.back_turn
         result.end_miss, result.end_turn_miss = path.miss, path.miss_turn
         result.tool_speed_limit = max(float(tool_speed_limit or 0.0), 0.0)
     _tool_peaks(result, samples, fps)
+    if blend_end > 0.0:
+        if passing is None:
+            passing = dict.fromkeys(range(start_frame, end_frame + 1), end_pose[:3, 3])
+        result.blend = float(blend_end)
+        result.passed = _closest_to(samples, passing)
+        result.reached = _closest_to(samples, {end_frame: passing[end_frame]})
+    if stop:
+        if resting is None:
+            resting = dict.fromkeys((end_frame - 1, end_frame, end_frame + 1), end_pose)
+        result.stop_speed, result.stop_turn_speed = _at_rest(samples, end_frame, fps, resting)
 
     values = np.array([s.q for s in own], dtype=float)
     result.limit_joint = _limit_joint(values, joints)
@@ -255,6 +301,39 @@ def check_move(
     )
     _closest_approach(result, own, capsules)
     return result
+
+
+def _closest_to(samples, passing) -> float:
+    """How close the tool came to the end waypoint, metres, on the frames
+    ``passing`` gives where it is on. Negative without them."""
+    distances = [
+        float(np.linalg.norm(np.asarray(s.tool, dtype=float)[:3, 3] - np.asarray(passing[s.frame])))
+        for s in samples
+        if s.frame in passing
+    ]
+    return min(distances) if distances else -1.0
+
+
+def _at_rest(samples, frame: int, fps: float, resting: dict) -> tuple[float, float]:
+    """The tool's speed and turning speed onto ``frame`` and off it, the faster
+    of each, against the waypoint ``resting`` gives on each frame: how far from
+    at rest on it the tool is there. Negative without the frames."""
+    near = (frame - 1, frame, frame + 1)
+    tools = {
+        s.frame: np.linalg.inv(_unscaled(resting[s.frame])) @ _unscaled(s.tool)
+        for s in samples
+        if s.frame in near and not s.subframe
+    }
+    if any(at not in tools for at in near):
+        return -1.0, -1.0
+    speed = turn = 0.0
+    for a, b in ((frame - 1, frame), (frame, frame + 1)):
+        speed = max(speed, float(np.linalg.norm(tools[b][:3, 3] - tools[a][:3, 3])) * fps)
+        turn = max(
+            turn,
+            angle_between(quaternion(tools[a][:3, :3]), quaternion(tools[b][:3, :3])) * fps,
+        )
+    return speed, turn
 
 
 def _closest_approach(result: MoveCheck, own: list[Sample], capsules) -> None:
@@ -430,6 +509,18 @@ def problems(check) -> list[str]:
         found.append(f"{check.end_miss * 1000:.1f} mm from its waypoint at an end")
     if getattr(check, "end_turn_miss", -1.0) > TWIST_TOLERANCE:
         found.append(f"turned {math.degrees(check.end_turn_miss):.1f}° from its waypoint at an end")
+    blend, reached = getattr(check, "blend", 0.0), getattr(check, "reached", -1.0)
+    if blend > 0.0 and reached > blend + LINE_TOLERANCE:
+        found.append(
+            f"{reached * 1000:.1f} mm from its waypoint on its frame, outside its "
+            f"{blend * 1000:.1f} mm blend"
+        )
+    speed, turn = getattr(check, "stop_speed", -1.0), getattr(check, "stop_turn_speed", -1.0)
+    if speed > STOP_SPEED or turn > STOP_TURN:
+        moving = [f"at {speed * 1000:.1f} mm/s"] if speed > STOP_SPEED else []
+        if turn > STOP_TURN:
+            moving.append(f"turning {math.degrees(turn):.1f}°/s")
+        found.append(f"doesn't stop at its waypoint: the tool {' and '.join(moving)}")
     if getattr(check, "went_back", -1.0) > LINE_TOLERANCE:
         found.append(f"went {check.went_back * 1000:.1f} mm back along the line")
     if getattr(check, "turned_back", -1.0) > TWIST_TOLERANCE:
@@ -529,9 +620,18 @@ def _line_errors(
     start_pose: np.ndarray,
     end_pose: np.ndarray,
     along: dict | None = None,
+    blend_start: float = 0.0,
+    blend_end: float = 0.0,
 ) -> LinePath:
     """How a linear move's tool kept to its path, against the segment as it is on
     each sample's frame, where ``along`` says it moves.
+
+    Where it blends into the move before or after, within ``blend_start`` of its
+    start or ``blend_end`` of its end, the tool is free: its line and turn there
+    don't count, and the waypoint it blends past isn't missed. Along the line, a
+    tool inside a blend has got as far as the blend's edge, so going about
+    inside it goes nowhere back, but leaving it backwards does. An end that
+    doesn't blend is measured whether or not the tool is inside the other's.
 
     About the path, not the timing: a linear move claims where the tool goes,
     and Optimize Motion is free to change when it gets there. So:
@@ -564,6 +664,31 @@ def _line_errors(
         point = np.asarray(sample.tool, dtype=float)[:3, 3]
         q_tool = quaternion(np.asarray(sample.tool)[:3, :3])
         q_first, q_last = quaternion(first[:3, :3]), quaternion(last[:3, :3])
+
+        ends = [
+            frame
+            for frame, radius in ((start_frame, blend_start), (end_frame, blend_end))
+            if radius <= 0.0
+        ]
+        if not sample.subframe and int(sample.frame) in ends:
+            taught = first if int(sample.frame) == start_frame else last
+            found.miss = max(found.miss, float(np.linalg.norm(point - taught[:3, 3])))
+            found.miss_turn = max(
+                found.miss_turn, angle_between(q_tool, quaternion(taught[:3, :3]))
+            )
+
+        inside = [
+            edge
+            for radius, centre, edge in (
+                (blend_start, a, blend_start),
+                (blend_end, b, length - blend_end),
+            )
+            if radius > 0.0 and float(np.linalg.norm(point - centre)) <= radius + LINE_TOLERANCE
+        ]
+        if inside:
+            if length > LINE_TOLERANCE:
+                furthest = _gone_along(found, furthest, inside[0], "back")
+            continue
         if length > LINE_TOLERANCE:
             # Unclipped: past an end is further from the other end's turn.
             place = float((point - a) @ segment / length**2)
@@ -591,21 +716,22 @@ def _line_errors(
         # How far along it has got: metres along the line, or radians along
         # the turn where there is no line to go along.
         if length > LINE_TOLERANCE:
-            gone, which = place * length, "back"
+            furthest = _gone_along(found, furthest, place * length, "back")
         else:
-            gone, which = turn_place(q_tool, q_first, q_last), "back_turn"
-        if furthest is not None and furthest[1] == which:
-            setattr(found, which, max(getattr(found, which), furthest[0] - gone))
-            gone = max(gone, furthest[0])
-        furthest = (gone, which)
-
-        if not sample.subframe and int(sample.frame) in (start_frame, end_frame):
-            taught = first if int(sample.frame) == start_frame else last
-            found.miss = max(found.miss, float(np.linalg.norm(point - taught[:3, 3])))
-            found.miss_turn = max(
-                found.miss_turn, angle_between(q_tool, quaternion(taught[:3, :3]))
+            furthest = _gone_along(
+                found, furthest, turn_place(q_tool, q_first, q_last), "back_turn"
             )
     return found
+
+
+def _gone_along(found: LinePath, furthest, gone: float, which: str):
+    """The furthest the tool has got, after it gets to ``gone`` metres along
+    the line, or radians along the turn: ``which`` says, and how far back from
+    the furthest it went is kept on ``found``."""
+    if furthest is not None and furthest[1] == which:
+        setattr(found, which, max(getattr(found, which), furthest[0] - gone))
+        gone = max(gone, furthest[0])
+    return (gone, which)
 
 
 def _limit_joint(values: np.ndarray, joints: list[Joint]) -> str:
