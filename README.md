@@ -381,8 +381,9 @@ solves it, and each move gets a row listing what went wrong:
   waypoint as missed, and a line under the move says how close the tool passed it: *Blended
   within 20.0 mm: passed 3.1 mm from its waypoint*;
 - where a motion stops, the tool still moving onto the waypoint's frame or off it, faster
-  than 1 mm/s, measured on the object for a waypoint on one that moves, or turning faster than about half a degree a second. Generate Motion runs
-  through every waypoint, so a stop is flagged until the job is optimized.
+  than 1 mm/s, or turning faster than about half a degree a second. Both are measured
+  against the waypoint, so on an object that moves the tool rests on the object. Generate
+  Motion runs through every waypoint, so a stop is flagged until the job is optimized.
 
 Under each move, two lines say how the tool moved, whatever was found -- on a check made
 before Kinema measured the tool, there are none until you Check Again: its fastest speed,
