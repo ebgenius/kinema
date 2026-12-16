@@ -283,7 +283,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   move can get there inside the limits. A hold on an object that moves the tool where a
   joint can't follow is named the same way, with the object. It still generates the job.
   Optimize Motion refuses such a job before compiling, naming the move the same way, since
-  no motion within the limits keeps to it.
+  no motion within the limits keeps to it. On an arm with a joint to spare, a seven-axis
+  arm or one on a rail left to IK (#166), a joint that meets its limit rests there while the
+  others keep the tool on the line, so a line the spare joint keeps inside the limits isn't
+  named; one it can't is, the same way.
 
 ### Changed
 

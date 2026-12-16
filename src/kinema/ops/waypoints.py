@@ -1962,11 +1962,17 @@ def _arrival(rig, span, chain, start_values, end_values, placement=None):
     Solved with the NumPy backend, which needs no compile and answers the same
     question: can the arm follow this line without changing configuration?
 
+    On a redundant arm -- more than six joints left to IK -- the end of a line is
+    a whole family of configurations, and which one the walk lands on says
+    nothing about a branch or a turn, so only LIMIT is judged. Each step is
+    solved saturating the limits: a joint at its limit sits the step out while
+    the others keep the tool on the line, as the spare joint can. Clamped, a
+    step there can fail where the spare joint would have kept every joint
+    inside its limits, and the limits would be named for nothing.
+
     None whenever it cannot tell:
     - joints added or removed since teaching;
-    - a redundant arm, where the end of a line is a whole family of
-      configurations and which one the walk lands on says nothing about a
-      branch;
+    - a redundant arm that follows the line to its end;
     - a line the arm cannot follow for any other reason -- out of reach, say --
       which the motion check reports in its own terms.
     """
@@ -1974,8 +1980,7 @@ def _arrival(rig, span, chain, start_values, end_values, placement=None):
     if columns is None:
         return None
     held = manager.held_mask(rig, chain)
-    if chain.dof - int(held.sum()) > 6:
-        return None
+    redundant = chain.dof - int(held.sum()) > 6
 
     q_start = np.array(start_values, dtype=float)[columns]
     q_end = np.array(end_values, dtype=float)[columns]
@@ -1983,7 +1988,7 @@ def _arrival(rig, span, chain, start_values, end_values, placement=None):
 
     def solve(seed, pose: Matrix, on=chain):
         goal = to_solver @ np.array(pose, dtype=float)
-        return numpy_backend.solve(on, seed, goal, held=held)
+        return numpy_backend.solve(on, seed, goal, held=held, saturate=redundant)
 
     steps = _line_steps(span, placement)
     # The end's configuration solved for where its marker is: the same thing
@@ -2017,6 +2022,8 @@ def _arrival(rig, span, chain, start_values, end_values, placement=None):
             return LIMIT, (names, frame, _stop(span, start_values, end_values, columns, q, reached))
         q, reached = result.q, fraction
 
+    if redundant:
+        return None
     if (
         branches.joint_distance(q, reference.q, chain.is_revolute)
         >= branches.DISTINCT_TOLERANCE

@@ -19,6 +19,9 @@ Damping trades a little tracking accuracy for a bounded, smooth solution, and
 It is genuinely worse than PyRoki: joint limits are enforced by clamping rather
 than as constraints, so a solution pressed against a limit is simply truncated
 instead of the solver finding a different arm configuration that respects it.
+Asked to ``saturate``, it does better on a redundant arm: a joint at its limit
+and pushed further sits the step out, and the others make up its motion, as far
+as they can (saturation in the null space).
 """
 
 from __future__ import annotations
@@ -48,6 +51,7 @@ def solve(
     rest_pose: np.ndarray | None = None,
     rest_weight: float = 0.0,
     held: np.ndarray | None = None,
+    saturate: bool = False,
 ) -> SolveResult:
     """Solve for a configuration putting the tool at ``target``.
 
@@ -64,6 +68,12 @@ def solve(
             Jacobian columns are zeroed, so the tool is chased with the other
             joints alone, and their values are pinned after every step, so
             neither clamping nor the null-space bias can nudge them.
+        saturate: on each step, leave out the joints it would take past their
+            limits and solve the step again with the rest, until none would go
+            past. Clamped, such a joint wastes its share of every step against
+            its limit; left out, its share goes to joints that can still move,
+            which on a redundant arm is often enough to keep the tool on target
+            inside the limits. Off, a step is clamped as it comes.
     """
     seed = np.asarray(q_seed, dtype=float)
     held_mask = (
@@ -92,21 +102,36 @@ def solve(
         if position_error < POSITION_TOLERANCE and rotation_error < ROTATION_TOLERANCE:
             break
 
-        jacobian = chain.jacobian(q)
-        jacobian[:, held_mask] = 0.0
-        # Solve (J Jᵀ + λ²I) y = e, then dq = Jᵀ y. Going through the 6x6
-        # system is cheaper than the dof x dof one for any real robot arm.
-        gram = jacobian @ jacobian.T + (damping**2) * identity
-        try:
-            y = np.linalg.solve(gram, error)
-        except np.linalg.LinAlgError:
+        full = chain.jacobian(q)
+        left_out = held_mask.copy()
+        while True:
+            jacobian = full.copy()
+            jacobian[:, left_out] = 0.0
+            # Solve (J Jᵀ + λ²I) y = e, then dq = Jᵀ y. Going through the 6x6
+            # system is cheaper than the dof x dof one for any real robot arm.
+            gram = jacobian @ jacobian.T + (damping**2) * identity
+            try:
+                y = np.linalg.solve(gram, error)
+            except np.linalg.LinAlgError:
+                step = None
+                break
+            step = jacobian.T @ y
+
+            largest = float(np.max(np.abs(step))) if step.size else 0.0
+            if largest > MAX_STEP:
+                step *= MAX_STEP / largest
+            if not saturate:
+                break
+            reached = q + step
+            below = (reached < chain.lower) & (step < 0.0)
+            above = (reached > chain.upper) & (step > 0.0)
+            pushed = chain.limited & ~left_out & (below | above)
+            if not pushed.any():
+                break
+            left_out |= pushed
+        if step is None:
             damping = min(damping * 4.0, LAMBDA_MAX)
             continue
-        step = jacobian.T @ y
-
-        largest = float(np.max(np.abs(step))) if step.size else 0.0
-        if largest > MAX_STEP:
-            step *= MAX_STEP / largest
 
         candidate = chain.clamp(q + step)
 
