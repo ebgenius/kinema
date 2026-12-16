@@ -575,7 +575,8 @@ def assemble(
                     line_weight[row] = 1.0
 
     zone_centre, zone_radius, zone_weight = np.zeros((count, 3)), np.zeros(count), np.zeros(count)
-    gate_centre, gate_radius, keep = np.zeros((count, 2, 3)), np.zeros((count, 2)), np.zeros(count)
+    gate_centre, gate_radius = np.zeros((count, 2, 3)), np.zeros((count, 2))
+    keep = np.zeros((count, 2))
     played_tool = {sample.frame: np.array(sample.tool, dtype=float)[:3, 3] for sample in samples}
     for index, (span, radius) in enumerate(zip(plan, wp.blend_radii(plan, placement), strict=True)):
         if span.stop:
@@ -605,15 +606,15 @@ def assemble(
         zone_radius[row], zone_weight[row], weight[row] = radius, 1.0, 0.0
         prior_weight[row, moving] = trajectory.JOB_WEIGHT
         kept = min(
-            wp.span_length(span, placement) / (span.frames * dt),
-            wp.span_length(after, placement) / (after.frames * dt),
+            wp.span_length(span, placement, mean=True) / (span.frames * dt),
+            wp.span_length(after, placement, mean=True) / (after.frames * dt),
             _tcp_speed_limit(rig),
         )
         for move, which in ((span, 1), (after, 0)):
             for frame in range(move.start_frame + 1, move.end_frame + 1):
                 gate_centre[frame - first, which] = (to_solver @ centre(frame))[:3, 3]
                 gate_radius[frame - first, which] = radius
-                keep[frame - first] = kept
+                keep[frame - first, which] = kept
         # Its acceleration kept down where Generate Motion has the tool within
         # the radius, and a little either side.
         low = high = span.end_frame

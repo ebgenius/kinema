@@ -327,12 +327,29 @@ class TestBlendsAndStops:
         assert "12.0 mm off the line" in check.problems(result)
         assert "13.0 mm from its waypoint at an end" in check.problems(result)
 
-    def test_a_tool_passing_outside_its_blend_is_flagged(self):
+    def test_a_tool_outside_its_blend_on_its_frame_is_flagged(self):
         result = self._cut(blend_end=0.005)
-        assert "passed 11.2 mm from its waypoint, outside its 5.0 mm blend" in (
+        assert result.reached == pytest.approx(math.hypot(0.005, 0.012))
+        assert "13.0 mm from its waypoint on its frame, outside its 5.0 mm blend" in (
             check.problems(result)
         )
         assert "12.0 mm off the line" in check.problems(result)
+
+    def test_passing_close_on_another_frame_does_not_excuse_its_own(self):
+        """On its line, 20 mm short of its waypoint on its frame, and on it two
+        frames later: passing that close is no blend of 10 mm."""
+        tools = [_pose((x, 0.0, 0.0)) for x in (0.0, 0.04, 0.08, 0.09, 0.1)]
+        where = dict.fromkeys(range(1, 6), np.array([0.1, 0.0, 0.0]))
+        result = check.check_move(
+            "short", "LINEAR", 1, 3, _pose(), _pose((0.1, 0, 0)),
+            _samples(range(1, 6), [[0.0]] * 5, tools), [JOINT], FPS,
+            blend_end=0.01, passing=where,
+        )
+        assert result.passed == pytest.approx(0.0)
+        assert result.reached == pytest.approx(0.02)
+        assert "20.0 mm from its waypoint on its frame, outside its 10.0 mm blend" in (
+            check.problems(result)
+        )
 
     def test_a_blend_at_the_start_frees_the_line_there(self):
         """The same cut, run backwards: blended into from the move before."""
@@ -348,19 +365,20 @@ class TestBlendsAndStops:
 
     def test_where_it_passes_is_read_on_the_next_move_too(self):
         """Nearest the waypoint after the move's last frame, as a blend can be."""
-        tools = [_pose((0.0, 0.0, 0.0)), _pose((0.006, 0.0, 0.0)), _pose((0.003, 0.0, 0.0))]
+        tools = [_pose((0.5, 0.0, 0.0)), _pose((0.006, 0.0, 0.0)), _pose((0.003, 0.0, 0.0))]
         samples = _samples([1, 2, 3], [[0.0]] * 3, tools)
         where = dict.fromkeys([1, 2, 3], np.zeros(3))
         result = check.check_move(
             "in", "JOINT", 1, 2, _pose((0.5, 0, 0)), _pose(), samples, [JOINT], FPS,
             blend_end=0.01, passing=where,
         )
-        assert result.passed == pytest.approx(0.0)
+        assert result.passed == pytest.approx(0.003)
+        assert result.reached == pytest.approx(0.006)
         alone = check.check_move(
-            "in", "JOINT", 1, 2, _pose((0.5, 0, 0)), _pose((0.003, 0, 0)), samples, [JOINT],
+            "in", "JOINT", 1, 2, _pose((0.5, 0, 0)), _pose(), samples, [JOINT],
             FPS, blend_end=0.01,
         )
-        assert alone.passed == pytest.approx(0.003)
+        assert alone.passed == pytest.approx(0.006)
 
     def test_a_tool_at_rest_on_its_waypoint_stops(self):
         """Still on the frames either side of it: the moves either side can be
@@ -381,6 +399,23 @@ class TestBlendsAndStops:
         )
         assert result.stop_speed == pytest.approx(0.001 * FPS)
         assert "doesn't stop at its waypoint: the tool at 24.0 mm/s" in check.problems(result)
+
+    def test_a_stop_on_an_object_that_moves_rests_on_the_object(self):
+        """The waypoint carried 1 mm a frame, and the tool with it: at rest on it,
+        as a hold on a conveyor is, though it moves in the rig."""
+        tools = [_pose((0.001 * f, 0.0, 0.0)) for f in (1, 2, 3)]
+        samples = _samples([1, 2, 3], [[0.0]] * 3, tools)
+        resting = {f: _pose((0.001 * f, 0.0, 0.0)) for f in (1, 2, 3)}
+        result = check.check_move(
+            "in", "LINEAR", 1, 2, _pose(), _pose((0.002, 0, 0)), samples, [JOINT], FPS,
+            stop=True, resting=resting,
+        )
+        assert result.stop_speed == pytest.approx(0.0, abs=1e-9)
+        still = check.check_move(
+            "in", "LINEAR", 1, 2, _pose(), _pose((0.002, 0, 0)), samples, [JOINT], FPS,
+            stop=True,
+        )
+        assert still.stop_speed == pytest.approx(0.001 * FPS)
 
     def test_a_tool_turning_on_its_stop_is_flagged(self):
         tools = [_pose(turn=0.0), _pose(turn=0.0), _pose(turn=0.01)]

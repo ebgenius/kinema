@@ -188,8 +188,10 @@ class MoveCheck:
     #: ``rig/waypoints.blends`` gives it: 0 where it meets it.
     blend: float = 0.0
     #: Where it blends: how close the tool came to that waypoint, on this move
-    #: or the next, metres. Negative where it doesn't blend.
+    #: or the next, and how far from it the tool was on the waypoint's own
+    #: frame, metres. Negative where it doesn't blend.
     passed: float = -1.0
+    reached: float = -1.0
     #: Where it stops at its end waypoint: the tool's speed onto that frame or
     #: off it, the faster, m/s, and its turning speed, rad/s. Negative where
     #: it doesn't stop.
@@ -214,6 +216,7 @@ def check_move(
     blend_end: float = 0.0,
     passing: dict | None = None,
     stop: bool = False,
+    resting: dict | None = None,
 ) -> MoveCheck:
     """Findings for the move from ``start_frame`` to ``end_frame``, both inclusive.
 
@@ -230,7 +233,9 @@ def check_move(
     waypoint is, by frame, from this move's first frame to the next move's
     last: the frames the tool may come closest to it on. Without it, this
     move's own frames, against ``end_pose``. ``stop`` asks the tool to come to
-    rest at the end waypoint.
+    rest at the end waypoint; ``resting`` is where that is, by frame, on the
+    frames either side of it as well, for one on an object that moves: the
+    tool rests on the object there, as a hold does. Without it, ``end_pose``.
     """
     own = sorted(
         (s for s in samples if start_frame <= s.frame <= end_frame),
@@ -250,10 +255,15 @@ def check_move(
         result.tool_speed_limit = max(float(tool_speed_limit or 0.0), 0.0)
     _tool_peaks(result, samples, fps)
     if blend_end > 0.0:
+        if passing is None:
+            passing = dict.fromkeys(range(start_frame, end_frame + 1), end_pose[:3, 3])
         result.blend = float(blend_end)
-        result.passed = _closest_to(samples, start_frame, end_frame, end_pose, passing)
+        result.passed = _closest_to(samples, passing)
+        result.reached = _closest_to(samples, {end_frame: passing[end_frame]})
     if stop:
-        result.stop_speed, result.stop_turn_speed = _at_rest(samples, end_frame, fps)
+        if resting is None:
+            resting = dict.fromkeys((end_frame - 1, end_frame, end_frame + 1), end_pose)
+        result.stop_speed, result.stop_turn_speed = _at_rest(samples, end_frame, fps, resting)
 
     values = np.array([s.q for s in own], dtype=float)
     result.limit_joint = _limit_joint(values, joints)
@@ -293,11 +303,9 @@ def check_move(
     return result
 
 
-def _closest_to(samples, start_frame, end_frame, end_pose, passing) -> float:
-    """How close the tool came to the end waypoint, metres: on the frames
-    ``passing`` gives it on, or on the move's own against ``end_pose``."""
-    if passing is None:
-        passing = dict.fromkeys(range(start_frame, end_frame + 1), end_pose[:3, 3])
+def _closest_to(samples, passing) -> float:
+    """How close the tool came to the end waypoint, metres, on the frames
+    ``passing`` gives where it is on. Negative without them."""
     distances = [
         float(np.linalg.norm(np.asarray(s.tool, dtype=float)[:3, 3] - np.asarray(passing[s.frame])))
         for s in samples
@@ -306,11 +314,17 @@ def _closest_to(samples, start_frame, end_frame, end_pose, passing) -> float:
     return min(distances) if distances else -1.0
 
 
-def _at_rest(samples, frame: int, fps: float) -> tuple[float, float]:
+def _at_rest(samples, frame: int, fps: float, resting: dict) -> tuple[float, float]:
     """The tool's speed and turning speed onto ``frame`` and off it, the faster
-    of each: how far from at rest it is there. Negative without the frames."""
-    tools = {s.frame: _unscaled(s.tool) for s in samples if not s.subframe}
-    if any(at not in tools for at in (frame - 1, frame, frame + 1)):
+    of each, against the waypoint ``resting`` gives on each frame: how far from
+    at rest on it the tool is there. Negative without the frames."""
+    near = (frame - 1, frame, frame + 1)
+    tools = {
+        s.frame: np.linalg.inv(_unscaled(resting[s.frame])) @ _unscaled(s.tool)
+        for s in samples
+        if s.frame in near and not s.subframe
+    }
+    if any(at not in tools for at in near):
         return -1.0, -1.0
     speed = turn = 0.0
     for a, b in ((frame - 1, frame), (frame, frame + 1)):
@@ -495,10 +509,10 @@ def problems(check) -> list[str]:
         found.append(f"{check.end_miss * 1000:.1f} mm from its waypoint at an end")
     if getattr(check, "end_turn_miss", -1.0) > TWIST_TOLERANCE:
         found.append(f"turned {math.degrees(check.end_turn_miss):.1f}° from its waypoint at an end")
-    blend, passed = getattr(check, "blend", 0.0), getattr(check, "passed", -1.0)
-    if blend > 0.0 and passed > blend + LINE_TOLERANCE:
+    blend, reached = getattr(check, "blend", 0.0), getattr(check, "reached", -1.0)
+    if blend > 0.0 and reached > blend + LINE_TOLERANCE:
         found.append(
-            f"passed {passed * 1000:.1f} mm from its waypoint, outside its "
+            f"{reached * 1000:.1f} mm from its waypoint on its frame, outside its "
             f"{blend * 1000:.1f} mm blend"
         )
     speed, turn = getattr(check, "stop_speed", -1.0), getattr(check, "stop_turn_speed", -1.0)

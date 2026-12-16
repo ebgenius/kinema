@@ -119,6 +119,45 @@ class TestBlending:
         assert {row.name: row for row in arm6.kinema_motion_check}[name].passed <= 0.005
         assert _problems(modules, arm6) == {"B": [], "C": [], "D": []}
 
+    def test_a_move_blended_at_both_ends_keeps_each_blends_speed(
+        self, arm6, builder, modules  # noqa: F811
+    ):
+        """B to C blends into from B and on into C: within B's blend it keeps
+        B's speed, and within C's, C's, not whichever was laid down last. B to C
+        is quickest, so each blend keeps to a different neighbour's speed."""
+        import bpy
+
+        optimize = modules("ops.optimize")
+        frames = (1, 61, 81, 166)
+        _job(builder, arm6, frames, TWO_LINES)
+        _motion(arm6, "B").blend = _motion(arm6, "C").blend = 0.02
+        keep = optimize.prepare(bpy.context, arm6).problem.lines.keep
+        a, b, c, d = (frame - frames[0] for frame in frames)
+        at_b, at_c = keep[b, 1], keep[c + 1, 0]
+        assert at_b > 0.0 and at_c > 0.0
+        assert at_b != pytest.approx(at_c), "precondition: the blends keep different speeds"
+        assert np.all(keep[a + 1 : b + 1, 1] == at_b)  # A to B, into B
+        assert np.all(keep[b + 1 : c + 1, 0] == at_b)  # B to C, out of B
+        assert np.all(keep[b + 1 : c + 1, 1] == at_c)  # B to C, into C
+        assert np.all(keep[c + 1 : d + 1, 0] == at_c)  # C to D, out of C
+
+    def test_a_blends_speed_on_an_object_that_moves_is_its_mean(self, modules):  # noqa: F811
+        """Waypoints 0.1 m apart that close to 0.01 m on one frame of eleven: the
+        speed a blend keeps is from how far apart they are on average, not at
+        their nearest, which would let the tool slow through it."""
+        from mathutils import Matrix
+
+        waypoints = modules("ops.waypoints")
+        apart = {frame: 0.1 for frame in range(1, 12)} | {6: 0.01}
+
+        class Placement:
+            def pose(self, waypoint, frame):
+                return Matrix.Translation((apart[frame] if waypoint == "end" else 0.0, 0, 0))
+
+        span = types.SimpleNamespace(start="start", end="end", start_frame=1, end_frame=11)
+        assert waypoints.span_length(span, Placement()) == pytest.approx(0.01)
+        assert waypoints.span_length(span, Placement(), mean=True) == pytest.approx(1.01 / 11)
+
     def test_a_blend_changed_after_generating_needs_no_generating_again(
         self, arm6, builder, modules  # noqa: F811
     ):
@@ -149,14 +188,19 @@ class TestBlending:
         assert modules("ui.panel").blend_lines(row) == [
             "Blended within 30.0 mm: passed 0.0 mm from its waypoint"
         ]
+        # Outside the blend on its frame, the check flags it, and the line
+        # saying it blended within it is gone.
+        row.reached = 0.05
+        assert modules("ui.panel").blend_lines(row) == []
+        assert any("outside its 30.0 mm blend" in p for p in _problems(modules, arm6)["C"])
 
 
 class TestStopping:
     def test_optimize_motion_brings_the_tool_to_rest_on_a_stop(
         self, arm6, builder, modules  # noqa: F811
     ):
-        """Generate Motion runs a line through C at full speed, which the check
-        flags; Optimize Motion stops the tool there, under 1 mm/s either side."""
+        """Generate Motion runs the line from A through B at full speed, which the
+        check flags; Optimize Motion stops the tool at B, under 1 mm/s either side."""
         import bpy
 
         from .test_optimize import _teach
@@ -189,8 +233,10 @@ class TestSettings:
         added = api.add_motion(arm6, "P", "Q", 1, 20, blend=0.01, stop=True)
         assert (added.blend, added.stop) == (pytest.approx(0.01), True)
         assert api.motions(arm6) == [added]
-        with pytest.raises(api.Error, match="0 or more"):
-            api.add_motion(arm6, "Q", "P", 20, 40, blend=-0.01)
+        for wrong, says in ((-0.01, "0 or more"), (float("inf"), "finite"), ("far", "number")):
+            with pytest.raises(api.Error, match=says):
+                api.add_motion(arm6, "Q", "P", 20, 40, blend=wrong)
+        assert len(api.motions(arm6)) == 1
 
     def test_the_motions_panel_shows_the_blend_and_the_stop(self, arm6, modules):  # noqa: F811
         import bpy

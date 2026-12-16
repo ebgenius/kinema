@@ -2157,6 +2157,7 @@ class KinemaMoveCheck(PropertyGroup):
     tool_speed_limit: FloatProperty(name="TCP Speed Limit", unit="VELOCITY")
     blend: FloatProperty(name="Blend", unit="LENGTH")
     passed: FloatProperty(name="Passed Its Waypoint", default=-1.0, unit="LENGTH")
+    reached: FloatProperty(name="From Its Waypoint on Its Frame", default=-1.0, unit="LENGTH")
     stop_speed: FloatProperty(name="Speed at Its Stop", default=-1.0, unit="VELOCITY")
     stop_turn_speed: FloatProperty(name="Turning Speed at Its Stop", default=-1.0)
 
@@ -2186,7 +2187,15 @@ def check_job(
     radii = blend_radii(plan, placement)
     checks = []
     for index, span in enumerate(plan):
-        passing = None
+        passing = resting = None
+        if span.stop:
+            # Where it rests, on an object that moves: on the object. Past the
+            # job's last frame, where it was on it, as the placement read no more.
+            last = plan[-1].end_frame
+            resting = {
+                frame: np.array(pose_of(span.end, placement, min(frame, last)), dtype=float)
+                for frame in (span.end_frame - 1, span.end_frame, span.end_frame + 1)
+            }
         if radii[index] > 0.0:
             # Its blend is on its own frames and the next move's.
             passing = {
@@ -2211,15 +2220,16 @@ def check_job(
                 blend_end=radii[index],
                 passing=passing,
                 stop=span.stop,
+                resting=resting,
             )
         )
     return checks
 
 
-def span_length(span, placement=None) -> float:
+def span_length(span, placement=None, mean: bool = False) -> float:
     """How far apart a span's waypoints are, metres: at the nearest over its
-    frames, where they are on an object that moves."""
-    return min(
+    frames, where they are on an object that moves, or ``mean``, on average."""
+    apart = [
         float(
             np.linalg.norm(
                 np.array(pose_of(span.end, placement, frame), dtype=float)[:3, 3]
@@ -2227,7 +2237,8 @@ def span_length(span, placement=None) -> float:
             )
         )
         for frame in range(span.start_frame, span.end_frame + 1)
-    )
+    ]
+    return sum(apart) / len(apart) if mean else min(apart)
 
 
 def blend_radii(plan, placement=None) -> list[float]:

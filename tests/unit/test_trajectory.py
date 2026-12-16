@@ -204,6 +204,37 @@ class TestLimitCosts:
         np.testing.assert_allclose(thrice, 3.0 * once)
 
 
+class TestBlends:
+    """Where a move blends past a waypoint: the line let go of inside its sphere,
+    and the speed kept there."""
+
+    jnp = pytest.importorskip("jax.numpy")
+
+    def _hold(self, distance, radius):
+        offset = self.jnp.asarray([distance, 0.0, 0.0])
+        return float(trajectory.sphere_hold(self.jnp, offset, radius))
+
+    def test_a_line_lets_go_inside_its_sphere_and_holds_outside(self):
+        edge = trajectory.ZONE_BAND * 0.02
+        assert self._hold(0.05, 0.02) == 1.0
+        assert self._hold(0.02 - 1.5 * edge, 0.02) == 0.0
+        assert self._hold(0.02 - edge / 2, 0.02) == pytest.approx(0.5, abs=1e-6)
+        assert self._hold(0.0, 0.0) == 1.0, "no sphere for a radius of 0"
+
+    def test_each_blend_keeps_its_own_speed_inside_its_own_sphere(self):
+        """Inside the sphere at the move's start only: that blend's 0.4 m/s is
+        asked for, and the 0.1 m/s of the blend at its end isn't, though the
+        tool is under both."""
+        holds = [self._hold(0.0, 0.02), self._hold(0.5, 0.02)]
+        start, end = trajectory.blend_floors(
+            self.jnp, 0.05, self.jnp.asarray([0.4, 0.1]), self.jnp.asarray([1.0, 1.0]), holds
+        )
+        assert float(start) == pytest.approx(
+            _rounded((0.4 - 0.05) / 0.4, trajectory.LIMIT_BAND)
+        )
+        assert float(end) == 0.0
+
+
 FPS = 30.0
 SPEEDY = check.Joint("j1", velocity=1.0, acceleration=10.0)
 
