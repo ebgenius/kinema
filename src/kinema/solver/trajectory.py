@@ -1043,6 +1043,22 @@ def sphere_hold(jnp, offset, radius):
     return jnp.where(radius > 0.0, t * t * (3.0 - 2.0 * t), 1.0)
 
 
+def blend_progress(place, length, holds, radii):
+    """How much further along a line of ``length`` metres a tool at ``place``
+    along it has got than ``place`` says, in metres: inside the sphere it blends
+    out of at its start, as far as that sphere's edge, ``radii[0]`` along, and
+    inside the one it blends into at its end, that one's, ``radii[1]`` short of
+    the end. ``holds`` says how far outside each the tool is, as
+    :func:`sphere_hold` does.
+
+    Added to ``place * length``, and nothing at all, value or slope, outside
+    both: a job without blends solves to the bit as it did without them."""
+    gone = place * length
+    return holds[1] * (1.0 - holds[0]) * (radii[0] - gone) + (1.0 - holds[1]) * (
+        length - radii[1] - gone
+    )
+
+
 def blend_floors(jnp, speed, keep, weight, holds):
     """How far under each blend's ``keep`` the tool's ``speed`` is, as a share of
     it, rounded over :data:`LIMIT_BAND`: for the blends at a move's start and
@@ -1328,8 +1344,10 @@ def _line_costs(jaxls, jaxlie):
             rounded over :data:`ORDER_BAND`, and how far past the TCP limit its
             speed is, rounded over :data:`LIMIT_BAND`. A line's ends are 0 and 1
             on its first and last steps, whatever the frame two lines share says.
-            Within a sphere it blends into, going back doesn't count, and how far
-            under that sphere's ``keep`` its speed is does, as a share of it: each
+            Within a sphere it blends into, the tool has got as far along as the
+            sphere's edge, as the Motion Check counts it: going about inside it
+            goes nowhere back, but leaving it backwards does. And how far under
+            that sphere's ``keep`` its speed is counts, as a share of it: each
             blend its own floor, so one at either end of a move keeps its own.
 
             Going back is measured as the Motion Check measures it, in distance
@@ -1356,20 +1374,37 @@ def _line_costs(jaxls, jaxlie):
             place_now = placed(tool_now, start, end)[0]
             length_before = rig_length(start_before, end_before)
             length = rig_length(start, end)
+            holds = [held(tool_now, gate_centre[k], gate_radius[k], measure) for k in range(2)]
+            holds_before = [
+                held(tool_before, gate_centre_before[k], gate_radius_before[k], measure)
+                for k in range(2)
+            ]
+
             before = place_before * (1.0 - from_start) * length_before
             now = (place_now * (1.0 - to_end) + to_end) * length
-            holds = [held(tool_now, gate_centre[k], gate_radius[k], measure) for k in range(2)]
             gate = holds[0] * holds[1]
-            gate_before = line_hold(tool_before, gate_centre_before, gate_radius_before, measure)
+            gate_before = holds_before[0] * holds_before[1]
             back = hinge(jnp, (before - now) / length, ORDER_BAND) * order_weight
             back = back * gate * gate_before
+            # Where a sphere holds either end of the step, going back is
+            # measured from its edge. A residual of its own, nothing where no
+            # sphere is: folded into the one above, it moved what jobs without
+            # blends solve to.
+            edge_before = before + (1.0 - from_start) * blend_progress(
+                place_before, length_before, holds_before, gate_radius_before
+            )
+            edge_now = now + (1.0 - to_end) * blend_progress(
+                place_now, length, holds, gate_radius
+            )
+            back_edge = hinge(jnp, (edge_before - edge_now) / length, ORDER_BAND) * order_weight
+            back_edge = back_edge * (1.0 - gate * gate_before)
             moved = measure @ (tool_now.translation() - tool_before.translation())
             # Not jnp.linalg.norm: its gradient at a standstill is NaN.
             speed = jnp.sqrt(jnp.sum(moved * moved) + 1e-12) / dt
             over = hinge(jnp, (speed - limit) / jnp.maximum(limit, pace), LIMIT_BAND)
             over = over * speed_weight
             slow = blend_floors(jnp, speed, keep, keep_weight, holds)
-            return jnp.stack([back, over, *slow]).flatten()
+            return jnp.stack([back, back_edge, over, *slow]).flatten()
 
         def tool_acceleration(vals, robot, before, now, after, correction, link_index,
                               measure, dt, weight):

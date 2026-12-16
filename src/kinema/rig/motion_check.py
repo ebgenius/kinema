@@ -627,8 +627,11 @@ def _line_errors(
     each sample's frame, where ``along`` says it moves.
 
     Where it blends into the move before or after, within ``blend_start`` of its
-    start or ``blend_end`` of its end, the tool is free: nothing there counts,
-    and the waypoint it blends past isn't missed.
+    start or ``blend_end`` of its end, the tool is free: its line and turn there
+    don't count, and the waypoint it blends past isn't missed. Along the line, a
+    tool inside a blend has got as far as the blend's edge, so going about
+    inside it goes nowhere back, but leaving it backwards does. An end that
+    doesn't blend is measured whether or not the tool is inside the other's.
 
     About the path, not the timing: a linear move claims where the tool goes,
     and Optimize Motion is free to change when it gets there. So:
@@ -659,13 +662,33 @@ def _line_errors(
         segment = b - a
         length = float(np.linalg.norm(segment))
         point = np.asarray(sample.tool, dtype=float)[:3, 3]
-        if any(
-            radius > 0.0 and float(np.linalg.norm(point - centre)) <= radius + LINE_TOLERANCE
-            for radius, centre in ((blend_start, a), (blend_end, b))
-        ):
-            continue
         q_tool = quaternion(np.asarray(sample.tool)[:3, :3])
         q_first, q_last = quaternion(first[:3, :3]), quaternion(last[:3, :3])
+
+        ends = [
+            frame
+            for frame, radius in ((start_frame, blend_start), (end_frame, blend_end))
+            if radius <= 0.0
+        ]
+        if not sample.subframe and int(sample.frame) in ends:
+            taught = first if int(sample.frame) == start_frame else last
+            found.miss = max(found.miss, float(np.linalg.norm(point - taught[:3, 3])))
+            found.miss_turn = max(
+                found.miss_turn, angle_between(q_tool, quaternion(taught[:3, :3]))
+            )
+
+        inside = [
+            edge
+            for radius, centre, edge in (
+                (blend_start, a, blend_start),
+                (blend_end, b, length - blend_end),
+            )
+            if radius > 0.0 and float(np.linalg.norm(point - centre)) <= radius + LINE_TOLERANCE
+        ]
+        if inside:
+            if length > LINE_TOLERANCE:
+                furthest = _gone_along(found, furthest, inside[0], "back")
+            continue
         if length > LINE_TOLERANCE:
             # Unclipped: past an end is further from the other end's turn.
             place = float((point - a) @ segment / length**2)
@@ -693,26 +716,22 @@ def _line_errors(
         # How far along it has got: metres along the line, or radians along
         # the turn where there is no line to go along.
         if length > LINE_TOLERANCE:
-            gone, which = place * length, "back"
+            furthest = _gone_along(found, furthest, place * length, "back")
         else:
-            gone, which = turn_place(q_tool, q_first, q_last), "back_turn"
-        if furthest is not None and furthest[1] == which:
-            setattr(found, which, max(getattr(found, which), furthest[0] - gone))
-            gone = max(gone, furthest[0])
-        furthest = (gone, which)
-
-        ends = [
-            frame
-            for frame, radius in ((start_frame, blend_start), (end_frame, blend_end))
-            if radius <= 0.0
-        ]
-        if not sample.subframe and int(sample.frame) in ends:
-            taught = first if int(sample.frame) == start_frame else last
-            found.miss = max(found.miss, float(np.linalg.norm(point - taught[:3, 3])))
-            found.miss_turn = max(
-                found.miss_turn, angle_between(q_tool, quaternion(taught[:3, :3]))
+            furthest = _gone_along(
+                found, furthest, turn_place(q_tool, q_first, q_last), "back_turn"
             )
     return found
+
+
+def _gone_along(found: LinePath, furthest, gone: float, which: str):
+    """The furthest the tool has got, after it gets to ``gone`` metres along
+    the line, or radians along the turn: ``which`` says, and how far back from
+    the furthest it went is kept on ``found``."""
+    if furthest is not None and furthest[1] == which:
+        setattr(found, which, max(getattr(found, which), furthest[0] - gone))
+        gone = max(gone, furthest[0])
+    return (gone, which)
 
 
 def _limit_joint(values: np.ndarray, joints: list[Joint]) -> str:

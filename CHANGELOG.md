@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Stop brings the tool to rest on the waypoint, on the object for one on an object that
   moves. The Motion Check frees a line within a blend, says how close the tool passed, and
   flags a tool outside the blend on the waypoint's frame and a stop it doesn't rest at.
+  A line that runs a joint into its limit only inside the blend at its end isn't refused.
+  Neither setting can be keyed: the job is planned from one reading of each.
   A new motion starts with the preferences' Blend Radius, 0 by default, and
   `kinema.api.add_motion` takes `blend` and `stop`. On a test arm, within 15 frames of a
   corner between two lines, blending by 20 mm kept the tool at 0.132 m/s at the slowest,

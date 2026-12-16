@@ -330,6 +330,9 @@ class KinemaMotion(PropertyGroup):
             "of the two motions; none at the job's end, or before a hold or a gap"
         ),
         default=0.0, min=0.0, soft_max=0.5, unit="LENGTH",
+        # Read once for the whole job, so not keyed: keyed, the job would plan
+        # differently from wherever the playhead stood.
+        options=set(),
     )
     stop: BoolProperty(
         name="Stop",
@@ -338,6 +341,7 @@ class KinemaMotion(PropertyGroup):
             "next motion sets off from there"
         ),
         default=False,
+        options=set(),
     )
     #: The frames this motion's NLA strip was laid out at, which are the frames
     #: of the job's action it shows: how a strip moved in the NLA editor is told

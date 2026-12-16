@@ -195,6 +195,53 @@ class TestBlending:
         assert any("outside its 30.0 mm blend" in p for p in _problems(modules, arm6)["C"])
 
 
+#: A line whose wrist turns past its limit 6 frames short of B, inside a 40 mm
+#: blend there: (frame, joint values, move into it).
+WRIST_PAST_ITS_LIMIT = (
+    (1, (0.0, -0.6, 1.0, 0.0, 0.6, 2.4), None),
+    (91, (0.12, -0.6, 1.0, 0.0, 0.6, -3.08), "LINEAR"),
+    (181, (0.33, -0.6, 1.0, 0.0, 0.6, 2.4), "JOINT"),
+)
+
+
+class TestLimitsInsideABlend:
+    def test_a_line_into_a_limit_only_inside_its_blend_is_optimized(
+        self, arm6, builder, modules  # noqa: F811
+    ):
+        """Optimize Motion refuses a line that runs a joint into its limit, but
+        not where that is inside the blend, where the line doesn't hold."""
+        import bpy
+
+        from .test_optimize import _set_q
+
+        ik_name = arm6[builder.PROP_IK_BONE]
+        tcp = arm6.get(builder.PROP_TCP_BONE) or builder.TCP_BONE
+        for index, (frame, values, move) in enumerate(WRIST_PAST_ITS_LIMIT):
+            bpy.context.scene.frame_set(frame)
+            _set_q(builder, arm6, np.array(values))
+            arm6.pose.bones[ik_name].matrix = arm6.pose.bones[tcp].matrix.copy()
+            bpy.context.view_layer.update()
+            assert "FINISHED" in bpy.ops.kinema.add_waypoint(name="ABC"[index])
+            if move:
+                arm6.kinema_motions[-1].move = move
+        assert "FINISHED" in bpy.ops.kinema.generate_motion()
+        waypoints = modules("ops.waypoints")
+        plan = waypoints.job_plan(arm6).spans
+        placement = waypoints.place_job(bpy.context, arm6, plan)
+        limited = waypoints.lines_into_limits(arm6, plan, placement)
+        assert [(span.label, frame) for span, _, frame, _ in limited] == [("B", 85)], (
+            "precondition: the line runs into a limit inside the blend"
+        )
+        exact = bpy.ops.kinema.optimize_motion
+        with pytest.raises(RuntimeError, match="joint6"):
+            exact()
+        _motion(arm6, "B").blend = 0.04
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        row = {row.name: row for row in arm6.kinema_motion_check}["B"]
+        assert 0.0 <= row.reached <= 0.04
+        assert _problems(modules, arm6) == {"B": [], "C": []}
+
+
 class TestStopping:
     def test_optimize_motion_brings_the_tool_to_rest_on_a_stop(
         self, arm6, builder, modules  # noqa: F811
@@ -225,6 +272,19 @@ class TestSettings:
         api.add_waypoint(arm6, "Q", np.full(6, 0.1))
         assert api.add_motion(arm6, "P", "Q", 1, 20).blend == pytest.approx(0.025)
         assert api.add_motion(arm6, "Q", "P", 20, 40, blend=0.0).blend == 0.0
+
+    def test_a_blend_and_a_stop_cant_be_keyed(self, arm6, modules):  # noqa: F811
+        """Read once for the whole job: keyed, it would plan differently from
+        wherever the playhead stood."""
+        api = modules("api")
+        api.add_waypoint(arm6, "P", np.zeros(6))
+        api.add_waypoint(arm6, "Q", np.full(6, 0.1))
+        api.add_motion(arm6, "P", "Q", 1, 20)
+        motion = arm6.kinema_motions[0]
+        for name in ("blend", "stop"):
+            assert not motion.bl_rna.properties[name].is_animatable, name
+            with pytest.raises(TypeError):
+                motion.keyframe_insert(name, frame=1)
 
     def test_the_api_sets_and_reads_a_blend_and_a_stop(self, arm6, modules):  # noqa: F811
         api = modules("api")

@@ -327,6 +327,38 @@ class TestBlendsAndStops:
         assert "12.0 mm off the line" in check.problems(result)
         assert "13.0 mm from its waypoint at an end" in check.problems(result)
 
+    def _line(self, xs, **blending):
+        """A 100 mm line along x over ``len(xs)`` frames, the tool at ``xs``."""
+        frames = range(1, len(xs) + 1)
+        tools = [_pose((x, 0.0, 0.0)) for x in xs]
+        return check.check_move(
+            "line", "LINEAR", 1, len(xs), _pose(), _pose((0.1, 0, 0)),
+            _samples(frames, [[0.0]] * len(xs), tools), [JOINT], FPS, **blending,
+        )
+
+    @pytest.mark.parametrize("parked", ["start", "end"])
+    def test_an_end_that_doesnt_blend_is_met_though_the_other_does(self, parked):
+        """The tool parked inside the blend at one end the whole move: the other,
+        exact, end is 100 mm away on its frame."""
+        x, blending = (0.0, {"blend_start": 0.02}) if parked == "start" else (
+            0.1, {"blend_end": 0.02}
+        )
+        result = self._line([x] * 11, **blending)
+        assert result.end_miss == pytest.approx(0.1)
+        assert "100.0 mm from its waypoint at an end" in check.problems(result)
+
+    def test_leaving_a_blend_backwards_is_going_back(self):
+        """Into the 20 mm blend at the end, out of it backwards to 78 mm, and on:
+        2 mm back from its edge, though no frame outside it was further on."""
+        xs = [0.0, 0.02, 0.04, 0.06, 0.077, 0.082, 0.078, 0.082, 0.09, 0.1]
+        result = self._line(xs, blend_end=0.02)
+        assert result.went_back == pytest.approx(0.002, abs=check.LINE_TOLERANCE)
+        assert any("back along the line" in problem for problem in check.problems(result))
+
+    def test_going_about_inside_a_blend_goes_nowhere_back(self):
+        xs = [0.0, 0.02, 0.04, 0.06, 0.085, 0.095, 0.088, 0.097, 0.092, 0.1]
+        assert self._line(xs, blend_end=0.02).went_back == 0.0
+
     def test_a_tool_outside_its_blend_on_its_frame_is_flagged(self):
         result = self._cut(blend_end=0.005)
         assert result.reached == pytest.approx(math.hypot(0.005, 0.012))

@@ -221,6 +221,20 @@ class TestBlends:
         assert self._hold(0.02 - edge / 2, 0.02) == pytest.approx(0.5, abs=1e-6)
         assert self._hold(0.0, 0.0) == 1.0, "no sphere for a radius of 0"
 
+    def test_inside_a_sphere_the_tool_has_got_to_its_edge(self):
+        """On a 100 mm line blending 20 mm at either end: 82 mm in, inside the
+        end's sphere, counts 80, so back out to 78 is 2 mm back; 5 mm in,
+        inside the start's, counts 20; between them, where it is."""
+        radii = (0.02, 0.02)
+
+        def got(place, holds, radii=radii):
+            return place * 0.1 + trajectory.blend_progress(place, 0.1, holds, radii)
+
+        assert got(0.82, (1.0, 0.0)) == pytest.approx(0.08)
+        assert got(0.78, (1.0, 1.0)) == pytest.approx(0.078)
+        assert got(0.05, (0.0, 1.0)) == pytest.approx(0.02)
+        assert trajectory.blend_progress(0.5, 0.1, (1.0, 1.0), (0.0, 0.0)) == 0.0
+
     def test_each_blend_keeps_its_own_speed_inside_its_own_sphere(self):
         """Inside the sphere at the move's start only: that blend's 0.4 m/s is
         asked for, and the 0.1 m/s of the blend at its end isn't, though the

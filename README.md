@@ -379,7 +379,8 @@ solves it, and each move gets a row listing what went wrong:
 - where a motion blends into the next, the tool outside the blend's radius of the waypoint
   on the waypoint's frame. Within the radius, a line doesn't count as strayed from, nor the
   waypoint as missed, and a line under the move says how close the tool passed it: *Blended
-  within 20.0 mm: passed 3.1 mm from its waypoint*;
+  within 20.0 mm: passed 3.1 mm from its waypoint*. A tool inside it has got as far along
+  the line as its edge, so leaving it backwards is going back;
 - where a motion stops, the tool still moving onto the waypoint's frame or off it, faster
   than 1 mm/s, or turning faster than about half a degree a second. Both are measured
   against the waypoint, so on an object that moves the tool rests on the object. Generate
@@ -467,7 +468,8 @@ needs. Give its motion more frames and optimize again: waypoints are never moved
 is never retimed.
 - A linear move that runs a joint into its limit can't be kept to in any number of frames,
   so it is refused before compiling, naming the move, the joint and the frame. Make it a
-  joint move. A hold on an object that moves the tool where a joint can't follow is refused
+  joint move, or, where the limit is met near its end, blend past that waypoint by enough
+  to take it in: inside the blend the line doesn't hold, so it isn't refused. A hold on an object that moves the tool where a joint can't follow is refused
   the same way, naming the object.
 - It optimizes the job as generated, so after editing the waypoints or motions, Generate
   Motion again first. Generate Motion afterwards replaces it.
