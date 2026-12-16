@@ -2633,6 +2633,9 @@ def _root_scale_animated(rig, root) -> str | None:
         return "driven"
     size = max(abs(float(value)) for value in root.scale)
     now = [float(value) for value in root.scale]
+    # Influence isn't read: the active action plays in full whatever its
+    # influence while no NLA track is below it, and a strip's influence is
+    # used only animated, when it can rise mid-job.
     played = [
         (anim.action, getattr(anim.action_slot, "handle", None), anim.action_blend_type)
     ]
@@ -2665,8 +2668,13 @@ def _root_scale_animated(rig, root) -> str | None:
             and not curve.mute
             and not getattr(curve.group, "mute", False)
         ]
-        unchanged = now if blend == "REPLACE" else [_LEAVES_AS_IS[blend]] * 3
-        if not all(_holds(curve, unchanged[curve.array_index], size) for curve in curves):
+        # Held to Root's own value relative to its size; laid over it, to 0 or
+        # 1, relative to 1 where Root is smaller.
+        if blend == "REPLACE":
+            unchanged, basis = now, size
+        else:
+            unchanged, basis = [_LEAVES_AS_IS[blend]] * 3, max(size, 1.0)
+        if not all(_holds(curve, unchanged[curve.array_index], basis) for curve in curves):
             return f'keyed in "{action.name}"'
     return None
 
@@ -2693,12 +2701,11 @@ _BETWEEN_KEYS = {"CONSTANT", "LINEAR", "BEZIER"}
 def _holds(curve, value_now: float, size: float) -> bool:
     """Whether ``curve`` holds Root's scale at ``value_now``, sign included:
     every key, handle and sample within ROOT_SCALE_TOLERANCE of it, relative
-    to ``size`` or 1, nothing modifying it, and nothing easing between keys."""
+    to ``size``, nothing modifying it, and nothing easing between keys."""
     if len(curve.modifiers):
         return False
     if any(point.interpolation not in _BETWEEN_KEYS for point in curve.keyframe_points[:-1]):
         return False
-    size = max(size, 1.0)
     values = [
         value
         for point in curve.keyframe_points

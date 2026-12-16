@@ -406,12 +406,15 @@ Motion refuse it, naming Root's scale.
 They also refuse a Root whose scale is keyed or driven to change, even or not, since a robot
 keeps one size. That covers the active action, the job's own action, and any NLA strip that
 plays, including one that holds Root at a different size, or flips its sign and so mirrors
-the robot. A keying set that keys Root's scale is fine as long as every key holds Root at the
-scale it has, with constant, linear or Bézier interpolation (elastic and back easing swing
-past their keys). A strip that adds to or multiplies what is below it is fine while it adds 0
-or multiplies by 1. Curves, strips and tracks that
-don't play are ignored: muted ones, or all strips with the NLA off. A soloed track plays even
-when muted, as in Blender.
+the robot. A keying set that keys Root's scale is fine as long as every key, and both
+handles of each Bézier key, hold Root at the scale it has, with constant, linear or Bézier
+interpolation (elastic and back easing swing past their keys). A strip that adds to or
+multiplies what is below it is fine while it adds 0 or multiplies by 1.
+
+What doesn't play is ignored: muted curves, muted strips and tracks, all strips with the NLA
+off. A soloed track plays even when muted, as in
+Blender. The job's own action is the exception: it is read even while its strips don't play,
+since Generate writes to it.
 
 **Check Again** plays it through after you've edited the curves by hand. Once the waypoints
 change, the panel says the check is out of date. On a job Optimize Motion wrote, it also says

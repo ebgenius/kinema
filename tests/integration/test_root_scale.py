@@ -303,3 +303,20 @@ def test_keys_that_dont_change_roots_size_are_taken(
     assert modules("ops.waypoints").uneven_root(arm6) is None
     assert "FINISHED" in bpy.ops.kinema.check_motion()
     assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+
+
+def test_a_small_root_is_held_to_its_own_size(arm6, builder, modules):  # noqa: F811
+    """Root at 0.01 keyed to 0.010005 on x: 0.05% of its size, past
+    ROOT_SCALE_TOLERANCE of it and refused, though well within it of 1."""
+    import bpy
+
+    root, waypoints = arm6.pose.bones[builder.ROOT_BONE], modules("ops.waypoints")
+    _scale_root(arm6, builder, (0.01, 0.01, 0.01))
+    assert waypoints.uneven_root(arm6) is None, "precondition: a small Root is taken"
+    root.keyframe_insert("scale", frame=1)
+    root.scale = (0.010005, 0.01, 0.01)
+    root.keyframe_insert("scale", frame=21)
+    bpy.context.scene.frame_set(1)
+    assert 0.000005 < waypoints.ROOT_SCALE_TOLERANCE * 1.0, "precondition: within it of 1"
+    assert waypoints.uneven_root(arm6).startswith("Root's scale is keyed in")
+
