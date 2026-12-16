@@ -398,6 +398,11 @@ space: moving or scaling the robot's object doesn't change them, as it doesn't c
 a controller reports. A turn is read from the tool's rotation alone, as Trace Tool reads it,
 whatever scale the Root bone has.
 
+Root may be scaled, but the same on every axis: a robot of another size. Scaled more along
+one axis than another, it shears every rotation under it, so the robot isn't rigid and
+neither a line nor a turn means what it says. Generate Motion, Check Again and Optimize
+Motion refuse it, naming Root's scale.
+
 **Check Again** plays it through after you've edited the curves by hand. Once the waypoints
 change, the panel says the check is out of date. On a job Optimize Motion wrote, it also says
 how many frames a move still over a limit needs.

@@ -2560,9 +2560,40 @@ def check_motion(context, rig) -> Outcome:
     return Outcome(True, "WARNING" if flagged or job.notes else "INFO", message, flagged)
 
 
+#: How far apart Root's scale on its three axes may be, as a share of the
+#: largest, and Root still count as scaled the same on each.
+ROOT_SCALE_TOLERANCE = 1e-4
+
+
+def uneven_root(rig) -> str | None:
+    """Why ``rig``'s Root is refused, or None: a Root scaled more along one axis
+    than another shears every rotation under it, so the robot isn't rigid, and
+    neither a line nor a turn means what it says. Scaled the same on each, it
+    is a robot of another size, which is fine."""
+    # The scale whatever the axes, Root's rest turn included.
+    scale = np.linalg.svd(manager.root_pose(rig)[:3, :3], compute_uv=False)
+    if float(scale.max() - scale.min()) <= ROOT_SCALE_TOLERANCE * float(scale.max()):
+        return None
+    # As Root's Scale field shows it, where that is what scales it unevenly.
+    root = rig.pose.bones.get(builder.ROOT_BONE)
+    if root is not None and max(root.scale) - min(root.scale) > ROOT_SCALE_TOLERANCE * max(
+        root.scale
+    ):
+        scale = root.scale
+    shown = ", ".join(f"{float(value):.3g}" for value in scale)
+    return (
+        f"Root is scaled unevenly, ({shown}): a robot is rigid, so scale Root the same "
+        f"on every axis"
+    )
+
+
 def _plan(rig):
     """The rig's job, and None; or None, and why there is none: a warning for an
-    overlap, which only the user can resolve, and an error for the rest."""
+    overlap, which only the user can resolve, and an error for the rest, a Root
+    scaled unevenly included (see :func:`uneven_root`)."""
+    uneven = uneven_root(rig)
+    if uneven:
+        return None, Outcome(False, "ERROR", f"{uneven}. Nothing was generated or checked")
     try:
         return job_plan(rig), None
     except MotionsOverlap as exc:

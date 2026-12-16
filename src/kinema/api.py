@@ -782,7 +782,7 @@ def _report(outcome) -> Report:
 def generate(rig) -> Report:
     """Key ``rig`` through its motions in frame order, and check the job: Generate
     Motion. Refused with why -- motions that overlap, a linear move with no IK
-    target -- it keys nothing.
+    target, a Root scaled more along one axis than another -- it keys nothing.
 
     As Generate Motion does, it first catches the job up, refused or not: a rig
     saved before motions is given them, and a waypoint whose object is gone goes
