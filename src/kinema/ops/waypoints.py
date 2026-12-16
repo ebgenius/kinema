@@ -2565,7 +2565,7 @@ def check_motion(context, rig) -> Outcome:
 ROOT_SCALE_TOLERANCE = 1e-4
 
 
-def uneven_root(rig) -> str | None:
+def uneven_root(rig, evaluate: bool = True) -> str | None:
     """Why ``rig``'s Root is refused, or None: a Root scaled more along one axis
     than another shears every rotation under it, so the robot isn't rigid, and
     neither a line nor a turn means what it says. Scaled the same on each, it
@@ -2573,7 +2573,13 @@ def uneven_root(rig) -> str | None:
 
     Read as it stands, and, where its scale is keyed, on every frame of the
     job, so a Root even here and uneven mid-job is refused too, naming the
-    frame it is most uneven on."""
+    frame it is most uneven on.
+
+    ``evaluate`` brings Root's pose up to date first, for a script that set its
+    scale and runs at once; never from a redraw, which mustn't update the
+    scene, and where the pose is up to date already."""
+    if evaluate:
+        bpy.context.view_layer.update()
     root = rig.pose.bones.get(builder.ROOT_BONE)
     # The scale whatever the axes, Root's rest turn included.
     scale = np.linalg.svd(manager.root_pose(rig)[:3, :3], compute_uv=False)
@@ -2607,7 +2613,8 @@ def _uneven(scale) -> bool:
 
 
 def _uneven_text(scale, frame: int | None) -> str:
-    shown = ", ".join(f"{float(value):.3g}" for value in scale)
+    # Enough figures to show a difference just past ROOT_SCALE_TOLERANCE.
+    shown = ", ".join(f"{float(value):.6g}" for value in scale)
     where = f" on frame {frame}" if frame is not None else ""
     return (
         f"Root is scaled unevenly{where}, ({shown}): a robot is rigid, so scale Root "

@@ -1058,13 +1058,17 @@ def wants_ik(rig) -> bool:
 def check_outdated(rig, scene) -> str:
     """Why the stored Motion Check no longer describes the job, or "" while it does."""
     from ..ops import collision
-    from ..ops.waypoints import job_signature
+    from ..ops.waypoints import job_signature, uneven_root
 
     # A handful of waypoints hashed per redraw, and the objects any are on: about
     # 6 ms for an object keyed on six channels over 1000 frames, little for a
     # few keys. It keeps findings about a job since edited from passing as current.
     if rig.kinema_motion_check_job != job_signature(rig):
         return "The waypoints or motions have changed since this check"
+    # Refused by Check Again, so a check stored before still reads as current.
+    uneven = uneven_root(rig, evaluate=False)
+    if uneven:
+        return uneven
     if not collision.check_measured_this(rig, scene):
         return "The obstacles or capsules have changed since this check"
     # Kept on each linear move's row, as checked: a joint move isn't held to it.

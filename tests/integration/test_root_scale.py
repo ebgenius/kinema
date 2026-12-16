@@ -87,6 +87,46 @@ def test_generate_check_and_optimize_refuse_a_root_scaled_unevenly(
         assert _stored(arm6, modules) == before
 
 
+def test_a_script_is_refused_without_updating_the_scene_first(
+    arm6, builder, modules  # noqa: F811
+):
+    """Root's scale set and the API called at once, no view layer update
+    between: read as set, both ways."""
+    import bpy
+
+    _job(builder, arm6, ROOMY)
+    api, root = modules("api"), arm6.pose.bones[builder.ROOT_BONE]
+    root.scale = (2.0, 1.0, 1.0)
+    report = api.check(arm6)
+    assert not report.done and "Root is scaled unevenly, (2, 1, 1)" in report.message
+    root.scale = (1.0, 1.0, 1.0)
+    assert api.check(arm6).done
+    assert "FINISHED" in bpy.ops.kinema.generate_motion()
+
+
+def test_a_scale_just_past_the_tolerance_is_shown_as_it_is(
+    arm6, builder, modules  # noqa: F811
+):
+    _scale_root(arm6, builder, (1.0002, 1.0, 1.0))
+    assert "(1.0002, 1, 1)" in modules("ops.waypoints").uneven_root(arm6)
+    _scale_root(arm6, builder, (1.00005, 1.0, 1.0))
+    assert modules("ops.waypoints").uneven_root(arm6) is None
+
+
+def test_the_panel_marks_a_check_outdated_once_root_is_uneven(
+    arm6, builder, modules  # noqa: F811
+):
+    import bpy
+
+    panel = modules("ui.panel")
+    _job(builder, arm6, ROOMY)
+    assert panel.check_outdated(arm6, bpy.context.scene) == "", "precondition: current"
+    _scale_root(arm6, builder, (2.0, 1.0, 1.0))
+    assert panel.check_outdated(arm6, bpy.context.scene).startswith(
+        "Root is scaled unevenly, (2, 1, 1)"
+    )
+
+
 def test_a_root_keyed_uneven_during_the_job_is_refused(arm6, builder, modules):  # noqa: F811
     """Even on the frame it's generated from, and keyed to (2, 1, 1) by B's
     frame: refused, naming the frame it is most uneven on."""
