@@ -106,6 +106,8 @@ class Move:
     frame_start: int
     frame_end: int
     move: str = waypoints.MOVE_JOINT
+    blend: float = 0.0
+    stop: bool = False
 
 
 POSES = [Pose("h", "home"), Pose("a", "approach"), Pose("p", "pick")]
@@ -177,6 +179,55 @@ class TestPlan:
         assert _laid([Move("wait", "h", "h", 1, 10)]) == [
             ("wait", "home", "home", 1, 10, waypoints.MADE_MOTION)
         ]
+
+
+#: Each waypoint by uid, a metre further along than the one before.
+PLACES = {"h": 0.0, "a": 1.0, "p": 2.0}
+
+
+def _blends(motions, places=PLACES):
+    spans = waypoints.plan(motions, POSES).spans
+    return waypoints.blends(
+        spans, lambda span: abs(places[span.end.uid] - places[span.start.uid])
+    )
+
+
+class TestBlends:
+    def test_a_motion_blends_into_the_next_by_its_radius(self):
+        motions = [Move("in", "h", "a", 1, 20, blend=0.05), Move("on", "a", "p", 20, 40)]
+        assert _blends(motions) == [0.05, 0.0]
+
+    def test_the_plan_carries_a_motion_s_blend_and_stop(self):
+        motions = [Move("in", "h", "a", 1, 20, blend=0.05, stop=True)]
+        span = waypoints.plan(motions, POSES).spans[0]
+        assert (span.blend, span.stop) == (0.05, True)
+
+    def test_a_blend_is_held_to_half_the_shorter_motion(self):
+        places = {"h": 0.0, "a": 1.0, "p": 1.2}
+        motions = [Move("in", "h", "a", 1, 20, blend=0.5), Move("on", "a", "p", 20, 40)]
+        assert _blends(motions, places) == [pytest.approx(0.1), 0.0]
+
+    def test_no_blend_at_the_job_s_last_waypoint(self):
+        assert _blends([Move("in", "h", "a", 1, 20, blend=0.05)]) == [0.0]
+
+    def test_no_blend_before_a_hold(self):
+        motions = [Move("in", "h", "a", 1, 20, blend=0.05), Move("on", "a", "p", 30, 40)]
+        assert _blends(motions) == [0.0, 0.0, 0.0]
+
+    def test_no_blend_before_a_joint_move_added_across_a_gap(self):
+        motions = [Move("in", "h", "a", 1, 20, blend=0.05), Move("on", "p", "h", 30, 40)]
+        assert _blends(motions) == [0.0, 0.0, 0.0]
+
+    def test_a_stop_doesn_t_blend(self):
+        motions = [
+            Move("in", "h", "a", 1, 20, blend=0.05, stop=True), Move("on", "a", "p", 20, 40),
+        ]
+        assert _blends(motions) == [0.0, 0.0]
+
+    def test_no_blend_into_a_pause(self):
+        """A motion from a waypoint to itself has no length to blend along."""
+        motions = [Move("in", "h", "a", 1, 20, blend=0.05), Move("wait", "a", "a", 20, 40)]
+        assert _blends(motions) == [0.0, 0.0]
 
 
 def _bridge(frames=10):

@@ -176,7 +176,8 @@ def prepare(context, rig) -> Job:
     signature = wp.job_signature(rig)
     if not rig.kinema_generated_job:
         raise Refused("Generate Motion first: there's no job to optimize yet")
-    if rig.kinema_generated_job != signature:
+    # A blend or a stop changed since needs no keys of Generate Motion's.
+    if rig.kinema_generated_job != wp.job_signature(rig, blending=False):
         raise Refused(
             "The waypoints or motions have changed since the job was generated: "
             "Generate Motion again, then optimize"
@@ -533,7 +534,9 @@ def assemble(
             # that moves, where it has it on each frame.
             for frame in range(span.start_frame + 1, span.end_frame):
                 aim(frame, wp.pose_of(span.start, placement, frame))
-        elif span.move == MOVE_LINEAR and _line_length(span, placement) < trajectory.SHORTEST_LINE:
+        elif span.move == MOVE_LINEAR and (
+            wp.span_length(span, placement) < trajectory.SHORTEST_LINE
+        ):
             # A turn in place, or near enough: no line to read the tool's place
             # off, so it keeps Generate Motion's pace, aimed where that has it.
             for frame in range(span.start_frame + 1, span.end_frame):
@@ -571,6 +574,60 @@ def assemble(
                 if frame < span.end_frame:
                     line_weight[row] = 1.0
 
+    zone_centre, zone_radius, zone_weight = np.zeros((count, 3)), np.zeros(count), np.zeros(count)
+    gate_centre, gate_radius, keep = np.zeros((count, 2, 3)), np.zeros((count, 2)), np.zeros(count)
+    played_tool = {sample.frame: np.array(sample.tool, dtype=float)[:3, 3] for sample in samples}
+    for index, (span, radius) in enumerate(zip(plan, wp.blend_radii(plan, placement), strict=True)):
+        if span.stop:
+            # At rest on its waypoint: there on the frames either side too, so
+            # the steps onto it and off it go nowhere. Not on the moves' other
+            # ends; after the job's last frame, the robot stands still anyway.
+            further = plan[index + 1].end_frame if index + 1 < len(plan) else span.end_frame
+            for frame in (span.end_frame - 1, span.end_frame + 1):
+                if span.start_frame < frame < further:
+                    aim(frame, wp.pose_of(span.end, placement, frame))
+                    line_weight[frame - first] = 0.0
+        if radius <= 0.0:
+            continue
+        # Blending into the next motion: on its frame the tool is anywhere
+        # within the radius of the waypoint, its joints not held to the
+        # waypoint's. On the moves either side, wherever the tool is within the
+        # radius, a line doesn't hold it, nor does going back along it count,
+        # but it keeps at least the slower move's mean speed, under the TCP
+        # limit: it cuts the corner instead of slowing for it.
+        after = plan[index + 1]
+
+        def centre(frame, waypoint=span.end):
+            return np.array(wp.pose_of(waypoint, placement, frame), dtype=float)
+
+        row = span.end_frame - first
+        zone_centre[row] = (to_solver @ centre(span.end_frame))[:3, 3]
+        zone_radius[row], zone_weight[row], weight[row] = radius, 1.0, 0.0
+        prior_weight[row, moving] = trajectory.JOB_WEIGHT
+        kept = min(
+            wp.span_length(span, placement) / (span.frames * dt),
+            wp.span_length(after, placement) / (after.frames * dt),
+            _tcp_speed_limit(rig),
+        )
+        for move, which in ((span, 1), (after, 0)):
+            for frame in range(move.start_frame + 1, move.end_frame + 1):
+                gate_centre[frame - first, which] = (to_solver @ centre(frame))[:3, 3]
+                gate_radius[frame - first, which] = radius
+                keep[frame - first] = kept
+        # Its acceleration kept down where Generate Motion has the tool within
+        # the radius, and a little either side.
+        low = high = span.end_frame
+        while low - 1 > span.start_frame and np.linalg.norm(
+            played_tool[low - 1] - centre(low - 1)[:3, 3]
+        ) <= radius:
+            low -= 1
+        while high + 1 < after.end_frame and np.linalg.norm(
+            played_tool[high + 1] - centre(high + 1)[:3, 3]
+        ) <= radius:
+            high += 1
+        around = trajectory.CORNER_FRAMES
+        corner[max(low - around - first, 0) : high + around - first + 1] = 1.0
+
     # The limits the Motion Check measures against: the bones'.
     speed = np.full(dof, trajectory.UNLIMITED)
     acceleration = np.full(dof, trajectory.UNLIMITED)
@@ -607,22 +664,15 @@ def assemble(
             correction=np.array(correction, dtype=float),
             speed_limit=_tcp_speed_limit(rig),
             measure=np.linalg.inv(to_solver)[:3, :3],
+            zone_centre=zone_centre,
+            zone_radius=zone_radius,
+            zone_weight=zone_weight,
+            gate_centre=gate_centre,
+            gate_radius=gate_radius,
+            keep=keep,
         ),
     )
     return problem, free
-
-
-def _line_length(span, placement) -> float:
-    """How long a linear move's line is, at its shortest over its frames."""
-    return min(
-        float(
-            np.linalg.norm(
-                np.array(wp.pose_of(span.end, placement, frame), dtype=float)[:3, 3]
-                - np.array(wp.pose_of(span.start, placement, frame), dtype=float)[:3, 3]
-            )
-        )
-        for frame in range(span.start_frame, span.end_frame + 1)
-    )
 
 
 def _tcp_speed_limit(rig) -> float:

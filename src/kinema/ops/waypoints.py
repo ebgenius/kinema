@@ -97,6 +97,7 @@ from ..rig.waypoints import (
     MotionsOverlap,
     Plan,
     WaypointError,
+    blends,
     clashes,
     push_back_timed,
     spans,
@@ -319,6 +320,24 @@ class KinemaMotion(PropertyGroup):
     )
     duration: IntProperty(
         name="Frames", description="How many frames the move takes", get=_duration
+    )
+    blend: FloatProperty(
+        name="Blend",
+        description=(
+            "How close Optimize Motion has to bring the tool to the end waypoint: "
+            "inside this radius it cuts the corner into the next motion instead of "
+            "slowing for it. 0 meets the waypoint exactly. Held to half the shorter "
+            "of the two motions; none at the job's end, or before a hold or a gap"
+        ),
+        default=0.0, min=0.0, soft_max=0.5, unit="LENGTH",
+    )
+    stop: BoolProperty(
+        name="Stop",
+        description=(
+            "Optimize Motion brings the tool to rest on the end waypoint, and the "
+            "next motion sets off from there"
+        ),
+        default=False,
     )
     #: The frames this motion's NLA strip was laid out at, which are the frames
     #: of the job's action it shows: how a strip moved in the NLA editor is told
@@ -857,18 +876,30 @@ def delete_waypoint(rig, index: int) -> Outcome:
 
 
 def new_motion(
-    rig, start, end, frame_start: int, frame_end: int, move: str = MOVE_JOINT, name: str = ""
+    rig, start, end, frame_start: int, frame_end: int, move: str = MOVE_JOINT, name: str = "",
+    blend: float | None = None, stop: bool = False,
 ):
     """A motion on ``rig`` from waypoint ``start`` to ``end`` over those frames, named
-    ``name`` or after the waypoint it ends at; made the active one."""
+    ``name`` or after the waypoint it ends at; made the active one. Its blend
+    radius is ``blend``, or the preferences' Blend Radius."""
     motion = rig.kinema_motions.add()
     motion.name = name or end.name
     motion.start, motion.end = start.uid, end.uid
     motion.move = move
+    motion.blend = default_blend() if blend is None else max(float(blend), 0.0)
+    motion.stop = bool(stop)
     motion.frame_start, motion.frame_end = int(frame_start), int(frame_end)
     rig.kinema_active_motion = len(rig.kinema_motions) - 1
     rig.kinema_unconverted = ""
     return motion
+
+
+def default_blend() -> float:
+    """The blend radius a new motion starts with: the preferences', or 0."""
+    from ..prefs import get_prefs
+
+    preferences = get_prefs()
+    return max(float(getattr(preferences, "blend_radius", 0.0) or 0.0), 0.0)
 
 
 def delete_motion(rig, index: int) -> Outcome:
@@ -1396,7 +1427,7 @@ def generate_job(context, rig) -> Outcome:
     rig.kinema_generated_range = owned
     # What was generated, so Optimize Motion can tell when the keys no
     # longer follow the waypoints.
-    rig.kinema_generated_job = job_signature(rig)
+    rig.kinema_generated_job = job_signature(rig, blending=False)
     rig.kinema_optimized_job = ""
     context.scene.frame_set(original)
     checks = check_job(context, rig, plan, placement=placement)
@@ -2124,6 +2155,10 @@ class KinemaMoveCheck(PropertyGroup):
     tool_turn_accel_start: FloatProperty(name="Tool Turning Acceleration at Start", default=-1.0)
     tool_turn_accel_end: FloatProperty(name="Tool Turning Acceleration at End", default=-1.0)
     tool_speed_limit: FloatProperty(name="TCP Speed Limit", unit="VELOCITY")
+    blend: FloatProperty(name="Blend", unit="LENGTH")
+    passed: FloatProperty(name="Passed Its Waypoint", default=-1.0, unit="LENGTH")
+    stop_speed: FloatProperty(name="Speed at Its Stop", default=-1.0, unit="VELOCITY")
+    stop_turn_speed: FloatProperty(name="Turning Speed at Its Stop", default=-1.0)
 
 
 def check_job(
@@ -2148,23 +2183,57 @@ def check_job(
     fps = scene_fps(context.scene)
     capsules = tuple(collision_ops.capsules_of(rig))
     tool_speed_limit = float(getattr(rig, "kinema_tcp_speed_limit", 0.0))
-    return [
-        motion_check.check_move(
-            span.label,
-            keyed_as(span, placement),
-            span.start_frame,
-            span.end_frame,
-            np.array(pose_of(span.start, placement, span.start_frame), dtype=float),
-            np.array(pose_of(span.end, placement, span.end_frame), dtype=float),
-            samples,
-            joints,
-            fps,
-            capsules,
-            along=_along(span, placement),
-            tool_speed_limit=tool_speed_limit,
+    radii = blend_radii(plan, placement)
+    checks = []
+    for index, span in enumerate(plan):
+        passing = None
+        if radii[index] > 0.0:
+            # Its blend is on its own frames and the next move's.
+            passing = {
+                frame: np.array(pose_of(span.end, placement, frame), dtype=float)[:3, 3]
+                for frame in range(span.start_frame, plan[index + 1].end_frame + 1)
+            }
+        checks.append(
+            motion_check.check_move(
+                span.label,
+                keyed_as(span, placement),
+                span.start_frame,
+                span.end_frame,
+                np.array(pose_of(span.start, placement, span.start_frame), dtype=float),
+                np.array(pose_of(span.end, placement, span.end_frame), dtype=float),
+                samples,
+                joints,
+                fps,
+                capsules,
+                along=_along(span, placement),
+                tool_speed_limit=tool_speed_limit,
+                blend_start=radii[index - 1] if index else 0.0,
+                blend_end=radii[index],
+                passing=passing,
+                stop=span.stop,
+            )
         )
-        for span in plan
-    ]
+    return checks
+
+
+def span_length(span, placement=None) -> float:
+    """How far apart a span's waypoints are, metres: at the nearest over its
+    frames, where they are on an object that moves."""
+    return min(
+        float(
+            np.linalg.norm(
+                np.array(pose_of(span.end, placement, frame), dtype=float)[:3, 3]
+                - np.array(pose_of(span.start, placement, frame), dtype=float)[:3, 3]
+            )
+        )
+        for frame in range(span.start_frame, span.end_frame + 1)
+    )
+
+
+def blend_radii(plan, placement=None) -> list[float]:
+    """How far each span of ``plan`` blends past its end waypoint, metres: see
+    ``rig/waypoints.blends``."""
+    return blends(plan, lambda span: span_length(span, placement))
 
 
 def _along(span, placement):
@@ -2341,16 +2410,19 @@ def store_check(rig, checks) -> int:
     return sum(1 for check in checks or () if motion_check.problems(check))
 
 
-def job_signature(rig) -> str:
+def job_signature(rig, blending: bool = True) -> str:
     """A fingerprint of the job as it stands: its motions, and the waypoints' poses.
 
-    Each motion's name, waypoints, move and frames; each waypoint's name, pose
-    and joints. Stored with a motion check and compared by the panel, so
-    findings about a job that has since been edited are marked as such instead
-    of being shown as current. The keys are not in it -- editing a curve by
-    hand is only caught by Check Again -- but everything Generate Motion reads
-    is. A rig saved before motions, not converted yet, is fingerprinted as that
-    version did it: :func:`_signature_before_motions`.
+    Each motion's name, waypoints, move and frames, and its blend and stop
+    unless ``blending`` is False; each waypoint's name, pose and joints.
+    Without blending, it's what Generate Motion reads, which keys neither:
+    stored with what it generated, so a blend changed since needs no Generate
+    Motion again. With it, stored with a motion check and compared by the
+    panel, so findings about a job that has since been edited are marked as
+    such instead of being shown as current. The keys are not in it -- editing
+    a curve by hand is only caught by Check Again. A rig saved before motions,
+    not converted yet, is fingerprinted as that version did it:
+    :func:`_signature_before_motions`.
     """
     if rig.kinema_job_version < JOB_VERSION:
         return _signature_before_motions(rig)
@@ -2383,10 +2455,12 @@ def job_signature(rig) -> str:
         # base, a waypoint goes with the robot wherever that is.
         parts.append(("robot", references.fingerprint(rig)))
     for motion in sorted(rig.kinema_motions, key=lambda m: int(m.frame_start)):
-        parts.append(
-            (motion.name, motion.start, motion.end, motion.move,
-             int(motion.frame_start), int(motion.frame_end))
-        )
+        part = (motion.name, motion.start, motion.end, motion.move,
+                int(motion.frame_start), int(motion.frame_end))
+        if blending and (motion.blend > 0.0 or motion.stop):
+            # Only then, so a job with neither keeps the fingerprint it had.
+            part += (round(float(motion.blend), 6), bool(motion.stop))
+        parts.append(part)
     return hashlib.sha1(repr(parts).encode("utf-8")).hexdigest()
 
 

@@ -25,9 +25,9 @@ dataclass frozen Waypoint(name: 'str', values: 'np.ndarray', pose: 'np.ndarray',
 def waypoints(rig) -> 'list[Waypoint]'
 def add_waypoint(rig, name: 'str | None' = None, values=None, reference=None) -> 'Waypoint'
 def remove_waypoint(rig, name: 'str') -> 'None'
-dataclass frozen eq Motion(name: 'str', start: 'str', end: 'str', move: 'str', frame_start: 'int', frame_end: 'int') -> None
+dataclass frozen eq Motion(name: 'str', start: 'str', end: 'str', move: 'str', frame_start: 'int', frame_end: 'int', blend: 'float' = 0.0, stop: 'bool' = False) -> None
 def motions(rig) -> 'list[Motion]'
-def add_motion(rig, start: 'str', end: 'str', frame_start: 'int', frame_end: 'int', move: 'str' = 'JOINT', name: 'str | None' = None) -> 'Motion'
+def add_motion(rig, start: 'str', end: 'str', frame_start: 'int', frame_end: 'int', move: 'str' = 'JOINT', name: 'str | None' = None, blend: 'float | None' = None, stop: 'bool' = False) -> 'Motion'
 def remove_motion(rig, name: 'str') -> 'None'
 def add_ik_target(rig) -> 'None'
 dataclass frozen eq Report(done: 'bool', level: 'str', message: 'str', flagged: 'int') -> None

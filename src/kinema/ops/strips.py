@@ -866,7 +866,7 @@ def _as_generated(rig) -> bool:
     from .waypoints import job_signature
 
     stored = getattr(rig, "kinema_generated_job", "")
-    return bool(stored) and stored == job_signature(rig)
+    return bool(stored) and stored == job_signature(rig, blending=False)
 
 
 def _has_laid(motion) -> bool:
