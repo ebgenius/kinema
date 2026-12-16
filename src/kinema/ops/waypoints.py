@@ -2618,9 +2618,11 @@ def _root_scale_animated(rig, root) -> str | None:
     curve there can give Root's scale -- keys, handles, samples -- must be what
     Root has now on that axis, sign included: a strip holding Root at another
     size changes it mid-job as surely as keys that ramp, and one flipping its
-    sign mirrors the robot. A muted curve, strip or
-    track plays nothing, so it is passed over; keys that hold Root at its size,
-    as a whole keying set leaves, are taken."""
+    sign mirrors the robot. Laid over what's below rather than replacing it,
+    a curve must instead hold what leaves Root as it is: 0 added or taken
+    away, 1 multiplied or combined. A muted curve, strip or track plays
+    nothing, so it is passed over; keys that hold Root at its size, as a whole
+    keying set leaves, are taken."""
     from .ik import _iter_fcurve_containers
 
     anim = rig.animation_data
@@ -2631,22 +2633,28 @@ def _root_scale_animated(rig, root) -> str | None:
         return "driven"
     size = max(abs(float(value)) for value in root.scale)
     now = [float(value) for value in root.scale]
-    played = [(anim.action, getattr(anim.action_slot, "handle", None))]
+    played = [
+        (anim.action, getattr(anim.action_slot, "handle", None), anim.action_blend_type)
+    ]
     job = getattr(rig, "kinema_job_action", None)
     if job is not None:
         # Read whether its strips play or not: Generate writes to it regardless.
-        played.append((job, getattr(strips._slot(rig), "handle", None)))
+        played.append((job, getattr(strips._slot(rig), "handle", None), "REPLACE"))
     played += [
-        (strip.action, getattr(getattr(strip, "action_slot", None), "handle", None))
+        (
+            strip.action,
+            getattr(getattr(strip, "action_slot", None), "handle", None),
+            strip.blend_type,
+        )
         for track in _played_tracks(anim)
         for strip in track.strips
         if not strip.mute
     ]
     seen = set()
-    for action, handle in played:
-        if action is None or (action.name, handle) in seen:
+    for action, handle, blend in played:
+        if action is None or (action.name, handle, blend) in seen:
             continue
-        seen.add((action.name, handle))
+        seen.add((action.name, handle, blend))
         if getattr(action, "layers", None) and handle is None:
             continue  # A slotted action with no slot animates nothing here.
         curves = [
@@ -2657,7 +2665,8 @@ def _root_scale_animated(rig, root) -> str | None:
             and not curve.mute
             and not getattr(curve.group, "mute", False)
         ]
-        if not all(_holds(curve, now[curve.array_index], size) for curve in curves):
+        unchanged = now if blend == "REPLACE" else [_LEAVES_AS_IS[blend]] * 3
+        if not all(_holds(curve, unchanged[curve.array_index], size) for curve in curves):
             return f'keyed in "{action.name}"'
     return None
 
@@ -2673,12 +2682,23 @@ def _played_tracks(anim) -> list:
     return [track for track in tracks if not track.mute]
 
 
+# What a curve laid over Root's scale holds to leave it as it is, by blend.
+_LEAVES_AS_IS = {"ADD": 0.0, "SUBTRACT": 0.0, "MULTIPLY": 1.0, "COMBINE": 1.0}
+
+# Interpolations that stay between their keys: elastic and back easing swing
+# past them, even between keys and handles all at one value.
+_BETWEEN_KEYS = {"CONSTANT", "LINEAR", "BEZIER"}
+
+
 def _holds(curve, value_now: float, size: float) -> bool:
     """Whether ``curve`` holds Root's scale at ``value_now``, sign included:
-    every key, handle and sample within ROOT_SCALE_TOLERANCE of ``size`` of
-    it, and nothing modifying it."""
+    every key, handle and sample within ROOT_SCALE_TOLERANCE of it, relative
+    to ``size`` or 1, nothing modifying it, and nothing easing between keys."""
     if len(curve.modifiers):
         return False
+    if any(point.interpolation not in _BETWEEN_KEYS for point in curve.keyframe_points[:-1]):
+        return False
+    size = max(size, 1.0)
     values = [
         value
         for point in curve.keyframe_points

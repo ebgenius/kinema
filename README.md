@@ -407,7 +407,9 @@ They also refuse a Root whose scale is keyed or driven to change, even or not, s
 keeps one size. That covers the active action, the job's own action, and any NLA strip that
 plays, including one that holds Root at a different size, or flips its sign and so mirrors
 the robot. A keying set that keys Root's scale is fine as long as every key holds Root at the
-scale it has. Curves, strips and tracks that
+scale it has, with constant, linear or Bézier interpolation (elastic and back easing swing
+past their keys). A strip that adds to or multiplies what is below it is fine while it adds 0
+or multiplies by 1. Curves, strips and tracks that
 don't play are ignored: muted ones, or all strips with the NLA off. A soloed track plays even
 when muted, as in Blender.
 

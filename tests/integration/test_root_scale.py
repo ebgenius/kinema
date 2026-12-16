@@ -145,7 +145,19 @@ GROWING = [(ROOMY[0], (1.0, 1.0, 1.0)), (ROOMY[1], (2.0, 1.0, 1.0))]
 BIGGER = [(ROOMY[1], (2.0, 2.0, 2.0)), (ROOMY[1] + 10, (2.0, 2.0, 2.0))]
 # Root's size, mirrored: the robot turned inside out.
 MIRRORED = [(ROOMY[1], (-1.0, -1.0, -1.0)), (ROOMY[1] + 10, (-1.0, -1.0, -1.0))]
-STRIPS = {"a strip of another size": BIGGER, "a strip mirroring Root": MIRRORED}
+# Held at 1, or at 0: Root's size, but added to it, 1 is not what it is.
+ONE = [(ROOMY[1], (1.0, 1.0, 1.0)), (ROOMY[1] + 10, (1.0, 1.0, 1.0))]
+NOUGHT = [(ROOMY[1], (0.0, 0.0, 0.0)), (ROOMY[1] + 10, (0.0, 0.0, 0.0))]
+STRIPS = {
+    "a strip of another size": BIGGER,
+    "a strip mirroring Root": MIRRORED,
+    "an ADD strip holding 1": ONE,
+    "an ADD strip adding nothing": NOUGHT,
+}
+# Strips starting on B: before them nothing plays Root back, so it stays as left.
+BEFORE_THEM = ("a strip of another size", "a strip mirroring Root", "an ADD strip holding 1")
+# Root's x on B's frame, where it isn't the keys' own value.
+ON_B = {"an ADD strip holding 1": 2.0, "an ADD strip adding nothing": 1.0, "elastic keys": 1.0}
 
 
 def _keyed(where, rig, builder, modules, monkeypatch):  # noqa: F811
@@ -157,7 +169,7 @@ def _keyed(where, rig, builder, modules, monkeypatch):  # noqa: F811
         monkeypatch.setattr(modules("prefs").get_prefs(), "job_as_strips", True)
     _job(builder, rig, ROOMY)
     root, anim = rig.pose.bones[builder.ROOT_BONE], rig.animation_data
-    if where in ("the active action", "sampled keys"):
+    if where in ("the active action", "sampled keys", "elastic keys"):
         action, slot = anim.action, anim.action_slot
     elif where.startswith("the job's strips"):
         assert modules("ops.strips").laid_out(rig), "precondition: laid out as strips"
@@ -166,7 +178,17 @@ def _keyed(where, rig, builder, modules, monkeypatch):  # noqa: F811
         action = bpy.data.actions.new("Grow")
         slot = action.slots.new("OBJECT", rig.name)
     keys = STRIPS.get(where, GROWING)
+    if where == "elastic keys":
+        keys = [(ROOMY[0], (1.0, 1.0, 1.0)), (ROOMY[1], (1.0, 1.0, 1.0))]
     bag = _key_scale(action, slot, root, keys)
+    if where == "elastic keys":
+        for curve in bag.fcurves:
+            if curve.data_path.endswith(".scale") and curve.array_index == 0:
+                point = curve.keyframe_points[0]
+                point.interpolation, point.easing = "ELASTIC", "EASE_OUT"
+                point.amplitude, point.period = 1.0, 0.0
+        bpy.context.scene.frame_set((ROOMY[0] + ROOMY[1]) // 2)
+        assert abs(root.scale[0] - 1.0) > 0.01, "precondition: it swings between its keys"
     if where == "sampled keys":
         for curve in bag.fcurves:
             if curve.data_path.endswith(".scale"):
@@ -179,18 +201,20 @@ def _keyed(where, rig, builder, modules, monkeypatch):  # noqa: F811
         strip = track.strips.new("Grow", start, action)
         strip.action_slot = slot
         strip.extrapolation = "NOTHING"
+        if where.startswith("an ADD strip"):
+            strip.blend_type = "ADD"
         if where == "a muted track soloed":
             track.mute = True
             track.is_solo = True
     bpy.context.scene.frame_set(ROOMY[1])
-    on_b = dict(keys).get(ROOMY[1])
-    assert tuple(root.scale)[0] == pytest.approx(on_b[0], abs=0.01), "precondition: the keys play"
+    on_b = ON_B.get(where, dict(keys)[ROOMY[1]][0])
+    assert root.scale[0] == pytest.approx(on_b, abs=0.01), "precondition: the keys play"
     if where == "the job's strips, muted":
         # As Play Before Optimize leaves them: Generate writes to them all the same.
         for track in modules("ops.strips")._job_tracks(rig):
             track.mute = True
     bpy.context.scene.frame_set(ROOMY[0])
-    if where in ("the job's strips, muted", *STRIPS):
+    if where in ("the job's strips, muted", *BEFORE_THEM):
         root.scale = (1.0, 1.0, 1.0)  # Nothing plays it back here, so it stays as left.
     assert tuple(root.scale) == (1.0, 1.0, 1.0), "precondition: even where it starts"
     return action
@@ -199,6 +223,7 @@ def _keyed(where, rig, builder, modules, monkeypatch):  # noqa: F811
 REFUSED = [
     "the active action", "the job's strips", "the job's strips, muted", "another track",
     "a strip of another size", "a strip mirroring Root", "sampled keys", "a muted track soloed",
+    "an ADD strip holding 1", "elastic keys",
 ]
 
 
@@ -232,7 +257,7 @@ def test_a_driven_root_scale_is_refused(arm6, builder, modules):  # noqa: F811
 
 TAKEN = [
     "muted curves", "a muted track", "a muted strip", "the NLA off", "a muted driver",
-    "one size kept",
+    "one size kept", "an ADD strip adding nothing",
 ]
 
 
@@ -255,6 +280,8 @@ def test_keys_that_dont_change_roots_size_are_taken(
             curve = root.driver_add("scale", 0)
             curve.driver.expression = "2.0"
             curve.mute = True
+    elif how in STRIPS:
+        _keyed(how, arm6, builder, modules, monkeypatch)
     else:
         action = _keyed(
             "the active action" if how == "muted curves" else "another track",
