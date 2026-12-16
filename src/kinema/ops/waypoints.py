@@ -2636,28 +2636,31 @@ def _root_scale_animated(rig, root) -> str | None:
     # Influence isn't read: the active action plays in full whatever its
     # influence while no NLA track is below it, and a strip's influence is
     # used only animated, when it can rise mid-job.
-    played = [
-        (anim.action, getattr(anim.action_slot, "handle", None), anim.action_blend_type)
-    ]
+    # Played straight, with no NLA below it, the active action replaces
+    # whatever its blend says. Strips carry their modifiers along.
+    direct = not anim.use_nla or not len(anim.nla_tracks)
+    active_blend = "REPLACE" if direct else anim.action_blend_type
+    played = [(anim.action, getattr(anim.action_slot, "handle", None), active_blend, False)]
     job = getattr(rig, "kinema_job_action", None)
     if job is not None:
         # Read whether its strips play or not: Generate writes to it regardless.
-        played.append((job, getattr(strips._slot(rig), "handle", None), "REPLACE"))
+        played.append((job, getattr(strips._slot(rig), "handle", None), "REPLACE", False))
     played += [
         (
             strip.action,
             getattr(getattr(strip, "action_slot", None), "handle", None),
             strip.blend_type,
+            _strip_modified(strip),
         )
         for track in _played_tracks(anim)
         for strip in track.strips
         if not strip.mute
     ]
     seen = set()
-    for action, handle, blend in played:
-        if action is None or (action.name, handle, blend) in seen:
+    for action, handle, blend, modified in played:
+        if action is None or (action.name, handle, blend, modified) in seen:
             continue
-        seen.add((action.name, handle, blend))
+        seen.add((action.name, handle, blend, modified))
         if getattr(action, "layers", None) and handle is None:
             continue  # A slotted action with no slot animates nothing here.
         curves = [
@@ -2668,15 +2671,25 @@ def _root_scale_animated(rig, root) -> str | None:
             and not curve.mute
             and not getattr(curve.group, "mute", False)
         ]
-        # Held to Root's own value relative to its size; laid over it, to 0 or
-        # 1, relative to 1 where Root is smaller.
+        # Held to Root's own value, or added to it, relative to Root's size; a
+        # factor it's multiplied by has no size, so relative to 1.
         if blend == "REPLACE":
             unchanged, basis = now, size
+        elif blend in ("ADD", "SUBTRACT"):
+            unchanged, basis = [0.0] * 3, size
         else:
-            unchanged, basis = [_LEAVES_AS_IS[blend]] * 3, max(size, 1.0)
+            unchanged, basis = [_LEAVES_AS_IS[blend]] * 3, 1.0
+        # A strip's own modifiers reshape every curve in it after the keys.
+        if curves and modified:
+            return f'keyed in "{action.name}"'
         if not all(_holds(curve, unchanged[curve.array_index], basis) for curve in curves):
             return f'keyed in "{action.name}"'
     return None
+
+
+def _strip_modified(strip) -> bool:
+    """Whether ``strip`` has modifiers of its own, reshaping every curve in it."""
+    return bool(len(strip.modifiers))
 
 
 def _played_tracks(anim) -> list:

@@ -320,3 +320,79 @@ def test_a_small_root_is_held_to_its_own_size(arm6, builder, modules):  # noqa: 
     assert 0.000005 < waypoints.ROOT_SCALE_TOLERANCE * 1.0, "precondition: within it of 1"
     assert waypoints.uneven_root(arm6).startswith("Root's scale is keyed in")
 
+
+
+def _strip_from(rig, root, held, blend, start=21, extrapolation="NOTHING"):
+    """A strip, on a track of its own, holding Root's scale at ``held`` on
+    every axis from frame ``start``, blended by ``blend``; nothing before."""
+    import bpy
+
+    action = bpy.data.actions.new("Held")
+    slot = action.slots.new("OBJECT", rig.name)
+    _key_scale(action, slot, root, [(1, (held,) * 3), (11, (held,) * 3)])
+    anim = rig.animation_data or rig.animation_data_create()
+    strip = anim.nla_tracks.new().strips.new("Held", start, action)
+    strip.action_slot, strip.blend_type, strip.extrapolation = slot, blend, extrapolation
+    return strip
+
+
+def _played_on(root, frame, scale):
+    import bpy
+
+    bpy.context.scene.frame_set(frame)
+    played = tuple(root.scale)
+    root.scale = scale  # Nothing plays it back before the strip, so it stays as left.
+    bpy.context.scene.frame_set(1)
+    return played
+
+
+@pytest.mark.parametrize(
+    "size, blend, held",
+    [(100.0, "MULTIPLY", 1.005), (0.01, "ADD", 0.00009)],
+    ids=["a factor on a large Root", "an amount on a small Root"],
+)
+def test_what_a_strip_lays_over_root_is_held_to_its_measure(
+    arm6, builder, modules, size, blend, held  # noqa: F811
+):
+    """A factor has no size, so it's held to 1 within ROOT_SCALE_TOLERANCE;
+    an amount added is held to 0 within it of Root's size. Each here is
+    within it of max(size, 1), and changes Root by 0.5% or 0.9%. Root's size
+    comes from a strip below: the NLA owns the channel once a strip keys it."""
+    root, waypoints = arm6.pose.bones[builder.ROOT_BONE], modules("ops.waypoints")
+    _strip_from(arm6, root, size, "REPLACE", start=1, extrapolation="HOLD")
+    strip = _strip_from(arm6, root, held, blend)
+    played = _played_on(root, 21, (size,) * 3)
+    assert abs(played[0] - size) / size > 0.004, "precondition: the strip changes Root"
+    assert tuple(root.scale) == pytest.approx((size,) * 3), "precondition: Root where it starts"
+    says = f'Root\'s scale is keyed in "{strip.action.name}"'
+    assert waypoints.uneven_root(arm6).startswith(says)
+
+
+def test_a_strip_with_modifiers_of_its_own_is_refused(
+    arm6, builder, modules, monkeypatch  # noqa: F811
+):
+    """Adding 0 on its keys, and reshaped by a modifier of its own. Blender
+    makes a strip's modifiers only from an NLA editor -- NlaStrip.modifiers
+    has no new() -- so the strip is said to have one."""
+    root, waypoints = arm6.pose.bones[builder.ROOT_BONE], modules("ops.waypoints")
+    strip = _strip_from(arm6, root, 0.0, "ADD")
+    assert waypoints.uneven_root(arm6) is None, "precondition: adding 0 is taken"
+    monkeypatch.setattr(waypoints, "_strip_modified", lambda played: played == strip)
+    says = f'Root\'s scale is keyed in "{strip.action.name}"'
+    assert waypoints.uneven_root(arm6).startswith(says)
+
+
+def test_an_active_action_played_straight_ignores_its_blend(arm6, builder, modules):  # noqa: F811
+    """With no NLA, Blender plays the active action whatever its blend: one
+    set to Add and holding Root at (1, 1, 1) leaves it at (1, 1, 1)."""
+    import bpy
+
+    root = arm6.pose.bones[builder.ROOT_BONE]
+    root.keyframe_insert("scale", frame=1)
+    root.keyframe_insert("scale", frame=21)
+    anim = arm6.animation_data
+    anim.action_blend_type = "ADD"
+    assert not len(anim.nla_tracks), "precondition: no NLA"
+    bpy.context.scene.frame_set(11)
+    assert tuple(root.scale) == (1.0, 1.0, 1.0), "precondition: played straight"
+    assert modules("ops.waypoints").uneven_root(arm6) is None
