@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Blend and Stop per motion** (#205), for Optimize Motion. Within a motion's Blend radius
+  of its end waypoint, a line doesn't hold the tool and it keeps at least the slower
+  motion's mean speed, so it cuts the corner into the next motion instead of slowing for it;
+  on the waypoint's frame it is within the radius. A blend is held to half the shorter of
+  the two motions, and there is none at the job's last waypoint or before a hold or a gap.
+  Stop brings the tool to rest on the waypoint. The Motion Check frees a line within a
+  blend, says how close the tool passed, and flags a stop the tool doesn't come to rest at.
+  A new motion starts with the preferences' Blend Radius, 0 by default, and
+  `kinema.api.add_motion` takes `blend` and `stop`. On arm6, a corner between two lines
+  blended by 20 mm keeps 0.132 m/s at the slowest where meeting it slowed to 0.013, and
+  peaks at 1.17 m/s² where it peaked at 1.79. Generate Motion keys neither, and its keys
+  stay current when either changes.
 - **The tool in the Motion Check** (#169). Under each move, the tool's fastest speed and its
   acceleration on the move's first and last frames, with the hardest inside it where that is
   harder, moving and turning, measured as Trace Tool measures them in the robot's own

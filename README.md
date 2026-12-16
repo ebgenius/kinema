@@ -195,6 +195,10 @@ without teaching it twice, and a motion is retimed without touching the poses.
   is kept under what the Motion Check calls a jump instead.
   An overlap made by moving a strip in the NLA editor is resolved from where the strip
   plays.
+- Each motion has a **Blend** radius and a **Stop** tick, for Optimize Motion: see
+  *Blending and stopping*, below. Generate Motion keys neither, so changing
+  them needs no Generate Motion again. A new motion starts with the **Blend Radius** in the
+  add-on's preferences, 0 unless you set one.
 - Removing a waypoint removes the motions to and from it. **Go To** jumps to the first
   frame the job is at the waypoint.
 - A file saved before motions opens with them: each pair of waypoints in frame order
@@ -371,7 +375,14 @@ solves it, and each move gets a row listing what went wrong:
   frame, as a controller holds a linear move to its programmed speed. It is set in **Motion
   Limits**, in m/s; 0, the default, is none. It is one limit for the whole job, not keyed.
   On a job with a linear move, changing it marks the check out of date. Joint moves are held
-  to the joints' limits alone.
+  to the joints' limits alone;
+- where a motion blends into the next, nothing about a line within the blend's radius of the
+  waypoint, nor the waypoint missed there. A line under the move says how close the tool
+  passed it, *Blended within 20.0 mm: passed 3.1 mm from its waypoint*, and passing outside
+  is flagged;
+- where a motion stops, the tool still moving onto the waypoint's frame or off it, faster
+  than 1 mm/s, or turning faster than about half a degree a second. Generate Motion runs
+  through every waypoint, so a stop is flagged until the job is optimized.
 
 Under each move, two lines say how the tool moved, whatever was found -- on a check made
 before Kinema measured the tool, there are none until you Check Again: its fastest speed,
@@ -415,6 +426,37 @@ it going forward, so the middle of the line runs faster than the steady speed. W
 Speed Limit is set, it keeps the tool under it where the frames allow, measured as the Motion
 Check measures it, which flags it where they don't. The line's ends are still met on their
 frames. A line shorter than a millimetre, such as a turn in place, keeps the steady pace.
+
+**Blending and stopping.** Optimize Motion meets every waypoint exactly unless told
+otherwise, and with the pace its own it slows for a sharp corner, close to a stop. A motion's
+**Blend** radius lets it cut the corner at the motion's end waypoint instead, as a zone does
+on a robot controller:
+- wherever the tool is within the radius of the waypoint, a line doesn't hold it, and it
+  keeps at least the slower motion's mean speed, under the TCP Speed Limit;
+- on the waypoint's own frame, it is within the radius, its joints free of the ones taught;
+- 0, the default, meets the waypoint exactly.
+
+A blend is held to half the shorter of the two motions, so a blend at either end of a motion
+leaves room for the other. There is none at the job's last waypoint, nor before a hold or a
+joint move added across a gap.
+
+**Stop** brings the tool to rest on the waypoint instead: it is there on the frames either
+side as well, and the next motion sets off from rest.
+
+On arm6 at 30 fps, two lines meeting at a corner: the TIGHT job with its first two moves
+made lines, as `tests/integration/test_blend.py` teaches it.
+
+| At the corner | Speed on its frame | Slowest within 15 frames | Hardest acceleration within 15 frames |
+|---|---|---|---|
+| Met exactly | 0.030 m/s | 0.013 m/s | 1.79 m/s² |
+| Blend 20 mm, passing 3.1 mm away | 0.203 m/s | 0.132 m/s | 1.17 m/s² |
+| Blend 50 mm, passing 4.0 mm away | 0.229 m/s | 0.130 m/s | 0.81 m/s² |
+| Stop | 0.000 m/s | 0.000 m/s | 1.44 m/s² |
+
+A blend doesn't always ease a corner. Where a line meets a joint move that swings away hard,
+Optimize Motion already brings the tool to rest on the waypoint, the gentlest a corner can
+be. Blending by 30 mm there keeps the tool moving at 0.12 m/s, and its acceleration over the
+line's last 6 frames rises from at most 0.77 m/s² to 1.71.
 
 Where a move hasn't the frames to keep within its limits, it comes out over them by as little
 as the waypoints leave room for, and its row in the Motion Check says about how many frames it
