@@ -371,8 +371,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   waypoints' lines and turns: on arm6, Root at (2, 1, 1) left a line turned 22.9° off
   after Generate Motion, and 25.4 mm from its waypoint after Optimize Motion. Generate
   Motion, Check Again and Optimize Motion now refuse it, naming Root's scale, and refuse
-  a Root whose scale is keyed to change or driven, naming the action the keys are in.
-  Scaled the same on every axis, or keyed to hold one size, Root is taken as before. The
+  a Root whose scale is keyed to change or driven, naming the action the keys are in,
+  wherever the keys play from: the active action, the job's, or an NLA strip holding Root
+  at another size. Scaled the same on every axis, or keyed to hold the size it has, Root
+  is taken as before. The
   Motion Check is marked outdated while Root is refused.
 - **The Graph Editor and Action Editor showed nothing after Generate Motion.** With the job
   laid out as NLA strips, no action is active, and those editors list only the active

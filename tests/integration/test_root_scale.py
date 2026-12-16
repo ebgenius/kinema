@@ -141,18 +141,20 @@ def _key_scale(action, slot, root, keys):
 
 
 GROWING = [(ROOMY[0], (1.0, 1.0, 1.0)), (ROOMY[1], (2.0, 1.0, 1.0))]
+# Another size, held: the same on every axis, but not Root's.
+BIGGER = [(ROOMY[1], (2.0, 2.0, 2.0)), (ROOMY[1] + 10, (2.0, 2.0, 2.0))]
 
 
 def _keyed(where, rig, builder, modules, monkeypatch):  # noqa: F811
-    """A job generated with Root even on its first frame and keyed, in
-    ``where``, to (2, 1, 1) by B's frame; the action the keys are in."""
+    """A job generated with Root at (1, 1, 1) on its first frame and keyed,
+    as ``where`` says, to another size by B's frame; the action keyed."""
     import bpy
 
     if where.startswith("the job's strips"):
         monkeypatch.setattr(modules("prefs").get_prefs(), "job_as_strips", True)
     _job(builder, rig, ROOMY)
     root, anim = rig.pose.bones[builder.ROOT_BONE], rig.animation_data
-    if where == "the active action":
+    if where in ("the active action", "sampled keys"):
         action, slot = anim.action, anim.action_slot
     elif where.startswith("the job's strips"):
         assert modules("ops.strips").laid_out(rig), "precondition: laid out as strips"
@@ -160,28 +162,45 @@ def _keyed(where, rig, builder, modules, monkeypatch):  # noqa: F811
     else:
         action = bpy.data.actions.new("Grow")
         slot = action.slots.new("OBJECT", rig.name)
-    _key_scale(action, slot, root, GROWING)
-    if where == "another track":
-        strip = anim.nla_tracks.new().strips.new("Grow", ROOMY[0], action)
+    bag = _key_scale(action, slot, root, BIGGER if where == "a strip of another size" else GROWING)
+    if where == "sampled keys":
+        for curve in bag.fcurves:
+            if curve.data_path.endswith(".scale"):
+                curve.convert_to_samples(ROOMY[0], ROOMY[1])
+        scales = [c for c in bag.fcurves if c.data_path.endswith(".scale")]
+        assert not any(len(c.keyframe_points) for c in scales), "precondition: samples only"
+    if where in ("another track", "a strip of another size", "a muted track soloed"):
+        track = anim.nla_tracks.new()
+        start = ROOMY[1] if where == "a strip of another size" else ROOMY[0]
+        strip = track.strips.new("Grow", start, action)
         strip.action_slot = slot
+        strip.extrapolation = "NOTHING"
+        if where == "a muted track soloed":
+            track.mute = True
+            track.is_solo = True
     bpy.context.scene.frame_set(ROOMY[1])
     assert root.scale[0] > 1.99, "precondition: the keys play"
     if where == "the job's strips, muted":
         # As Play Before Optimize leaves them: Generate writes to them all the same.
         for track in modules("ops.strips")._job_tracks(rig):
             track.mute = True
-        root.scale = (1.0, 1.0, 1.0)  # Nothing plays it back once they're muted.
     bpy.context.scene.frame_set(ROOMY[0])
+    if where in ("the job's strips, muted", "a strip of another size"):
+        root.scale = (1.0, 1.0, 1.0)  # Nothing plays it back here, so it stays as left.
     assert tuple(root.scale) == (1.0, 1.0, 1.0), "precondition: even where it starts"
     return action
 
 
-@pytest.mark.parametrize(
-    "where", ["the active action", "the job's strips", "the job's strips, muted", "another track"]
-)
+REFUSED = [
+    "the active action", "the job's strips", "the job's strips, muted", "another track",
+    "a strip of another size", "sampled keys", "a muted track soloed",
+]
+
+
+@pytest.mark.parametrize("where", REFUSED)
 def test_a_root_keyed_to_change_is_refused(arm6, builder, modules, monkeypatch, where):  # noqa: F811
-    """Even on the frame it's generated from, uneven on B's: refused wherever
-    the keys are, before anything is keyed or stored."""
+    """Even on the frame it's generated from, another size by B's: refused
+    wherever the keys are, before anything is keyed or stored."""
     import bpy
 
     action = _keyed(where, arm6, builder, modules, monkeypatch)
@@ -206,29 +225,49 @@ def test_a_driven_root_scale_is_refused(arm6, builder, modules):  # noqa: F811
         bpy.ops.kinema.check_motion()
 
 
-@pytest.mark.parametrize("how", ["muted curves", "a muted track", "one size kept"])
+TAKEN = [
+    "muted curves", "a muted track", "a muted strip", "the NLA off", "a muted driver",
+    "one size kept",
+]
+
+
+@pytest.mark.parametrize("how", TAKEN)
 def test_keys_that_dont_change_roots_size_are_taken(
     arm6, builder, modules, monkeypatch, how  # noqa: F811
 ):
-    """Muted, they play nothing; holding Root at one size on every axis, as a
-    whole keying set does, they change nothing."""
+    """Muted, or the NLA off, they play nothing; holding Root at its size on
+    every axis, as a whole keying set does, they change nothing."""
     import bpy
 
-    if how == "one size kept":
+    root = arm6.pose.bones[builder.ROOT_BONE]
+    if how in ("one size kept", "a muted driver"):
         _job(builder, arm6, ROOMY)
-        root, anim = arm6.pose.bones[builder.ROOT_BONE], arm6.animation_data
-        _key_scale(anim.action, anim.action_slot, root,
-                   [(ROOMY[0], (1.0,) * 3), (ROOMY[1], (1.0,) * 3)])
+        anim = arm6.animation_data
+        if how == "one size kept":
+            _key_scale(anim.action, anim.action_slot, root,
+                       [(ROOMY[0], (1.0,) * 3), (ROOMY[1], (1.0,) * 3)])
+        else:
+            curve = root.driver_add("scale", 0)
+            curve.driver.expression = "2.0"
+            curve.mute = True
     else:
         action = _keyed(
             "the active action" if how == "muted curves" else "another track",
             arm6, builder, modules, monkeypatch,
         )
+        anim = arm6.animation_data
         if how == "muted curves":
             for curve in action.layers[0].strips[0].channelbags[0].fcurves:
                 if curve.data_path.endswith(".scale"):
                     curve.mute = True
+        elif how == "a muted track":
+            anim.nla_tracks[-1].mute = True
+        elif how == "a muted strip":
+            anim.nla_tracks[-1].strips[0].mute = True
         else:
-            arm6.animation_data.nla_tracks[-1].mute = True
+            anim.use_nla = False
+    bpy.context.view_layer.update()
+    assert tuple(root.scale) == (1.0, 1.0, 1.0), "precondition: Root even"
     assert modules("ops.waypoints").uneven_root(arm6) is None
     assert "FINISHED" in bpy.ops.kinema.check_motion()
+    assert "FINISHED" in bpy.ops.kinema.optimize_motion()

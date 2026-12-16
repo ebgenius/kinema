@@ -2614,27 +2614,31 @@ def _root_scale_animated(rig, root) -> str | None:
     """Where ``root``'s scale is keyed to change or driven, or None.
 
     Read in every action that may play on the rig or be written by Generate:
-    the active action, the job's, and the strips of every NLA track not muted.
-    A muted curve plays nothing, so it is passed over; keys that hold Root at
-    one size, the same on every axis, change nothing, so they are taken, which
-    keeps a Root keyed with a whole keying set usable."""
+    the active action, the job's, and the strips the NLA plays. Every value a
+    curve there can give Root's scale -- keys, handles, samples -- must be the
+    size Root has now, on every axis: a strip holding Root at another size
+    changes it mid-job as surely as keys that ramp. A muted curve, strip or
+    track plays nothing, so it is passed over; keys that hold Root at its size,
+    as a whole keying set leaves, are taken."""
     from .ik import _iter_fcurve_containers
 
     anim = rig.animation_data
     if anim is None:
         return None
     path = f'pose.bones["{root.name}"].scale'
-    if any(driver.data_path == path for driver in anim.drivers):
+    if any(driver.data_path == path and not driver.mute for driver in anim.drivers):
         return "driven"
+    size = max(abs(float(value)) for value in root.scale)
     played = [(anim.action, getattr(anim.action_slot, "handle", None))]
     job = getattr(rig, "kinema_job_action", None)
     if job is not None:
+        # Read whether its strips play or not: Generate writes to it regardless.
         played.append((job, getattr(strips._slot(rig), "handle", None)))
     played += [
         (strip.action, getattr(getattr(strip, "action_slot", None), "handle", None))
-        for track in anim.nla_tracks
-        if not track.mute
+        for track in _played_tracks(anim)
         for strip in track.strips
+        if not strip.mute
     ]
     seen = set()
     for action, handle in played:
@@ -2651,27 +2655,34 @@ def _root_scale_animated(rig, root) -> str | None:
             and not curve.mute
             and not getattr(curve.group, "mute", False)
         ]
-        if curves and not _holds_one_size(curves, root):
+        if not all(_holds(curve, size) for curve in curves):
             return f'keyed in "{action.name}"'
     return None
 
 
-def _holds_one_size(curves, root) -> bool:
-    """Whether ``curves`` hold Root at one size, the same on every axis: each
-    key and handle at one value, the unkeyed axes at it too, nothing modifying."""
-    values = {
-        float(root.scale[axis])
-        for axis in range(3)
-        if not any(curve.array_index == axis for curve in curves)
-    }
-    for curve in curves:
-        if len(curve.modifiers):
-            return False
-        for point in curve.keyframe_points:
-            values.update((point.co[1], point.handle_left[1], point.handle_right[1]))
-    if not values:
-        return True
-    return max(values) - min(values) <= ROOT_SCALE_TOLERANCE * max(abs(v) for v in values)
+def _played_tracks(anim) -> list:
+    """The NLA tracks Blender plays: none with the NLA off; the soloed ones,
+    muted or not, where any is; otherwise those not muted."""
+    if not anim.use_nla:
+        return []
+    tracks = list(anim.nla_tracks)
+    if any(track.is_solo for track in tracks):
+        return [track for track in tracks if track.is_solo]
+    return [track for track in tracks if not track.mute]
+
+
+def _holds(curve, size: float) -> bool:
+    """Whether ``curve`` holds Root's scale at ``size``: every key, handle and
+    sample at it, and nothing modifying it."""
+    if len(curve.modifiers):
+        return False
+    values = [
+        value
+        for point in curve.keyframe_points
+        for value in (point.co[1], point.handle_left[1], point.handle_right[1])
+    ]
+    values += [point.co[1] for point in curve.sampled_points]
+    return all(abs(abs(value) - size) <= ROOT_SCALE_TOLERANCE * size for value in values)
 
 
 def _plan(rig):
