@@ -2569,22 +2569,63 @@ def uneven_root(rig) -> str | None:
     """Why ``rig``'s Root is refused, or None: a Root scaled more along one axis
     than another shears every rotation under it, so the robot isn't rigid, and
     neither a line nor a turn means what it says. Scaled the same on each, it
-    is a robot of another size, which is fine."""
+    is a robot of another size, which is fine.
+
+    Read as it stands, and, where its scale is keyed, on every frame of the
+    job, so a Root even here and uneven mid-job is refused too, naming the
+    frame it is most uneven on."""
+    root = rig.pose.bones.get(builder.ROOT_BONE)
     # The scale whatever the axes, Root's rest turn included.
     scale = np.linalg.svd(manager.root_pose(rig)[:3, :3], compute_uv=False)
-    if float(scale.max() - scale.min()) <= ROOT_SCALE_TOLERANCE * float(scale.max()):
+    if _uneven(scale):
+        # As Root's Scale field shows it, where that is what scales it unevenly.
+        if root is not None and _uneven(root.scale):
+            scale = root.scale
+        return _uneven_text(scale, None)
+    if root is None:
         return None
-    # As Root's Scale field shows it, where that is what scales it unevenly.
-    root = rig.pose.bones.get(builder.ROOT_BONE)
-    if root is not None and max(root.scale) - min(root.scale) > ROOT_SCALE_TOLERANCE * max(
-        root.scale
-    ):
-        scale = root.scale
+    keyed = _root_scale_curves(rig, root)
+    frames = [(m.frame_start, m.frame_end) for m in getattr(rig, "kinema_motions", ())]
+    if not any(keyed) or not frames:
+        return None
+    first, last = min(f for f, _ in frames), max(f for _, f in frames)
+    worst = None
+    for frame in range(int(first), int(last) + 1):
+        at = [
+            float(curve.evaluate(frame)) if curve is not None else float(root.scale[axis])
+            for axis, curve in enumerate(keyed)
+        ]
+        spread = (max(at) - min(at)) / max(at)
+        if _uneven(at) and (worst is None or spread > worst[0]):
+            worst = (spread, frame, at)
+    return None if worst is None else _uneven_text(worst[2], worst[1])
+
+
+def _uneven(scale) -> bool:
+    values = [float(value) for value in scale]
+    return max(values) - min(values) > ROOT_SCALE_TOLERANCE * max(values)
+
+
+def _uneven_text(scale, frame: int | None) -> str:
     shown = ", ".join(f"{float(value):.3g}" for value in scale)
+    where = f" on frame {frame}" if frame is not None else ""
     return (
-        f"Root is scaled unevenly, ({shown}): a robot is rigid, so scale Root the same "
-        f"on every axis"
+        f"Root is scaled unevenly{where}, ({shown}): a robot is rigid, so scale Root "
+        f"the same on every axis"
     )
+
+
+def _root_scale_curves(rig, root) -> list:
+    """The curves keying Root's scale on each axis, the one that plays first,
+    or None for an axis not keyed."""
+    path = f'pose.bones["{root.name}"].scale'
+    curves = [None, None, None]
+    for container in own_fcurve_containers(rig):
+        for curve in container:
+            if curve.data_path == path and 0 <= curve.array_index < 3:
+                if curves[curve.array_index] is None:
+                    curves[curve.array_index] = curve
+    return curves
 
 
 def _plan(rig):

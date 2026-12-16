@@ -28,6 +28,40 @@ def _scale_root(rig, builder, scale):  # noqa: F811
     bpy.context.view_layer.update()
 
 
+def _plain(struct) -> dict:
+    """``struct``'s own values, by name: everything but pointers and collections."""
+    return {
+        prop.identifier: (
+            tuple(getattr(struct, prop.identifier))
+            if getattr(prop, "is_array", False)
+            else getattr(struct, prop.identifier)
+        )
+        for prop in struct.bl_rna.properties
+        if prop.type not in {"POINTER", "COLLECTION"} and prop.identifier != "rna_type"
+    }
+
+
+def _stored(rig, modules) -> dict:  # noqa: F811
+    """Everything a refusal must leave as it was: the rig's Kinema settings and
+    fingerprints, every row of the stored check, and every key of the rig's own."""
+    keys = {
+        (curve.data_path, curve.array_index): [
+            (tuple(point.co), tuple(point.handle_left), tuple(point.handle_right))
+            for point in curve.keyframe_points
+        ]
+        for container in modules("ops.ik").own_fcurve_containers(rig)
+        for curve in container
+    }
+    settings = {
+        name: value for name, value in _plain(rig).items() if name.startswith("kinema_")
+    }
+    return {
+        "settings": settings,
+        "check": [_plain(row) for row in rig.kinema_motion_check],
+        "keys": keys,
+    }
+
+
 @pytest.mark.parametrize("scale", UNEVEN, ids=["x", "y", "z"])
 def test_generate_check_and_optimize_refuse_a_root_scaled_unevenly(
     arm6, builder, modules, scale  # noqa: F811
@@ -35,9 +69,9 @@ def test_generate_check_and_optimize_refuse_a_root_scaled_unevenly(
     import bpy
 
     _job(builder, arm6, ROOMY)
-    generated = arm6.kinema_generated_job
-    checked = [(row.name, row.line_error) for row in arm6.kinema_motion_check]
     _scale_root(arm6, builder, scale)
+    before = _stored(arm6, modules)
+    assert before["keys"] and before["check"], "precondition: a job generated and checked"
     shown = ", ".join(f"{value:g}" for value in scale)
     says = rf"Root is scaled unevenly, \({shown}\): a robot is rigid"
     with pytest.raises(RuntimeError, match=says + r".*Nothing was generated or checked"):
@@ -46,11 +80,32 @@ def test_generate_check_and_optimize_refuse_a_root_scaled_unevenly(
         bpy.ops.kinema.check_motion()
     with pytest.raises(RuntimeError, match=says + r".*Nothing was optimized"):
         bpy.ops.kinema.optimize_motion()
-    assert arm6.kinema_generated_job == generated
-    assert [(row.name, row.line_error) for row in arm6.kinema_motion_check] == checked
+    assert _stored(arm6, modules) == before
     for report in (modules("api").generate(arm6), modules("api").check(arm6)):
         assert not report.done
         assert re.match(says, report.message)
+        assert _stored(arm6, modules) == before
+
+
+def test_a_root_keyed_uneven_during_the_job_is_refused(arm6, builder, modules):  # noqa: F811
+    """Even on the frame it's generated from, and keyed to (2, 1, 1) by B's
+    frame: refused, naming the frame it is most uneven on."""
+    import bpy
+
+    _job(builder, arm6, ROOMY)
+    root = arm6.pose.bones[builder.ROOT_BONE]
+    root.keyframe_insert("scale", frame=ROOMY[0])
+    root.scale = (2.0, 1.0, 1.0)
+    root.keyframe_insert("scale", frame=ROOMY[1])
+    bpy.context.scene.frame_set(ROOMY[0])
+    assert tuple(root.scale) == (1.0, 1.0, 1.0), "precondition: even where it starts"
+    before = _stored(arm6, modules)
+    says = rf"Root is scaled unevenly on frame {ROOMY[1]}, \(2, 1, 1\)"
+    for run in (bpy.ops.kinema.generate_motion, bpy.ops.kinema.check_motion,
+                bpy.ops.kinema.optimize_motion):
+        with pytest.raises(RuntimeError, match=says):
+            run()
+    assert _stored(arm6, modules) == before
 
 
 def test_a_root_scaled_the_same_on_every_axis_is_taken(arm6, builder, modules):  # noqa: F811
