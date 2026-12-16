@@ -151,15 +151,16 @@ class Job:
 # --------------------------------------------------------------------------
 # reading the job
 # --------------------------------------------------------------------------
-def _inside_its_blend(span, frame: int, plan, placement) -> bool:
+def _inside_its_blend(span, frame: int, plan, radii, placement) -> bool:
     """Whether the frame a line runs a joint into its limit on is inside the
     blend at its end, where the line doesn't hold the tool: Generate Motion's
     tool there within the radius of the waypoint. Its walk stops at the limit,
     so one met inside a blend at its start says nothing of the line after it,
-    and is refused as for a line that blends nowhere."""
+    and is refused as for a line that blends nowhere. ``radii`` are
+    :func:`waypoints.blend_radii`'s for ``plan``."""
     if span not in plan:
         return False
-    radius = wp.blend_radii(plan, placement)[plan.index(span)]
+    radius = radii[plan.index(span)]
     if radius <= 0.0 or not span.start_frame < frame <= span.end_frame:
         return False
     start = np.array(wp.pose_of(span.start, placement, frame), dtype=float)[:3, 3]
@@ -204,11 +205,14 @@ def prepare(context, rig) -> Job:
     # Before the compile, which is the slow part: the joint limits are kept, so
     # no trajectory keeps to a line that runs a joint into one. Walked by the
     # solver aimed at the tool, as the optimizer is.
-    limited = [
-        found
-        for found in wp.lines_into_limits(rig, plan, placement, solver)
-        if not _inside_its_blend(found[0], found[2], plan, placement)
-    ]
+    limited = wp.lines_into_limits(rig, plan, placement, solver)
+    if limited:
+        radii = wp.blend_radii(plan, placement)
+        limited = [
+            found
+            for found in limited
+            if not _inside_its_blend(found[0], found[2], plan, radii, placement)
+        ]
     if limited:
         moves = "; ".join(
             f"{wp.limit_text(rig, span, names, frame)}, so no motion within the limits "
