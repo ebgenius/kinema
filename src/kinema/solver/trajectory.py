@@ -747,7 +747,8 @@ class Optimizer:
         #: jaxls's own log of every iteration, for diagnosing a solve. Read when
         #: the kernel is traced.
         self.verbose = verbose
-        #: Set once the first solve has been dispatched, which is what compiles.
+        #: Set once the first solve has been dispatched, which is what compiles;
+        #: :meth:`ready` also knows the kernel traced for another optimizer.
         self.compiled = False
         self._fn = None
 
@@ -943,6 +944,22 @@ class Optimizer:
         self._fn = _kernels[key] = (solve, jnp, jaxlie)
         return self._fn
 
+    def ready(self, robot) -> bool:
+        """Whether a solve for ``robot`` dispatches without compiling: this
+        optimizer, or another on the same kernel, has solved for a robot of the
+        same structure at this padded length and with these obstacles."""
+        return self.compiled or self._signature(robot) in _traced
+
+    def _signature(self, robot):
+        """What the kernel is traced for: itself, the robot's structure --
+        joints, links and every other static field, as JAX compares them -- and
+        the padded length and obstacles."""
+        from .. import runtime
+
+        solve = self._kernel()[0]
+        return (solve, runtime.load_solver_stack()["jax"].tree.structure(robot),
+                self.size, self.shape)
+
     def dispatch(self, robot, problem: Problem) -> Pending:
         """Start solving ``problem``, padded, and return without waiting for it.
 
@@ -1005,6 +1022,7 @@ class Optimizer:
             line_arrays,
         )
         self.compiled = True
+        _traced.add(self._signature(robot))
         count = None
         if problem.collision is not None:
             count = (len(problem.collision.link), len(problem.collision.kind))
@@ -1444,6 +1462,8 @@ _optimizers: OrderedDict = OrderedDict()
 #: was new to JAX each time, so each rig -- each rebuild of one -- traced and
 #: lowered the whole kernel again, and JAX kept every one of those traces.
 _kernels: dict = {}
+#: What the shared kernels have been traced for: see :meth:`Optimizer.ready`.
+_traced: set = set()
 
 
 def optimizer(identity, rig_name: str, link: str, frames: int,
@@ -1485,6 +1505,7 @@ def forget(rig_name: str | None = None) -> None:
     if rig_name is None:
         _optimizers.clear()
         _kernels.clear()
+        _traced.clear()
         _costs.clear()
         return
     for key, (_, name) in list(_optimizers.items()):

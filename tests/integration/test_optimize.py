@@ -588,7 +588,14 @@ class TestOptimizing:
         arm6.select_set(False)
         second = _build_arm6(fixture_dir, builder, modules)
         _job(builder, second, ROOMY)
-        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        optimize = modules("ops.optimize")
+        job = optimize.prepare(bpy.context, second)
+        # Not reported as compiling: the status says so before the solve, the result after.
+        assert job.optimizer.ready(job.robot), "the second rig's solve was taken for a compile"
+        optimize.dispatch(job)
+        assert not job.compile_seconds
+        written, _, message = optimize.finish(bpy.context, job)
+        assert written, message
         # Only the latest optimizer is kept: the first rig's has gone, its kernel not.
         ((other, name),) = trajectory._optimizers.values()
         assert other is not first and name == second.name, "precondition: the second rig's own"

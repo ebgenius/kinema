@@ -181,7 +181,8 @@ class PyrokiSolver:
         self.solve(np.zeros(self.dof), identity)
 
 
-#: The IK kernels, shared by every solver: (manipulability, elbow goal, stack) ->
+#: The IK kernels, shared by every solver: (manipulability, elbow goal, the
+#: jax_dataclasses module it was made with) ->
 #: (jitted solve, jnp). One function for every robot, so JAX traces it once per
 #: robot *shape* -- its joints and links -- and a rig built again, or another
 #: rig of the same robot, reuses the trace instead of tracing and lowering anew.
@@ -204,7 +205,7 @@ def _kernel(avoid_singularities: bool, with_elbow: bool):
     jnp, jdc, jaxlie, jaxls, pk = (
         stack["jnp"], stack["jdc"], stack["jaxlie"], stack["jaxls"], stack["pyroki"]
     )
-    key = (avoid_singularities, with_elbow, id(jdc))
+    key = (avoid_singularities, with_elbow, jdc)
     if key in _kernels:
         return _kernels[key]
 
@@ -380,7 +381,7 @@ def _shared_joint_var(stack, robot):
     """
     jnp, jdc, jaxls = stack["jnp"], stack["jdc"], stack["jaxls"]
     default = np.asarray(robot.joint_var_cls.default_factory())
-    key = (default.shape, str(default.dtype), default.tobytes(), id(jaxls))
+    key = (default.shape, str(default.dtype), default.tobytes(), jaxls)
     shared = _joint_vars.get(key)
     if shared is None:
         value = jnp.asarray(default)
