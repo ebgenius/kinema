@@ -286,7 +286,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no motion within the limits keeps to it. On an arm with a joint to spare, a seven-axis
   arm or one on a rail left to IK (#166), a joint that meets its limit rests there while the
   others keep the tool on the line, so a line the spare joint keeps inside the limits isn't
-  named; one it can't is, the same way.
+  named. Where a step still can't be solved, and can be without the limits, the line is
+  named the same way. A line such an arm follows is still not checked for a change of
+  configuration or turn: it can arrive in any of several.
 
 ### Changed
 

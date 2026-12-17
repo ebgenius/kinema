@@ -1993,7 +1993,8 @@ def _arrival(rig, span, chain, start_values, end_values, placement=None):
     steps = _line_steps(span, placement)
     # The end's configuration solved for where its marker is: the same thing
     # as the values given, which for a moved marker follow_markers has already
-    # walked there.
+    # walked there. On any arm, an end its values don't reach leaves the line
+    # unjudged: the walk's held joints and its stop come from those values.
     reference = solve(q_end, steps[-1][1])
     if not reference.converged:
         return None
