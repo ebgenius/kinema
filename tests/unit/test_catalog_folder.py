@@ -215,6 +215,21 @@ class TestAnEntry:
         entry = folder._entry(_with(category="mobile_manipulator"), FIXTURES, FIXTURES)
         assert entry.description == "Robot · mobile manipulator · BSD-3-Clause"
 
+    def test_a_robot_is_searched_by_its_category_and_format(self):
+        found = folder.load(FIXTURES / "clone")
+        assert found.get("ur5e").search_name == "Universal Robots UR5e (arm · xacro)"
+        assert found.get("so100").search_name == "Standard Open Arm SO-100 (arm · urdf)"
+
+    def test_anything_else_is_searched_by_its_kind(self):
+        gripper = folder.load(FIXTURES / "clone").get("gripper_2f")
+        assert gripper.search_name == "Two-Finger Gripper (end effector · urdf)"
+        hand = folder._entry(_without_category(kind="hand"), FIXTURES, FIXTURES)
+        assert hand.search_name == "Universal Robots UR5e (hand · xacro)"
+
+    def test_a_two_word_category_is_searched_as_words(self):
+        entry = folder._entry(_with(category="mobile_manipulator"), FIXTURES, FIXTURES)
+        assert entry.search_name == "Universal Robots UR5e (mobile manipulator · xacro)"
+
     def test_its_file_from_a_clone_is_as_the_index_names_it(self):
         ur5e = folder.load(FIXTURES / "clone").get("ur5e")
         assert ur5e.relative_path == "src/Universal_Robots_ROS2_Description/urdf/ur.urdf.xacro"

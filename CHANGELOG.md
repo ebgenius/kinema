@@ -65,10 +65,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   viewports to Rendered. The HDRI is packed into the .blend. The scene's own world is left
   as it was, each scene gets a world and a floor of its own, and one Ctrl+Z undoes it.
 - **Catalog Folder** (#105), in the preferences: a clone of kinema_catalog, or its release
-  zips unpacked side by side. **Search Catalog…** lists its `catalog.json` in place of the
-  bundled list, with each entry's kind, a robot's category (arm, dual arm, mobile, mobile
-  manipulator, quadruped, humanoid), its tags and its licence; an end effector or a hand
-  has no category. It reads schema version 2 (kinema_catalog #34). The pick is imported from the
+  zips unpacked side by side. **Search Catalog…** lists its `catalog.json`, with each
+  entry's kind, a robot's category (arm, dual arm, mobile, mobile manipulator, quadruped,
+  humanoid), its format, its tags and its licence; an end effector or a hand has no
+  category. A row is named with what it is and its format, *Universal Robots UR5e (arm ·
+  xacro)*, so typing a category or a kind in the search narrows it (#173). It reads schema version 2 (kinema_catalog #34). The pick is imported from the
   folder, with its entry's xacro arguments. Packages are looked for across the catalog's
   submodules, and a submodule not yet cloned says how to clone it. **Add to Asset Browser**
   registers the folder as an Asset Library. Entries are checked against kinema_catalog's
@@ -368,6 +369,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Update would store them. Generate Motion names the waypoints it re-solved, and refuses a
   marker the robot can't reach that way. Before, a joint move replayed the configuration
   taught at the marker's old place, with a warning.
+
+### Removed
+
+- **The bundled robot list** (#173): the 186 `robot_descriptions` robots, its curation, the
+  Category filter and Show All Variants, and a pick's `git clone` command and Open
+  Repository. Search Catalog… lists the Catalog Folder only. With none set it is greyed
+  out, and Find a Robot says what the folder is, where to get it, and opens the
+  preferences to set it. `tools/build_catalog.py` is gone with it.
 
 ### Fixed
 

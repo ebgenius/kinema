@@ -2,15 +2,17 @@
 
 kinema_catalog keeps its robots' descriptions in git and lists them in one index,
 ``catalog.json``, which its ``meshkit index`` builds. Pointed at a clone of it in
-the preferences, as the **Catalog Folder**, Kinema lists that index's entries in
-place of the bundled catalogue, with what the index says of each: its kind, a
-robot's category, its tags and its licence.
+the preferences, as the **Catalog Folder**, Kinema's catalog search lists that
+index's entries, with what the index says of each: its kind, a robot's category,
+its format, its tags and its licence. Without one, there is nothing to search.
 
 What an entry is, the index says in two fields (kinema_catalog #34). ``kind`` is
 how it is used: a ``robot`` stands on its own, an ``end_effector`` or a ``hand``
 mounts on a robot's flange. ``category`` says which robot, so only a robot has
-one. Kinema's own filter tags each read one of them, or a tag; kinema_catalog's
-``catalog/README.md`` has the table.
+one. A search row names a robot's category, or anything else's kind
+(:attr:`FolderEntry.search_name`). Both are checked against fixed lists, so a
+value kinema_catalog adds has to be added here too: until it is, an entry with
+it is left out, and its problem shown.
 
 The folder is valid when a ``catalog.json`` is at its top, as in a clone, or one
 level down, as in the family release zips unpacked side by side, and lists
@@ -111,6 +113,15 @@ class FolderEntry:
     def label(self) -> str:
         """Its name, which carries its maker already: "ABB IRB 1200-5/0.9"."""
         return self.name
+
+    @property
+    def search_name(self) -> str:
+        """Its name, with what it is and its format: "Universal Robots UR5e (arm ·
+        xacro)", "Two-Finger Gripper (end effector · urdf)". What it is is a
+        robot's category, or the kind of anything else. The search matches what
+        is typed against this, so typing a category or a kind narrows it."""
+        what = self.category if self.kind in ROBOT_KINDS and self.category else self.kind
+        return f"{self.name} ({what.replace('_', ' ')} · {self.format})"
 
     @property
     def description(self) -> str:

@@ -173,8 +173,7 @@ class KinemaPreferences(AddonPreferences):
         name="Catalog Folder",
         description=(
             "A clone of kinema_catalog, or its release zips unpacked side by side: "
-            "the catalog's robots are listed from its catalog.json in place of the "
-            "bundled list"
+            "Search Catalog lists the robots in its catalog.json and imports them"
         ),
         subtype="DIR_PATH",
         default="",
@@ -321,7 +320,7 @@ class KinemaPreferences(AddonPreferences):
         layout.prop(self, "catalog_folder")
         note = layout.column(align=True)
         if not self.catalog_folder.strip():
-            note.label(text="Not set: the bundled list is searched.", icon="INFO")
+            note.label(text="Not set: there is no catalog to search.", icon="INFO")
             note.label(text=f"Get the catalog from {CATALOG_URL}", icon="BLANK1")
             return
         found = catalog_folder.load(bpy.path.abspath(self.catalog_folder))
@@ -333,7 +332,7 @@ class KinemaPreferences(AddonPreferences):
                 icon="CHECKMARK",
             )
         else:
-            note.label(text="Nothing to list here: the bundled list is searched.", icon="ERROR")
+            note.label(text="Nothing to list here.", icon="ERROR")
         for problem in found.problems[:3]:
             note.label(text=problem, icon="BLANK1")
         if len(found.problems) > 3:
@@ -535,6 +534,8 @@ class KINEMA_OT_clear_compile_cache(bpy.types.Operator):
 
 #: Where to get kinema_catalog, for a Catalog Folder that isn't set.
 CATALOG_URL = "github.com/ebgenius/kinema_catalog"
+#: The add-on's module, which ``preferences.addon_show`` opens the preferences of.
+ADDON = __package__
 
 
 def catalog_folder(context: bpy.types.Context | None = None):

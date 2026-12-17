@@ -116,11 +116,6 @@ class KinemaSceneProps(PropertyGroup):
         description="Most recently imported robot description",
         default="",
     )
-    catalog_tag: EnumProperty(
-        name="Category",
-        description="Filter the catalog by robot type",
-        items=_catalog_tags,
-    )
     catalog_pick: StringProperty(
         name="Catalog Pick",
         description="Robot most recently looked up in the catalog",
@@ -128,16 +123,8 @@ class KinemaSceneProps(PropertyGroup):
     )
     catalog_pick_folder: StringProperty(
         name="Catalog Pick Folder",
-        description="The Catalog Folder the pick came from; empty for the bundled list",
+        description="The Catalog Folder the pick came from",
         default="",
-    )
-    catalog_show_all: BoolProperty(
-        name="Show All Variants",
-        description=(
-            "Include entries reviewed as duplicates, broken or partially "
-            "supported. Off, only the recommended entry for each robot shows"
-        ),
-        default=False,
     )
     show_collision: BoolProperty(
         name="Show Collision Shapes",
@@ -158,89 +145,46 @@ class KinemaSceneProps(PropertyGroup):
     __annotations__.update(import_settings())
 
 
-def _tag_items():
-    from ..catalog import index as catalog
-
-    try:
-        tags = catalog.available_tags()
-    except Exception:  # noqa: BLE001
-        tags = []
-    return [("", "All", "Every robot in the catalog")] + [
-        (tag, tag.replace("_", " ").title(), f"Robots tagged '{tag}'") for tag in tags
-    ]
-
-
-#: The Category filter's items, kept referenced: Blender reads a dynamic enum's
-#: strings after its callback has returned.
-_TAG_ITEMS: list = []
-
-
-def _catalog_tags(_self, _context) -> list:
-    """The Category filter's items. A module function, not a lambda: see
-    tests/unit/test_property_callbacks.py."""
-    _TAG_ITEMS[:] = _tag_items()
-    return _TAG_ITEMS
-
-
 def _draw_catalog(layout, context: bpy.types.Context) -> None:
-    """The catalogue lookup: search, then what to do with the answer.
+    """The catalog search, and the pick it imported.
 
-    With a Catalog Folder set, the search lists its index, and the answer is the
-    entry and the file it names there. Without one, it lists the bundled list,
-    and Kinema cannot download the description, so the useful output is the clone
-    command and -- above all -- *which file in the repository to open*. A user
-    who clones mujoco_menagerie and is left to find one robot among 2466 files
-    has not been helped.
+    It searches the Catalog Folder, a local kinema_catalog: Kinema does not
+    download robots. With none set, or nothing listed in it, the search is greyed
+    out, and the panel says what the folder is, where to get it, and opens the
+    preferences to set it.
     """
+    from .. import prefs
     from ..ops.import_robot import catalog_folder, listed, picked_entry
-    from ..prefs import CATALOG_URL
 
-    props = context.scene.kinema
     folder = catalog_folder(context)
 
-    if listed(folder):
-        # The Catalog Folder's entries, imported from it as picked.
-        layout.label(text=f"Catalog Folder: {len(folder.entries)} entries", icon="ASSET_MANAGER")
+    if not listed(folder):
+        column = layout.column(align=True)
+        if folder is None:
+            column.label(text="No Catalog Folder set.", icon="ASSET_MANAGER")
+            column.label(text="It's a clone of kinema_catalog, from", icon="BLANK1")
+            column.label(text=prefs.CATALOG_URL, icon="BLANK1")
+        else:
+            column.label(text="Catalog Folder: nothing to list there", icon="ERROR")
+        layout.operator(
+            "preferences.addon_show", text="Set Catalog Folder…", icon="PREFERENCES"
+        ).module = prefs.ADDON
         layout.operator("kinema.browse_catalog", text="Search Catalog…", icon="VIEWZOOM")
-        entry = picked_entry(context, folder)
-        if entry is None:
-            return
-        box = layout.box()
-        box.label(text=entry.name, icon="OUTLINER_OB_ARMATURE")
-        column = box.column(align=True)
-        column.label(text=entry.description)
-        if entry.licence_note:
-            column.label(text=entry.licence_note, icon="INFO")
-        column.label(text=entry.relative_path, icon="FILE_TICK")
-        box.operator("kinema.import_catalog_pick", text="Import", icon="IMPORT")
         return
 
-    layout.label(text="Kinema does not download robots.", icon="INFO")
-    if folder is None:
-        layout.label(text=f"Catalog Folder: get it from {CATALOG_URL}", icon="ASSET_MANAGER")
-    else:
-        layout.label(text="Catalog Folder: nothing to list there", icon="ERROR")
+    layout.label(text=f"Catalog Folder: {len(folder.entries)} entries", icon="ASSET_MANAGER")
     layout.operator("kinema.browse_catalog", text="Search Catalog…", icon="VIEWZOOM")
-    layout.prop(props, "catalog_show_all")
-
     entry = picked_entry(context, folder)
     if entry is None:
         return
-
     box = layout.box()
-    box.label(text=entry.label, icon="OUTLINER_OB_ARMATURE")
-    if entry.status:
-        box.label(text=entry.note or entry.status, icon="ERROR")
-
+    box.label(text=entry.search_name, icon="OUTLINER_OB_ARMATURE")
     column = box.column(align=True)
-    column.label(text="Clone command copied to clipboard:")
-    column.label(text=f"{entry.clone_dir}", icon="FILE_FOLDER")
-    if entry.file_path:
-        column.label(text=f"then open: {entry.file_path}", icon="FILE_TICK")
-    else:
-        column.label(text="file unknown; look inside after cloning", icon="QUESTION")
-
-    box.operator("kinema.open_catalog_repo", text="Open Repository", icon="URL")
+    column.label(text=entry.description)
+    if entry.licence_note:
+        column.label(text=entry.licence_note, icon="INFO")
+    column.label(text=entry.relative_path, icon="FILE_TICK")
+    box.operator("kinema.import_catalog_pick", text="Import", icon="IMPORT")
 
 
 def whole_list(count: int) -> dict:
