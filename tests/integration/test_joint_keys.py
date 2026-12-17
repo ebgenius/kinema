@@ -147,8 +147,8 @@ class TestThroughAWaypoint:
 
 
     def test_the_joint_move_across_a_gap_stops_at_both_ends(self, addon, api, arm6):
-        """Resolve Overlaps sizes it stopping at each end, and a mimic held at a
-        limit part-way is timed by where along it it is fastest."""
+        """Its keys are flat though the moves either side go on the same way:
+        Resolve Overlaps sizes it stopping at each end."""
         api.add_waypoint(arm6, "a", A)
         api.add_waypoint(arm6, "b", B)
         api.add_waypoint(arm6, "c", C)
@@ -183,6 +183,22 @@ class TestKeys:
         curve = _curve(addon, arm6)
         assert {point.interpolation for point in curve.keyframe_points} == {"BEZIER"}
         _within_timing(curve, 1, 25, 0.6)
+
+    def test_the_gap_move_into_a_line_stops_at_its_end(self, addon, api, arm6):
+        api.add_ik_target(arm6)
+        api.add_waypoint(arm6, "a", A)
+        api.add_waypoint(arm6, "b", B)
+        api.add_waypoint(arm6, "c", C)
+        api.add_waypoint(arm6, "near", NEAR)
+        api.add_motion(arm6, "a", "near", 1, 25, name="in")
+        api.add_motion(arm6, "b", "c", 45, 69, move="LINEAR", name="line")
+        report = api.generate(arm6)
+        assert report.done, report
+        assert "joint move" in report.message, "precondition: a joint move across the gap"
+        curve = _curve(addon, arm6)
+        start = next(point for point in curve.keyframe_points if point.co[0] == 45)
+        assert start.handle_left[1] == pytest.approx(start.co[1], abs=1e-6)
+        _within_timing(curve, 25, 45, 0.5)
 
     def test_a_stop_where_a_line_starts_is_kept(self, addon, api, arm6):
         """The joint move into the line comes to rest at its waypoint all the same."""

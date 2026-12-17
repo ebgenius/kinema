@@ -394,7 +394,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   slower move's average speed, so neither move goes faster than 1.5 times its own or
   accelerates harder than 6 times its change over its duration squared. Two even moves the
   same way play as before, and meet at no acceleration. Keys outside the job are left as
-  Blender keys them, and so are those a linear move touches, except at a Stop. Those keys
+  Blender keys them, and so are those a linear move touches, except at a Stop or at the end
+  of a joint move across a gap. Those keys
   aren't shaped because Optimize Motion starts from them: shaped, a test job's line came
   out of Optimize Motion ending at 1.44 m/s² instead of 0.77 (#219).
   Blender's Default Interpolation never reached these keys: Python's `keyframe_insert`

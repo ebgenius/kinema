@@ -2861,7 +2861,8 @@ def _shape_joint_keys(rig, plan, placement=None) -> None:
 
     Left to Blender: keys outside the job, though a neighbour there sets the
     slope like any other, and keys on a move ``placement`` keys as a line, or
-    at either end of one, but for a motion's Stop. Optimize Motion starts from
+    at either end of one, but for a motion's Stop and the gap move's ends.
+    Optimize Motion starts from
     those, and shaped, the line of test_optimize's TIGHT job came out of it
     ending at 1.44 m/s² where it ended at 0.77.
     """
@@ -2873,7 +2874,9 @@ def _shape_joint_keys(rig, plan, placement=None) -> None:
         frame for span in plan if span.made == MADE_BRIDGE
         for frame in (span.start_frame, span.end_frame)
     }
-    flat = {first, last} | stopped | bridged
+    # Flat even where a line touches them.
+    held = stopped | bridged
+    flat = {first, last} | held
     # A key on a line, its ends included.
     lined = [
         (span.start_frame, span.end_frame)
@@ -2891,8 +2894,8 @@ def _shape_joint_keys(rig, plan, placement=None) -> None:
                 frame, value = keys[index]
                 if not first - 1e-3 <= frame <= last + 1e-3:
                     continue
-                stops = round(frame) in stopped
-                if not stops and any(a - 1e-3 <= frame <= b + 1e-3 for a, b in lined):
+                on_line = any(a - 1e-3 <= frame <= b + 1e-3 for a, b in lined)
+                if on_line and round(frame) not in held:
                     continue
                 before = keys[index - 1] if index else None
                 after = keys[index + 1] if index + 1 < len(keys) else None
