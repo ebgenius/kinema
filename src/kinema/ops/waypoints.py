@@ -1026,7 +1026,8 @@ def _unwrapped(motion):
 def _joint_move_sizer(rig, fps: float):
     """``frames(start, end)``: how many frames a joint move from one set of joint
     values to another takes, with no joint over its speed or acceleration limit
-    as the Motion Check measures them, keyed on Blender's default eased curve;
+    as the Motion Check measures them, eased to a stop at each end as Generate
+    Motion keys it;
     and the names of the joints that jump on the way, which no number of frames
     smooths out. A joint with no speed limit is kept under what the check calls
     a jump.
@@ -1318,7 +1319,7 @@ def resolve_overlaps(context, rig) -> Outcome:
         message += (
             f". The joint move from '{start.name}' to '{end.name}' takes frames "
             f"{first}-{last}, as few as keep its joints within their speed and "
-            f"acceleration limits, keyed on Blender's default eased curve"
+            f"acceleration limits, eased to a stop at each end"
         )
         jumped = jumping.get(id(motion))
         if jumped:
