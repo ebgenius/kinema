@@ -316,6 +316,14 @@ Motion Check flags the move. A hold on an object that moves the tool where a joi
 follow is named with the object instead, and stops the same way. A joint move wouldn't change
 its path, so move the object less while the tool is held there.
 
+An arm with a joint to spare, such as a seven-axis arm or a six-axis arm on a rail left to IK,
+has more than one way along a line. Where one joint meets its limit, it rests there while the
+others keep the tool on the line, so a line the spare joint keeps inside the limits isn't
+named. The Motion Check still flags the joint at its limit. Where the others can't keep the
+tool on the line either, and could without the limits, the line is named the same way, as is
+a hold on an object that moves, with the object. A line such an arm does follow isn't checked for a change of configuration or a whole turn, since it
+can arrive in any of several: re-teach an end if the elbow or a joint's turn matters there.
+
 Nothing about the result is special, which is the point, and Blender's own graph editor
 shapes it afterwards. Linear moves come out LINEAR, so the tool's speed changes all at once
 at each waypoint. Easing them is up to you:

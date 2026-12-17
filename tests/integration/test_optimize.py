@@ -30,7 +30,13 @@ import numpy as np
 import pytest
 
 from ..conftest import requires_bpy
-from .test_waypoints import ACROSS_THE_STOP, _held_across_the_stop, _retime
+from .test_waypoints import (
+    ACROSS_THE_STOP,
+    BELOW_THE_SHOULDER,
+    _held_across_the_stop,
+    _retime,
+    fer,  # noqa: F401 -- a fixture
+)
 from .test_waypoints import _teach as _teach_at
 
 pytestmark = requires_bpy
@@ -804,8 +810,34 @@ class TestRefusing:
         )
         with pytest.raises(RuntimeError, match=expected):
             bpy.ops.kinema.optimize_motion()
-        assert compiled == [], "compiled before refusing"
+        assert not compiled
         assert _keys(modules, arm6) == before
+
+    def test_a_seven_axis_line_into_a_joint_limit_is_refused_before_compiling(
+        self, fer, builder, modules, monkeypatch  # noqa: F811
+    ):
+        """As on a six-axis arm: a line on the Franka that no configuration follows
+        inside the limits, which the spare joint can't help with (#166)."""
+        import bpy
+
+        optimize = modules("ops.optimize")
+        _teach_at(builder, fer, 1, BELOW_THE_SHOULDER[0], "JOINT", "a")
+        _teach_at(builder, fer, 41, BELOW_THE_SHOULDER[1], "LINEAR", "b")
+        assert "FINISHED" in bpy.ops.kinema.generate_motion()
+        before = _keys(modules, fer)
+        compiled = []
+        real = optimize.trajectory.optimizer
+        monkeypatch.setattr(
+            optimize.trajectory, "optimizer", lambda *a, **k: compiled.append(1) or real(*a, **k)
+        )
+        expected = (
+            r"'b': the line runs fer_joint2 into its limit near frame \d+, so no motion "
+            r"within the limits keeps to it: a joint move can get there inside the limits"
+        )
+        with pytest.raises(RuntimeError, match=expected):
+            bpy.ops.kinema.optimize_motion()
+        assert compiled == [], "compiled before refusing"
+        assert _keys(modules, fer) == before
 
 def _in_the_way(builder, modules, rig, frame=31, up=None, size=0.03, shape="BOX"):
     """An obstacle by the arm's outermost capsule on ``frame``, mid-way through move B.

@@ -948,8 +948,8 @@ class TestALineIntoALimit:
         def arrival(*args, **kwargs):
             calls = []
 
-            def solve(chain, seed, goal, held=None):
-                result = real_solve(chain, seed, goal, held=held)
+            def solve(chain, seed, goal, held=None, saturate=False):
+                result = real_solve(chain, seed, goal, held=held, saturate=saturate)
                 calls.append(1)
                 # The end's reference, a step, then the next step: with the
                 # limits, and solved again without them.
@@ -1079,6 +1079,163 @@ class TestALineIntoALimit:
         for frame in range(1, 22):
             bpy.context.scene.frame_set(frame)
             assert not arm6.kinema_ik_enabled, f"live IK is on on frame {frame}"
+
+
+@pytest.fixture
+def fer(addon, fixture_dir, clean_scene, builder):
+    """The Franka with an IK target: seven revolute joints, all left to IK."""
+    import bpy
+
+    assert "FINISHED" in bpy.ops.kinema.build_robot(
+        filepath=str(fixture_dir / "fer_kinematics.urdf")
+    )
+    rig = next(o for o in bpy.data.objects if builder.is_kinema_rig(o))
+    bpy.context.view_layer.objects.active = rig
+    rig.select_set(True)
+    rig.kinema_solver_mode = "NUMPY"
+    bpy.ops.kinema.add_ik()
+    rig.kinema_ik_enabled = False
+    return rig
+
+
+#: A line 0.11 m long on the Franka, frames 1-21, on which fer_joint6 meets its
+#: limit about halfway and rests there while the other six keep the tool on it.
+#: The end is where they take it.
+SPARE_JOINT = (
+    [-1.7938, -0.056, 1.6474, -2.4896, 1.393, 3.4661, -1.1456],
+    [-2.383, 0.3619, 2.2131, -2.3247, 1.8956, 3.7525, -1.9786],
+)
+
+#: SPARE_JOINT's end pose in another configuration: the elbow swung round, every
+#: joint inside its limits, fer_joint3 2.45 rad from where the line arrives.
+SWUNG_ROUND = [-0.0891, -0.1779, -0.2406, -2.2264, 2.4182, 3.5569, -2.4318]
+
+#: The Franka's tool pointing down, 0.62 m below its shoulder, 0.2 m either side,
+#: as far as fer_joint2 leans the upper arm (101 degrees) with the forearm reaching
+#: down the rest. Straight below, from 0.12 m one side to 0.12 m the other, no
+#: configuration reaches inside the limits, so none follows a line between them.
+BELOW_THE_SHOULDER = (
+    [2.3273, 1.7585, 0.0195, -1.5875, 0.7651, 1.7325, 0.6583],
+    [0.8195, 1.7584, -0.0225, -1.5881, -0.7596, 1.7356, 0.9098],
+)
+
+
+def _clamping(wp_ops, monkeypatch):
+    """Every walk solved as a six-axis arm's is, clamping the limits."""
+    real = wp_ops.numpy_backend.solve
+    monkeypatch.setattr(
+        wp_ops.numpy_backend,
+        "solve",
+        lambda *args, saturate=False, **kwargs: real(*args, **kwargs),
+    )
+
+
+class TestALineIntoALimitOnASevenAxisArm:
+    def test_the_arm_is_redundant(self, fer, addon):
+        manager = importlib.import_module(f"{addon.__name__}.solver.manager")
+        chain = manager.get_solver(fer).chain
+        assert chain.dof == 7
+        assert not manager.held_mask(fer, chain).any()
+
+    def test_a_line_the_spare_joint_keeps_inside_the_limits_is_not_named(
+        self, fer, builder, wp_ops, monkeypatch
+    ):
+        """fer_joint6 meets its limit about halfway. Clamped, a step there fails and
+        the limits are named, as on a six-axis arm. But the other six can keep the
+        tool on the line with fer_joint6 resting at its limit, and do in playback:
+        the Motion Check flags the joint at its limit, and the line held."""
+        import bpy
+
+        _teach(builder, fer, 1, SPARE_JOINT[0], "JOINT", "a")
+        _teach(builder, fer, 21, SPARE_JOINT[1], "LINEAR", "b")
+        with monkeypatch.context() as patched:
+            _clamping(wp_ops, patched)
+            clamped = wp_ops.generate_job(bpy.context, fer)
+        assert "'b': the line runs fer_joint6 into its limit" in clamped.message, (
+            "precondition: clamped, the walk puts the line down to the limits"
+        )
+
+        outcome = wp_ops.generate_job(bpy.context, fer)
+
+        assert outcome.done, outcome.message
+        assert "into its limit" not in outcome.message, outcome.message
+        row = next(row for row in fer.kinema_motion_check if row.name == "b")
+        assert row.limit_joint == "fer_joint6"
+        assert 0.0 <= row.line_error < 1e-3
+
+    def test_an_end_taught_with_the_elbow_elsewhere_is_neither_refused_nor_turned(
+        self, fer, builder, wp_ops, addon
+    ):
+        """The end of a line on a redundant arm is a family of configurations, so
+        arriving in another than the one taught says nothing about a branch or a
+        turn. Generated, without a word about either."""
+        import bpy
+
+        manager = importlib.import_module(f"{addon.__name__}.solver.manager")
+        branches = importlib.import_module(f"{addon.__name__}.solver.branches")
+        chain = manager.get_solver(fer).chain
+        assert np.allclose(
+            chain.forward(np.array(SWUNG_ROUND)), chain.forward(np.array(SPARE_JOINT[1])),
+            atol=1e-3,
+        ), "precondition: the same end pose"
+        assert (
+            branches.joint_distance(
+                np.array(SWUNG_ROUND), np.array(SPARE_JOINT[1]), chain.is_revolute
+            )
+            >= branches.DISTINCT_TOLERANCE
+        ), "precondition: told apart as a six-axis arm's branches are"
+        _teach(builder, fer, 1, SPARE_JOINT[0], "JOINT", "a")
+        _teach(builder, fer, 21, SWUNG_ROUND, "LINEAR", "b")
+
+        outcome = wp_ops.generate_job(bpy.context, fer)
+
+        assert outcome.done, outcome.message
+        assert "configuration" not in outcome.message, outcome.message
+        assert "turn" not in outcome.message, outcome.message
+        assert np.allclose(fer.kinema_waypoints["b"].q[:7], SWUNG_ROUND, atol=1e-4)
+
+    def test_a_line_no_configuration_follows_inside_the_limits_is_named(
+        self, fer, builder, wp_ops, addon
+    ):
+        """Named as on a six-axis arm, with the joint and about the frame: the line
+        leaves where the tool can be reached between 0.06 and 0.08 m along, of 0.4,
+        so near frame 8 of 1-41. And stopped there in playback, inside the limits, as a
+        six-axis arm is, until the move's last frame brings it to its end."""
+        import bpy
+
+        manager = importlib.import_module(f"{addon.__name__}.solver.manager")
+        chain = manager.get_solver(fer).chain
+        ends = [chain.forward(np.array(q)) for q in BELOW_THE_SHOULDER]
+        halfway = ends[0].copy()
+        halfway[:3, 3] = (ends[0][:3, 3] + ends[1][:3, 3]) / 2.0
+        seeds = np.random.default_rng(0).uniform(chain.lower, chain.upper, (100, 7))
+        assert not any(
+            wp_ops.numpy_backend.solve(chain, seed, halfway, saturate=True).converged
+            for seed in seeds
+        ), "precondition: halfway, nothing reaches inside the limits"
+        _teach(builder, fer, 1, BELOW_THE_SHOULDER[0], "JOINT", "a")
+        _teach(builder, fer, 41, BELOW_THE_SHOULDER[1], "LINEAR", "b")
+
+        outcome = wp_ops.generate_job(bpy.context, fer)
+
+        assert outcome.done, outcome.message
+        found = re.search(
+            r"'b': the line runs fer_joint2 into its limit near frame (\d+)", outcome.message
+        )
+        assert found, outcome.message
+        assert 5 <= int(found.group(1)) <= 10, outcome.message
+        played = {}
+        for frame in range(1, 42):
+            bpy.context.scene.frame_set(frame)
+            played[frame] = (bool(fer.kinema_ik_enabled), np.array(_q(builder, fer)))
+        stopped = [frame for frame, (ik, _) in played.items() if not ik and 1 < frame < 41]
+        assert stopped and stopped == list(range(stopped[0], 41)), stopped
+        assert 5 <= stopped[0] <= 10, stopped
+        stood = played[stopped[0]][1]
+        for frame in stopped:
+            assert np.allclose(played[frame][1], stood, atol=1e-6), f"moved on frame {frame}"
+        assert np.all((stood >= chain.lower - 1e-6) & (stood <= chain.upper + 1e-6)), stood
+        assert np.allclose(played[41][1], BELOW_THE_SHOULDER[1], atol=1e-3), played[41][1]
 
 
 def _held_across_the_stop(builder, ik, rig, pause=None):
