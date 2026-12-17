@@ -88,7 +88,7 @@ from bpy.types import Operator, PropertyGroup
 from mathutils import Matrix
 
 from ..rig import builder, motion_check
-from ..rig.velocity import frames_along
+from ..rig.velocity import frames_along, through_slope
 from ..rig.waypoints import (
     MADE_HOLD,
     MOVE_JOINT,
@@ -110,7 +110,7 @@ from ..solver.chain import chain_from_rig, mimic_rules
 from ..ui.panel import active_rig
 from . import before_optimize, references, strips, velocity
 from . import collision as collision_ops
-from .ik import key_joint_value, own_fcurve_containers
+from .ik import joint_channel, key_joint_value, own_fcurve_containers
 from .outcome import Outcome, reported
 from .pose import apply_joint_values, bone_matrices, joint_values
 from .velocity import acceleration_limit_of, joint_value, limit_of
@@ -1427,6 +1427,7 @@ def generate_job(context, rig) -> Outcome:
             rig.kinema_ik_enabled = False
             rig.keyframe_insert(data_path="kinema_ik_enabled", frame=owned[1])
         _set_linear_interpolation(rig, ik_name)
+        _shape_joint_keys(rig, plan, placement)
         muted = strips.lay_out(rig, plan)
     rig.kinema_generated_range = owned
     # What was generated, so Optimize Motion can tell when the keys no
@@ -2838,6 +2839,60 @@ def _set_linear_interpolation(rig, ik_name: str | None) -> None:
                 continue
             for point in curve.keyframe_points:
                 point.interpolation = "LINEAR"
+            curve.update()
+
+
+def _shape_joint_keys(rig, plan, placement=None) -> None:
+    """Give the joint keys between joint moves the curve those moves are timed for.
+
+    Blender keys from Python with Auto Clamped handles whatever the
+    preferences say, and those slope a key by its neighbours alone: a short
+    move into a long one the same way went 1.72 times its average speed, where
+    :func:`~kinema.rig.velocity.frames_to_move` times a joint move for 1.5.
+    Instead each key's handles lie a third of the way to its neighbours, at
+    :func:`~kinema.rig.velocity.through_slope`: flat where the joint turns
+    back, holds or has no key beyond, and where the job starts, ends or a
+    motion stops; else carrying the joint through the waypoint as fast as
+    neither move it joins goes past its timing.
+
+    Left to Blender: keys outside the job, though a neighbour there sets the
+    slope like any other, and keys on a move ``placement`` keys as a line, or
+    at either end of one. Optimize Motion starts from those, and shaped, the
+    line of test_optimize's TIGHT job came out of it ending at 1.44 m/s²
+    where it ended at 0.77.
+    """
+    if not plan:
+        return
+    first, last = plan[0].start_frame, plan[-1].end_frame
+    stops = {first, last} | {span.end_frame for span in plan if span.stop}
+    # A key on a line, its ends included.
+    lined = [
+        (span.start_frame, span.end_frame)
+        for span in plan
+        if keyed_as(span, placement) == MOVE_LINEAR
+    ]
+    wanted = {joint_channel(pose_bone) for pose_bone in builder.joint_bones(rig)}
+    for container in own_fcurve_containers(rig):
+        for curve in container:
+            if (curve.data_path, curve.array_index) not in wanted:
+                continue
+            points = sorted(curve.keyframe_points, key=lambda point: point.co[0])
+            keys = [(float(point.co[0]), float(point.co[1])) for point in points]
+            for index, point in enumerate(points):
+                frame, value = keys[index]
+                if not first - 1e-3 <= frame <= last + 1e-3:
+                    continue
+                if any(a - 1e-3 <= frame <= b + 1e-3 for a, b in lined):
+                    continue
+                before = keys[index - 1] if index else None
+                after = keys[index + 1] if index + 1 < len(keys) else None
+                slope = 0.0 if round(frame) in stops else through_slope(before, keys[index], after)
+                point.interpolation = "BEZIER"
+                point.handle_left_type, point.handle_right_type = "FREE", "FREE"
+                left = (frame - before[0]) / 3.0 if before else 1.0
+                right = (after[0] - frame) / 3.0 if after else 1.0
+                point.handle_left = (frame - left, value - slope * left)
+                point.handle_right = (frame + right, value + slope * right)
             curve.update()
 
 

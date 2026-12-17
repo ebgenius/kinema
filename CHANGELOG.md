@@ -26,8 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where meeting the corner slowed it to 0.013, and its acceleration peaked at 1.17 m/s²,
   where it peaked at 1.79. Where a line meets a joint move that swings away, which Optimize
   Motion already comes to rest for, a blend keeps the tool moving at the cost of more
-  acceleration. Generate Motion keys neither, and its keys stay current when either
-  changes.
+  acceleration. Generate Motion keys no blend, and of Stop only the joints coming to rest
+  between two joint moves (#180); its keys stay current when either changes.
 - **The tool in the Motion Check** (#169). Under each move, the tool's fastest speed and its
   acceleration on the move's first and last frames, with the hardest inside it where that is
   harder, moving and turning, measured as Trace Tool measures them in the robot's own
@@ -382,6 +382,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   preferences to set it. `tools/build_catalog.py` is gone with it.
 
 ### Fixed
+
+- **A joint move into another plays within the timing it is sized for** (#180). Generate
+  Motion keyed joints on Blender's Auto Clamped handles, which slope a key by its
+  neighbours alone: a 0.1 rad move over 8 frames into a 1.1 rad move the same way over 40
+  peaked at 1.72 times its average speed, where Resolve Overlaps sizes a joint move for
+  1.5. A joint key between joint moves now has handles a third of the way to its
+  neighbours: flat where the job starts and ends, a joint turns back or holds, or a motion
+  has Stop ticked; elsewhere carrying the joint through the waypoint at 1.5 times the
+  slower move's average speed, so neither move goes faster than 1.5 times its own or
+  accelerates harder than 6 times its change over its duration squared. Two even moves the
+  same way play as before, and meet at no acceleration. Keys outside the job, and those a
+  linear move touches, are left as Blender keys them: Optimize Motion starts from those,
+  and shaped, a test job's line came out of it ending at 1.44 m/s² where it ended at 0.77.
+  Blender's Default Interpolation never reached these keys: Python's `keyframe_insert`
+  ignores it.
 
 - **Memory no longer grows with each rig built.** PyRoki gives every robot it builds a
   joint variable class of its own, which JAX compares by identity, and Kinema made each

@@ -27,7 +27,9 @@ Optimize Motion -- sees it whole.
 close Optimize Motion has to bring the tool to its end waypoint: inside that
 sphere it cuts the corner into the next motion instead of meeting the waypoint
 exactly. :func:`blends` says where that applies. Stop brings the tool to rest
-there instead. Generate Motion keys neither: it meets every waypoint.
+there instead. Generate Motion keys no blend: it meets every waypoint. Between
+two joint moves the joints pass through it without stopping, unless the motion
+stops there, or a joint turns back or holds.
 
 Files saved before motions kept the frame and the move on the waypoint, the
 move belonging to the waypoint arrived at, as ``MoveL(pick)`` says how to get
