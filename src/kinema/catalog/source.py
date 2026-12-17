@@ -24,7 +24,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from .folder import SOURCES, FolderEntry, within
+from .folder import SOURCES, FolderEntry, inside, within
 
 #: The clone command for one submodule, over anonymous HTTPS as kinema_catalog's
 #: launcher clones them: every fork is public, and ``.gitmodules`` names SSH URLs,
@@ -71,15 +71,25 @@ def importable(entry: FolderEntry) -> Importable:
 
     submodule = Path(SOURCES, entry.submodule)
     # The schema asks only for strings: a path an index names must stay in it,
-    # or a pick would read files from anywhere.
+    # or a pick would read files from anywhere. By its spelling first, then
+    # with its links followed.
     for field, value, path in (
         ("submodule", entry.submodule, submodule.as_posix()),
         ("entry", entry.entry, entry.entry),
         ("mesh_base", entry.mesh_base, entry.mesh_base),
     ):
-        if path is not None and not within(path):
+        if path is None:
+            continue
+        if not within(path):
             return Importable(
                 entry.path, problem=f"{entry.name}: its {field} {value} is outside the catalog"
+            )
+        if not inside(entry.root, path):
+            return Importable(
+                entry.path,
+                problem=(
+                    f"{entry.name}: its {field} {value} leads outside the catalog through a link"
+                ),
             )
     try:
         cloned = _has_files(entry.root / submodule)

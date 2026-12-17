@@ -47,6 +47,37 @@ def _rewrite(root: Path, key: str, **fields) -> None:
     assert all(getattr(_entry(root, key), name) == value for name, value in fields.items())
 
 
+def _link(link: Path, target: Path, kind: str) -> None:
+    """Make ``link`` lead to ``target``: a symbolic link, or a Windows junction,
+    which only a directory can be. Skips where neither can be made."""
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if kind == "junction":
+            if os.name != "nt" or not target.is_dir():
+                pytest.skip("junctions are Windows directories")
+            import _winapi
+
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            link.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError:
+        pytest.skip(f"a {kind} can't be made here")
+
+
+@pytest.fixture
+def elsewhere(tmp_path, clone) -> Path:
+    """A copy of the tool's repository outside the catalog."""
+    import shutil
+
+    outside = tmp_path / "elsewhere"
+    shutil.copytree(clone / "src" / "tool_repo", outside)
+    assert not outside.resolve().is_relative_to(clone.resolve())
+    return outside
+
+
+LINKS = ["symlink", "junction"]
+
+
 class TestImportable:
     def test_an_entry_is_its_description_file(self, clone):
         found = source.importable(_entry(clone, "fixture_arm"))
@@ -169,6 +200,66 @@ class TestImportable:
         _rewrite(clone, "fixture_tool", **{field: value})
         found = source.importable(_entry(clone, "fixture_tool"))
         assert found.problem == f"Fixture Tool: its {field} {value} is outside the catalog"
+
+    def test_an_entry_through_a_link_out_of_the_catalog_isnt_followed(self, clone, elsewhere):
+        _link(clone / "descriptions" / "tool.urdf", elsewhere / "urdf/tool.urdf", "symlink")
+        _rewrite(clone, "fixture_tool", entry="descriptions/tool.urdf")
+        found = source.importable(_entry(clone, "fixture_tool"))
+        assert found.problem == (
+            "Fixture Tool: its entry descriptions/tool.urdf leads outside the catalog "
+            "through a link"
+        )
+
+    @pytest.mark.parametrize("kind", LINKS)
+    def test_an_entry_in_a_linked_directory_out_of_the_catalog_isnt_followed(
+        self, clone, elsewhere, kind
+    ):
+        _link(clone / "descriptions", elsewhere, kind)
+        _rewrite(clone, "fixture_tool", entry="descriptions/urdf/tool.urdf")
+        found = source.importable(_entry(clone, "fixture_tool"))
+        assert found.problem.endswith("leads outside the catalog through a link")
+
+    @pytest.mark.parametrize("kind", LINKS)
+    def test_a_mesh_base_through_a_link_out_of_the_catalog_isnt_followed(
+        self, clone, elsewhere, kind
+    ):
+        _link(clone / "meshes_elsewhere", elsewhere, kind)
+        _rewrite(clone, "fixture_tool", mesh_base="meshes_elsewhere")
+        found = source.importable(_entry(clone, "fixture_tool"))
+        assert found.problem == (
+            "Fixture Tool: its mesh_base meshes_elsewhere leads outside the catalog "
+            "through a link"
+        )
+
+    @pytest.mark.parametrize("kind", LINKS)
+    def test_a_submodule_linked_out_of_the_catalog_isnt_followed(
+        self, clone, elsewhere, kind
+    ):
+        _link(clone / "src" / "linked_repo", elsewhere, kind)
+        _rewrite(
+            clone, "fixture_tool", submodule="linked_repo", entry="src/linked_repo/urdf/tool.urdf",
+            mesh_base="src/linked_repo",
+        )
+        found = source.importable(_entry(clone, "fixture_tool"))
+        assert found.problem == (
+            "Fixture Tool: its submodule linked_repo leads outside the catalog through a link"
+        )
+
+    @pytest.mark.parametrize("kind", LINKS)
+    def test_a_link_that_stays_in_the_catalog_is_followed(self, clone, kind):
+        _link(clone / "src" / "linked_repo", clone / "src" / "tool_repo", kind)
+        _rewrite(
+            clone, "fixture_tool", submodule="linked_repo", entry="src/linked_repo/urdf/tool.urdf",
+            mesh_base="src/linked_repo",
+        )
+        found = source.importable(_entry(clone, "fixture_tool"))
+        assert not found.problem
+        assert found.path == clone / "src/linked_repo/urdf/tool.urdf"
+
+    def test_a_catalog_reached_through_a_link_is_still_inside_itself(self, clone, tmp_path):
+        _link(tmp_path / "linked_catalog", clone, "symlink")
+        found = source.importable(_entry(tmp_path / "linked_catalog", "fixture_tool"))
+        assert not found.problem
 
     def test_a_submodule_that_cant_be_looked_into_isnt_called_uncloned(
         self, clone, monkeypatch
@@ -338,6 +429,20 @@ class TestMeshBase:
     def test_a_file_no_entry_names_has_none(self, clone):
         path = clone / "src/common_repo/fixture_common/urdf/common_materials.xacro"
         assert resolve.mesh_base(path) is None
+
+    @pytest.mark.parametrize("kind", LINKS)
+    def test_one_through_a_link_out_of_the_catalog_isnt_followed(self, clone, elsewhere, kind):
+        _link(clone / "meshes_elsewhere", elsewhere, kind)
+        _rewrite(clone, "fixture_tool", mesh_base="meshes_elsewhere")
+        assert resolve.mesh_base(clone / "src/tool_repo/urdf/tool.urdf") is None
+
+    @pytest.mark.parametrize("kind", LINKS)
+    def test_one_through_a_link_inside_the_catalog_is_followed(self, clone, kind):
+        _link(clone / "meshes_here", clone / "src" / "tool_repo", kind)
+        _rewrite(clone, "fixture_tool", mesh_base="meshes_here")
+        assert resolve.mesh_base(clone / "src/tool_repo/urdf/tool.urdf") == (
+            clone.resolve() / "meshes_here"
+        )
 
     @pytest.mark.parametrize("mesh_base, kept", [("src/tool_repo", True), ("", False)])
     def test_an_entry_naming_a_listed_file_keeps_its_mesh_base(self, clone, mesh_base, kept):

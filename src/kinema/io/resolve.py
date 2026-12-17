@@ -213,14 +213,14 @@ def mesh_base(path: str | Path) -> Path | None:
     """Where relative mesh paths in ``path``, a catalog entry's file, start, as
     the entry's ``mesh_base`` says. None for a file no catalog entry names, or
     one whose entry doesn't say."""
-    from ..catalog.folder import containing, within
+    from ..catalog.folder import containing, inside, within
 
     found = containing(path)
     if found is None or found[1] is None or found[1].mesh_base is None:
         return None
-    # "" is the catalog's top. One outside the catalog isn't followed; the
-    # import says why.
-    if not within(found[1].mesh_base):
+    # "" is the catalog's top. One outside the catalog, by its spelling or
+    # through a link, isn't followed; the import says why.
+    if not within(found[1].mesh_base) or not inside(found[0], found[1].mesh_base):
         return None
     return found[0] / found[1].mesh_base
 

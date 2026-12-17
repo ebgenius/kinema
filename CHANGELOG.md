@@ -69,11 +69,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entry's kind, a robot's category (arm, dual arm, mobile, mobile manipulator, quadruped,
   humanoid), its format, its tags and its licence; an end effector or a hand has no
   category. A row is named with what it is and its format, *Universal Robots UR5e (arm ·
-  xacro)*, so typing a category or a kind in the search narrows it (#173). It reads schema version 2 (kinema_catalog #34). The pick is imported from the
-  folder, with its entry's xacro arguments. Packages are looked for across the catalog's
-  submodules, and a submodule not yet cloned says how to clone it. **Add to Asset Browser**
-  registers the folder as an Asset Library. Entries are checked against kinema_catalog's
-  schema; one that fails is left out, and the preferences say why.
+  xacro)*, so typing a category or a kind in the search narrows it (#173). It reads schema
+  version 2 (kinema_catalog #34). The pick is imported from the folder, with its entry's
+  xacro arguments. Packages are looked for across the catalog's submodules, and a
+  submodule not yet cloned says how to clone it. **Add to Asset Browser** registers the
+  folder as an Asset Library. Entries are checked against kinema_catalog's schema; one
+  that fails is left out, and the preferences say why. A path an entry names must stay in
+  the catalog, its symbolic links and junctions followed: one that leads out isn't
+  read, and the pick says so (#213).
 - **Trace Tool** (#87), in the Motions panel. It plays the frames as playback does and
   keeps the tool's path in an empty, to compare a job before and after Optimize Motion:
   - the tool's pose on every frame, in its own frame, with quaternion rotations;
