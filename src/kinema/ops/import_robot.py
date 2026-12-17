@@ -3,11 +3,9 @@
 One import path -- **Import URDF File**: a local URDF, xacro or MJCF, with
 ``package://`` references resolved by searching the file's own tree.
 
-Alongside it sits **Browse Robot Catalog**. With a Catalog Folder set, a local
-kinema_catalog, it searches that and imports the pick from it. Without one it
-searches the offline catalogue (``catalog.index``), imports nothing, and hands
-back a ``git clone`` command plus the path of the description file inside that
-repository, for the user to fetch by hand. Kinema does not download robots.
+Alongside it sits **Browse Robot Catalog**, which searches the Catalog Folder, a
+local kinema_catalog, and imports the pick from it. Without one there is nothing
+to search: Kinema does not download robots.
 
 Both hand off to :class:`KINEMA_OT_build_robot`, which does the parse and the
 rig build in one blocking call behind a wait cursor.
@@ -29,7 +27,6 @@ from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
 from bpy.types import Operator
 from bpy_extras.io_utils import ImportHelper
 
-from ..catalog import index as catalog
 from ..io import loader
 from ..rig import builder
 
@@ -255,29 +252,20 @@ def _catalog_items(self, context):
 
 def _catalog_item_list(context) -> list:
     folder = catalog_folder(context)
-    if listed(folder):
-        # The Catalog Folder lists what its index lists: the index is curated
-        # where it is built, so there is nothing to hide here.
-        return [
-            (entry.id, entry.name, f"{entry.id} · {entry.format} — {entry.description}")
-            for entry in folder.entries
-        ]
-    props = getattr(context.scene, "kinema", None)
-    show_all = bool(getattr(props, "catalog_show_all", False))
-    # Both filters move together, or the toggle cannot keep its promise: an
-    # entry with no resolved file path is *also* unsupported, so leaving
-    # supported_only on would hide it however the toggle is set.
-    entries = catalog.search(supported_only=not show_all, include_curated_out=show_all)
-    if not entries:
-        return [("", "Catalog unavailable", "robots.json could not be read")]
+    if not listed(folder):
+        # Searched only while there is a folder to list (the operator's poll).
+        return [("", "No Catalog Folder", NO_FOLDER)]
+    # The Catalog Folder lists what its index lists: the index is curated where
+    # it is built, so there is nothing to hide here.
     return [
-        (
-            entry.key,
-            f"{entry.label} — {entry.status}" if entry.status else entry.label,
-            f"{entry.key} · {entry.format_label} — {entry.note or entry.description}",
-        )
-        for entry in entries
+        (entry.id, entry.search_name, f"{entry.id} · {entry.format} — {entry.description}")
+        for entry in folder.entries
     ]
+
+
+#: Why there is nothing to search, with no Catalog Folder set or nothing in one.
+NO_FOLDER = "Set a Catalog Folder in Kinema's preferences: a clone of kinema_catalog"
+NOTHING_LISTED = "The Catalog Folder lists nothing: its problems are in Kinema's preferences"
 
 
 def catalog_folder(context):
@@ -288,25 +276,24 @@ def catalog_folder(context):
 
 
 def listed(folder) -> bool:
-    """Whether the search lists ``folder``, a Catalog Folder as read, rather than
-    the bundled list."""
+    """Whether there is a catalog to search: ``folder``, the Catalog Folder as
+    read, is set and lists entries."""
     return folder is not None and folder.valid
 
 
 def picked_entry(context, folder=None):
-    """The entry last picked in the catalog search, from the list searched now:
-    ``folder``'s, the Catalog Folder as read, while it is valid, else the bundled
-    list's. None when nothing is picked, or it was picked from another list.
+    """The entry last picked in the catalog search, from the Catalog Folder
+    searched now. None when nothing is picked, it was picked from another
+    folder, or no folder lists anything.
 
     Pass the folder the caller already read, so both see one list."""
     props = context.scene.kinema
     key = props.catalog_pick
     if folder is None:
         folder = catalog_folder(context)
-    source = str(folder.path) if listed(folder) else ""
-    if not key or props.catalog_pick_folder != source:
+    if not key or not listed(folder) or props.catalog_pick_folder != str(folder.path):
         return None
-    return folder.get(key) if source else catalog.get(key)
+    return folder.get(key)
 
 
 def import_entry(operator, context: bpy.types.Context, entry) -> set[str]:
@@ -314,8 +301,7 @@ def import_entry(operator, context: bpy.types.Context, entry) -> set[str]:
     and the xacro arguments its index names.
 
     Where it can't be, ``operator`` reports why; where a submodule only needs
-    cloning, the command to clone it goes on the clipboard, as the bundled list's
-    picks do."""
+    cloning, the command to clone it goes on the clipboard."""
     from ..catalog.source import importable, unresolved
 
     found = importable(entry)
@@ -350,21 +336,18 @@ def _refuse(operator, context: bpy.types.Context, found) -> set[str]:
 
 
 class KINEMA_OT_browse_catalog(Operator):
-    """Look a robot up in the catalog.
+    """Look a robot up in the Catalog Folder, and import the pick from it.
 
-    With a Catalog Folder set, the entries are its index's, and the pick is
-    imported from that folder. Without one, they are the bundled list's, and
-    since Kinema does not download robot descriptions the pick hands back what
-    is hard to find by hand: which repository holds a given robot, at which
-    commit, and which of its files -- out of up to 2466 -- is the one to open.
+    The entries are the folder's index's, each named with what it is and its
+    format. With no folder set, or nothing listed in it, there is nothing to
+    search, and the button says why.
     """
 
     bl_idname = "kinema.browse_catalog"
     bl_label = "Browse Robot Catalog"
     bl_description = (
-        "Search the robot catalog. A pick from the Catalog Folder is imported; while "
-        "no folder is set, the bundled list is searched, and a pick from it copies the "
-        "git command to download it"
+        "Search the Catalog Folder by name, category, kind or format, and import the "
+        "pick from it"
     )
     # UNDO, for the step a pick's import and the pick itself are undone in:
     # build_robot's own is pushed only when it is run as a button is, and an
@@ -376,6 +359,14 @@ class KINEMA_OT_browse_catalog(Operator):
 
     robot_key: EnumProperty(name="Robot", items=_catalog_items)
 
+    @classmethod
+    def poll(cls, context: bpy.types.Context) -> bool:
+        folder = catalog_folder(context)
+        if listed(folder):
+            return True
+        cls.poll_message_set(NO_FOLDER if folder is None else NOTHING_LISTED)
+        return False
+
     def invoke(self, context: bpy.types.Context, event) -> set[str]:
         context.window_manager.invoke_search_popup(self)
         return {"RUNNING_MODAL"}
@@ -383,27 +374,13 @@ class KINEMA_OT_browse_catalog(Operator):
     def execute(self, context: bpy.types.Context) -> set[str]:
         key = self.robot_key
         folder = catalog_folder(context)
-        if listed(folder):
-            entry = folder.get(key)
-            if entry is None:
-                self.report({"ERROR"}, f"No '{key}' in the Catalog Folder")
-                return {"CANCELLED"}
-            context.scene.kinema.catalog_pick = key
-            context.scene.kinema.catalog_pick_folder = str(folder.path)
-            return import_entry(self, context, entry)
-
-        entry = catalog.get(key)
+        entry = folder.get(key) if listed(folder) else None
         if entry is None:
-            self.report({"ERROR"}, f"Unknown robot '{key}'")
+            self.report({"ERROR"}, f"No '{key}' in the Catalog Folder")
             return {"CANCELLED"}
-
-        context.window_manager.clipboard = entry.clone_command
         context.scene.kinema.catalog_pick = key
-        context.scene.kinema.catalog_pick_folder = ""
-        self.report(
-            {"INFO"}, f"{entry.label}: clone command copied — {entry.handoff_hint}"
-        )
-        return {"FINISHED"}
+        context.scene.kinema.catalog_pick_folder = str(folder.path)
+        return import_entry(self, context, entry)
 
 
 class KINEMA_OT_import_catalog_pick(Operator):
@@ -427,30 +404,6 @@ class KINEMA_OT_import_catalog_pick(Operator):
             self.report({"ERROR"}, "Nothing picked from the Catalog Folder")
             return {"CANCELLED"}
         return import_entry(self, context, entry)
-
-
-class KINEMA_OT_open_catalog_repo(Operator):
-    """Open the picked robot's repository in a browser."""
-
-    bl_idname = "kinema.open_catalog_repo"
-    bl_label = "Open Repository"
-    bl_description = "Open this robot's source repository in your web browser"
-    bl_options = set()
-
-    @classmethod
-    def poll(cls, context: bpy.types.Context) -> bool:
-        # A Catalog Folder's entries are in the folder: no repository to open.
-        return not listed(catalog_folder(context))
-
-    def execute(self, context: bpy.types.Context) -> set[str]:
-        entry = picked_entry(context)
-        if entry is None:
-            self.report({"ERROR"}, "No robot picked")
-            return {"CANCELLED"}
-        # Strip the .git suffix: that URL is for git, not for a browser.
-        url = entry.repo_url.removesuffix(".git")
-        bpy.ops.wm.url_open(url=url)
-        return {"FINISHED"}
 
 
 class KINEMA_OT_import_urdf(Operator, ImportHelper):
@@ -571,7 +524,6 @@ classes = (
     KINEMA_OT_build_robot,
     KINEMA_OT_browse_catalog,
     KINEMA_OT_import_catalog_pick,
-    KINEMA_OT_open_catalog_repo,
     KINEMA_OT_import_urdf,
 )
 

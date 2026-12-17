@@ -2,7 +2,8 @@
 
 **Animation-ready robot rigs in Blender.** Import a robot description and get a single clean
 armature you can actually animate — with IK that understands singularities, joint limits and
-multi-turn joints. A built-in catalogue of 186 real robots says where to find one. A
+multi-turn joints. A local [kinema_catalog](https://github.com/ebgenius/kinema_catalog) is
+searched by name, category or format, and the pick imported. A
 description's meshes can be COLLADA, STL, OBJ, PLY or glTF (`.glb`, `.gltf`). Links
 that share a finish, such as one blue paint, share one material, and its colour shows in
 Solid view as well as in a render.
@@ -1316,41 +1317,33 @@ extension guidelines do not allow an extension to start threads.
 
 ### The robot catalogue
 
-Kinema downloads nothing. It ships a catalogue of the 186 robots in
-[`robot_descriptions`](https://github.com/robot-descriptions/robot_descriptions.py) as
-static JSON, and *Browse Robot Catalog* turns a search into a `git clone` command on your
-clipboard — with the pinned revision and, crucially, the path of the description file
-*inside* that repository. `mujoco_menagerie` alone holds 2466 files and backs 49 of the
-robots, so "clone this and find it yourself" would not be much of an answer.
-
-`tools/build_catalog.py` generates `src/kinema/catalog/robots.json`. Resolving those inner
-paths is the interesting part: a description module builds them with `os.path.join` over
-whatever its cloning function returned, so importing it with that function stubbed to a
-sentinel string yields every path relative to the repository root, offline. One of the 186
-(`eve_r3_description`) rewrites its URDF at import and cannot be probed this way.
-
-`src/kinema/catalog/curation.json` sits alongside it, hand-maintained and *subtractive*: an
-entry named there is marked a duplicate, broken or partial and hidden from the picker until
-**Show all variants** is ticked. Everything not named there shows normally.
-
-#### A Catalog Folder
-
+Kinema downloads nothing, and ships no list of robots of its own.
 [kinema_catalog](https://github.com/ebgenius/kinema_catalog) keeps robot descriptions in
 git, with an index of them, `catalog.json`. Set **Catalog Folder** in Kinema's preferences
-to a clone of it, or to its release zips unpacked side by side, and **Search Catalog…** lists
-that index in place of the bundled list. Each entry shows its kind, category, tags and
-licence. **A pick is imported** from the folder, with the xacro arguments its entry names
-and the sidebar's other Import Options: UR5e is in the scene two clicks after opening the
-panel. The preferences say how many entries were found, and in how many `catalog.json`
-files.
+to a clone of it, or to its release zips unpacked side by side, and **Search Catalog…**, in
+Find a Robot, lists that index. **A pick is imported** from the folder, with the xacro
+arguments its entry names and the sidebar's other Import Options: UR5e is in the scene two
+clicks after opening the panel. The preferences say how many entries were found, and in
+how many `catalog.json` files.
 
+- **What a row says:** the entry's name, then what it is and its format: *Universal
+  Robots UR5e (arm · xacro)*, *Two-Finger Gripper (end effector · urdf)*. What it is is a
+  robot's category, or the kind of anything else. The search matches what is typed against
+  the whole row, so typing `quadruped` or `end effector` narrows the list to those. The
+  pick, under the search, is named the same way; its tooltip and box add its tags and
+  licence.
+- **With no Catalog Folder set,** Search Catalog… is greyed out, and its tooltip says why.
+  Find a Robot says what the folder is and where to get it, and **Set Catalog Folder…**
+  opens Kinema's preferences. **Import URDF File…** imports any description from disk
+  either way.
 - **Where the index is looked for:** at the folder's top, as in a clone, else one level
   down, one per unpacked zip; several are merged.
 - **What is checked:** each entry, field by field, against what kinema_catalog's
-  `catalog.schema.json` asks (schema version 1). An entry that fails is left out and the
-  rest are listed; the preferences show the first problems.
-- **Nothing to list,** with no `catalog.json` or only another schema version, falls back
-  to the bundled list, and the panel says so.
+  `catalog.schema.json` asks (schema version 2). An entry that fails is left out and the
+  rest are listed; the preferences show the first problems. A kind or a category Kinema
+  doesn't know yet is such a problem.
+- **Nothing to list,** with no `catalog.json` or only another schema version: the search is
+  greyed out, as with no folder, and the panel says so.
 - **Packages** are looked for in the whole of the catalog's `src/`, every submodule, since
   one description can need another's: TurtleBot 4's includes Create 3's. That adds about
   0.4 s to an import. The solver's reload searches the same way, because it is worked out
@@ -1372,7 +1365,7 @@ files.
 ## Known limitations
 
 - **Ball joints are rejected.** A 3-DoF spherical joint has no honest single-axis bone
-  equivalent. One catalog robot (Cassie) is affected; everything else parses.
+  equivalent. Of the 186 robots in `robot_descriptions`, one (Cassie) is affected.
 - **PyRoki reads URDF only.** MJCF rigs are bridged by rendering the parsed kinematic
   tree back out as a minimal URDF, which works but is one more moving part.
 - **Windows long paths.** The bundled wheels unpack to deeply nested directories —

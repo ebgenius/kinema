@@ -2,8 +2,8 @@
 
 Import a robot description from disk -- URDF, xacro or MJCF -- get a single
 clean armature with one 1-DoF bone per joint, and drive it with PyRoki IK that
-behaves like an ordinary Blender IK control. A bundled catalogue of 186 robots
-says where to find one; Kinema downloads nothing itself.
+behaves like an ordinary Blender IK control. A local kinema_catalog, set as the
+Catalog Folder, is searched and imported from; Kinema downloads nothing itself.
 
 Extension metadata lives in ``blender_manifest.toml``; there is deliberately no
 ``bl_info`` here, since Blender 4.2+ extensions take their metadata from the
