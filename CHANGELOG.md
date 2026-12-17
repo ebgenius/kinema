@@ -388,8 +388,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   neighbours alone: a 0.1 rad move over 8 frames into a 1.1 rad move the same way over 40
   peaked at 1.72 times its average speed, where Resolve Overlaps sizes a joint move for
   1.5. A joint key between joint moves now has handles a third of the way to its
-  neighbours: flat where the job starts and ends, a joint turns back or holds, or a motion
-  has Stop ticked; elsewhere carrying the joint through the waypoint at 1.5 times the
+  neighbours: flat where the job starts and ends, a joint turns back or holds, a motion has
+  Stop ticked, and at both ends of a joint move across a gap, which Resolve Overlaps sizes
+  stopping at each; elsewhere carrying the joint through the waypoint at 1.5 times the
   slower move's average speed, so neither move goes faster than 1.5 times its own or
   accelerates harder than 6 times its change over its duration squared. Two even moves the
   same way play as before, and meet at no acceleration. Keys outside the job are left as

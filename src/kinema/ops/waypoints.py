@@ -90,6 +90,7 @@ from mathutils import Matrix
 from ..rig import builder, motion_check
 from ..rig.velocity import frames_along, through_slope
 from ..rig.waypoints import (
+    MADE_BRIDGE,
     MADE_HOLD,
     MOVE_JOINT,
     MOVE_LINEAR,
@@ -2851,9 +2852,12 @@ def _shape_joint_keys(rig, plan, placement=None) -> None:
     :func:`~kinema.rig.velocity.frames_to_move` times a joint move for 1.5.
     Instead each key's handles lie a third of the way to its neighbours, at
     :func:`~kinema.rig.velocity.through_slope`: flat where the joint turns
-    back, holds or has no key beyond, and where the job starts, ends or a
-    motion stops; else carrying the joint through the waypoint as fast as
-    neither move it joins goes past its timing.
+    back, holds or has no key beyond, where the job starts, ends or a motion
+    stops, and at both ends of the joint move across a gap, which Resolve
+    Overlaps sizes stopping at each, mimic joints held at a limit part-way
+    included (:func:`~kinema.rig.velocity.frames_along`); else carrying the
+    joint through the waypoint as fast as neither move it joins goes past its
+    timing.
 
     Left to Blender: keys outside the job, though a neighbour there sets the
     slope like any other, and keys on a move ``placement`` keys as a line, or
@@ -2865,7 +2869,11 @@ def _shape_joint_keys(rig, plan, placement=None) -> None:
         return
     first, last = plan[0].start_frame, plan[-1].end_frame
     stopped = {span.end_frame for span in plan if span.stop}
-    flat = {first, last} | stopped
+    bridged = {
+        frame for span in plan if span.made == MADE_BRIDGE
+        for frame in (span.start_frame, span.end_frame)
+    }
+    flat = {first, last} | stopped | bridged
     # A key on a line, its ends included.
     lined = [
         (span.start_frame, span.end_frame)

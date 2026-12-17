@@ -8,7 +8,7 @@ The claims:
 * two even moves the same way pass their waypoint without stopping, as they
   did on Blender's own handles;
 * a motion with Stop ticked, or a joint that turns back, comes to rest at the
-  waypoint;
+  waypoint, and so does the joint move across a gap at both its ends;
 * Blender's Default Interpolation doesn't reach the keys;
 * a key outside the job, or one a linear move touches, is left as Blender keys it.
 """
@@ -146,6 +146,24 @@ class TestThroughAWaypoint:
         _within_timing(curve, 1, 25, 0.6)
 
 
+    def test_the_joint_move_across_a_gap_stops_at_both_ends(self, addon, api, arm6):
+        """Resolve Overlaps sizes it stopping at each end, and a mimic held at a
+        limit part-way is timed by where along it it is fastest."""
+        api.add_waypoint(arm6, "a", A)
+        api.add_waypoint(arm6, "b", B)
+        api.add_waypoint(arm6, "c", C)
+        api.add_waypoint(arm6, "far", [1.8, -0.3, 0.9, 0.3, 0.3, 0.0])
+        api.add_motion(arm6, "a", "b", 1, 25, name="in")
+        api.add_motion(arm6, "c", "far", 45, 69, name="out")
+        report = api.generate(arm6)
+        assert report.done, report
+        assert "joint move" in report.message, "precondition: a joint move across the gap"
+        curve = _curve(addon, arm6)
+        for frame in (25, 45):
+            assert _speed(curve, frame) == pytest.approx(0.0, abs=AT_REST), frame
+        _within_timing(curve, 25, 45, 0.6)
+
+
 class TestKeys:
     def test_default_interpolation_doesnt_reach_them(self, addon, api, arm6):
         """Python's keyframe_insert ignores the preference; the keys are given
@@ -217,3 +235,6 @@ class TestKeys:
             "LINEAR", "VECTOR", "VECTOR",
         )
         assert point.co[1] == pytest.approx(1.0)
+        # The job ends at rest, though the key past it goes on the same way.
+        end = next(p for p in _curve(addon, arm6).keyframe_points if p.co[0] == 25)
+        assert end.handle_right[1] == pytest.approx(end.co[1], abs=1e-6)
