@@ -1236,7 +1236,7 @@ class KINEMA_OT_bake_ik(KinemaRigOperator):
         return found
 
 
-def _action_frame(rig, frame: float) -> float:
+def action_frame(rig, frame: float) -> float:
     """Scene ``frame`` in the time of the keys being edited: see :func:`_in_action_time`."""
     anim = rig.animation_data
     if anim is None or not anim.use_tweak_mode:
@@ -1256,7 +1256,7 @@ def _in_action_time(rig, first: int, last: int) -> tuple[float, float]:
     if anim is None or not anim.use_tweak_mode or first > last:
         # An empty range stays empty: sorted, a reversed one would not be.
         return first, last
-    ends = sorted(_action_frame(rig, f) for f in (first, last))
+    ends = sorted(action_frame(rig, f) for f in (first, last))
     return ends[0], ends[1]
 
 
@@ -1381,8 +1381,8 @@ def _key_switch_off(rig, first: int, last: int) -> None:
     range is in the strip's time, as the baked keys are; a reversed strip plays
     its action backwards, so there it runs the other way.
     """
-    low, high = sorted((_action_frame(rig, first), _action_frame(rig, last)))
-    before, after = sorted((_action_frame(rig, first - 1), _action_frame(rig, last + 1)))
+    low, high = sorted((action_frame(rig, first), action_frame(rig, last)))
+    before, after = sorted((action_frame(rig, first - 1), action_frame(rig, last + 1)))
     for container in own_fcurve_containers(rig):
         for curve in container:
             if curve.data_path != builder.PROP_IK_ENABLED or curve.mute:

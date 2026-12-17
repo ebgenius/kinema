@@ -290,8 +290,8 @@ Each motion says how the robot moves:
 **Generate Motion** writes it out as ordinary keyframes, and keys the live-IK switch so each
 span is solved the way it should be:
 - a joint move keys the joint channels, eased: at most 1.5 times its average speed.
-  Between two joint moves a joint carries on through the waypoint as fast as neither move
-  goes past that. It comes to rest where the job starts and ends, where it turns back or
+  Between two joint moves a joint carries on through the waypoint at Blender's own pace,
+  held to what keeps both moves within that. It comes to rest where the job starts and ends, where it turns back or
   holds, where the motion has Stop ticked, and at both ends of a joint move across a gap.
   Blender's Default Interpolation doesn't apply. Where a joint move meets a linear move,
   its key otherwise keeps Blender's own handles, so the move can run faster than that

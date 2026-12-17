@@ -111,6 +111,50 @@ class TestThroughAWaypoint:
         _within_timing(curve, 1, 9, 0.1)
         _within_timing(curve, 9, 49, 1.1)
 
+    def test_a_run_of_even_moves_keeps_blenders_steady_pace(self, addon, api, arm6):
+        """Joint 1 0.55 rad every 6 frames: Blender's handles keep it near steady,
+        at 95% of its 3.15 rad/s at the most. Each key at the most a move's timing
+        allows, it slowed and sped up at each, to 104%."""
+        for index, value in enumerate((0.0, 0.55, 1.10, 1.65, 2.20)):
+            api.add_waypoint(arm6, f"w{index}", [value, *A[1:]])
+        for index, frame in enumerate((1, 7, 13, 19)):
+            api.add_motion(arm6, f"w{index}", f"w{index + 1}", frame, frame + 6)
+        report = api.generate(arm6)
+        assert report.done, report
+        assert report.flagged == 0, report.message
+        assert max(row.speed_ratio for row in arm6.kinema_motion_check) <= 1.0
+
+    def test_in_a_strip_tweaked_in_the_nla_it_is_the_strips_time(self, addon, api, arm6):
+        """A strip of the user's at frame 101, tweaked: the keys land in its own
+        time, 100 frames earlier, and are shaped there."""
+        import bpy
+
+        builder = importlib.import_module(f"{addon.__name__}.rig.builder")
+        wrist = builder.joint_bones(arm6)[5]
+        for frame in (1, 150):
+            wrist.rotation_euler[1] = 0.0
+            wrist.keyframe_insert("rotation_euler", index=1, frame=frame)
+        anim = arm6.animation_data
+        track = anim.nla_tracks.new()
+        strip = track.strips.new("mine", 101, anim.action)
+        anim.action = None
+        anim.nla_tracks.active = track
+        track.select = strip.select = True
+        anim.use_tweak_mode = True
+        to_action = lambda f: anim.nla_tweak_strip_time_to_scene(float(f), invert=True)  # noqa: E731
+        assert to_action(109) == pytest.approx(9.0), "precondition: 100 frames on"
+        api.add_waypoint(arm6, "a", A)
+        api.add_waypoint(arm6, "near", NEAR)
+        api.add_waypoint(arm6, "c", C)
+        api.add_motion(arm6, "a", "near", 101, 109, name="short")
+        api.add_motion(arm6, "near", "c", 109, 149, name="long")
+        assert api.generate(arm6).done
+        assert bpy.context.object.animation_data.use_tweak_mode, "precondition: still tweaked"
+        curve = _curve(addon, arm6)
+        assert abs(_speed(curve, 9)) > 0.1, "precondition: it carries on through 'near'"
+        _within_timing(curve, 1, 9, 0.1)
+        _within_timing(curve, 9, 49, 1.1)
+
     def test_two_even_moves_the_same_way_pass_without_stopping(self, addon, api, arm6):
         api.add_waypoint(arm6, "a", A)
         api.add_waypoint(arm6, "b", B)

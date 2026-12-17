@@ -96,21 +96,22 @@ EASED_SPEED = 1.5
 EASED_ACCELERATION = 6.0
 
 
-def through_slope(before, here, after) -> float:
+def through_slope(before, here, after, natural: float | None = None) -> float:
     """How fast a joint keyed at ``here`` passes it, in units per frame: the
     slope Generate Motion gives the key, between ``before`` and ``after``.
 
     Each is a ``(frame, value)`` key, or None where there is none. Zero, a
     stop, where the joint turns back or holds on either side, or has no key on
-    one. Otherwise as fast as it can go without either move it joins going
+    one. Otherwise ``natural``, the slope Blender's own handles give the key,
+    held to as fast as the joint can go without either move it joins going
     faster or accelerating harder than the eased curve it is timed for:
-    :data:`EASED_SPEED` times the slower move's average speed. Keyed with
-    handles a third of the way to each neighbour, a move whose ends carry at
-    most that much is a cubic that never turns back, at most :data:`EASED_SPEED`
-    times its average speed and :data:`EASED_ACCELERATION` times its change
-    over its duration squared, as a stop at each end is. Two even moves the
-    same way meet at the speed their curves already have there, and at no
-    acceleration.
+    :data:`EASED_SPEED` times the slower move's average speed. That, where
+    ``natural`` is None, and zero where it goes the other way.
+
+    Keyed with handles a third of the way to each neighbour, a move whose ends
+    carry between none and that much is a cubic that never turns back, at most
+    :data:`EASED_SPEED` times its average speed and :data:`EASED_ACCELERATION`
+    times its change over its duration squared, as a stop at each end is.
     """
     if before is None or after is None:
         return 0.0
@@ -120,7 +121,12 @@ def through_slope(before, here, after) -> float:
     into, out = (v1 - v0) / (x1 - x0), (v2 - v1) / (x2 - x1)
     if into * out <= 0.0:
         return 0.0
-    return math.copysign(EASED_SPEED * min(abs(into), abs(out)), into)
+    most = EASED_SPEED * min(abs(into), abs(out))
+    if natural is None:
+        return math.copysign(most, into)
+    if natural * into <= 0.0:
+        return 0.0
+    return math.copysign(min(abs(natural), most), into)
 
 
 def frames_to_move(changes, speeds, accelerations, fps: float) -> int:

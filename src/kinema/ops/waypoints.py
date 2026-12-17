@@ -111,7 +111,7 @@ from ..solver.chain import chain_from_rig, mimic_rules
 from ..ui.panel import active_rig
 from . import before_optimize, references, strips, velocity
 from . import collision as collision_ops
-from .ik import joint_channel, key_joint_value, own_fcurve_containers
+from .ik import action_frame, joint_channel, key_joint_value, own_fcurve_containers
 from .outcome import Outcome, reported
 from .pose import apply_joint_values, bone_matrices, joint_values
 from .velocity import acceleration_limit_of, joint_value, limit_of
@@ -2858,29 +2858,36 @@ def _shape_joint_keys(rig, plan, placement=None) -> None:
     Overlaps sizes stopping at each, mimic joints held at a limit part-way
     included (:func:`~kinema.rig.velocity.frames_along`); else carrying the
     joint through the waypoint as fast as neither move it joins goes past its
-    timing.
+    timing, at Blender's own slope where that is no faster: a run of even moves
+    keeps the near-steady pace Blender gives it.
 
     Left to Blender: keys outside the job, though a neighbour there sets the
     slope like any other, and keys on a move ``placement`` keys as a line, or
     at either end of one, but for a motion's Stop and the gap move's ends.
-    Optimize Motion starts from
-    those, and shaped, the line of test_optimize's TIGHT job came out of it
-    ending at 1.44 m/s² where it ended at 0.77.
+    Optimize Motion starts from those, and shaped, the line of test_optimize's
+    TIGHT job came out of it ending at 1.44 m/s² where it ended at 0.77.
     """
     if not plan:
         return
-    first, last = plan[0].start_frame, plan[-1].end_frame
-    stopped = {span.end_frame for span in plan if span.stop}
-    bridged = {
-        frame for span in plan if span.made == MADE_BRIDGE
+
+    # In the time of the keys: a strip of the user's tweaked in the NLA holds
+    # them in its own, which keyframe_insert maps scene frames into.
+    def at(frame):
+        return action_frame(rig, frame)
+
+    def among(frame, frames):
+        return any(abs(frame - other) < 1e-3 for other in frames)
+
+    first, last = sorted((at(plan[0].start_frame), at(plan[-1].end_frame)))
+    # Flat even where a line touches them: a motion's stop, and the gap move's ends.
+    held = [at(span.end_frame) for span in plan if span.stop] + [
+        at(frame) for span in plan if span.made == MADE_BRIDGE
         for frame in (span.start_frame, span.end_frame)
-    }
-    # Flat even where a line touches them.
-    held = stopped | bridged
-    flat = {first, last} | held
+    ]
+    flat = [first, last, *held]
     # A key on a line, its ends included.
     lined = [
-        (span.start_frame, span.end_frame)
+        sorted((at(span.start_frame), at(span.end_frame)))
         for span in plan
         if keyed_as(span, placement) == MOVE_LINEAR
     ]
@@ -2889,18 +2896,23 @@ def _shape_joint_keys(rig, plan, placement=None) -> None:
         for curve in container:
             if (curve.data_path, curve.array_index) not in wanted:
                 continue
+            curve.update()  # Blender's own handles, for each key's own slope.
             points = sorted(curve.keyframe_points, key=lambda point: point.co[0])
             keys = [(float(point.co[0]), float(point.co[1])) for point in points]
+            natural = [_handle_slope(point) for point in points]
             for index, point in enumerate(points):
                 frame, value = keys[index]
                 if not first - 1e-3 <= frame <= last + 1e-3:
                     continue
                 on_line = any(a - 1e-3 <= frame <= b + 1e-3 for a, b in lined)
-                if on_line and round(frame) not in held:
+                if on_line and not among(frame, held):
                     continue
                 before = keys[index - 1] if index else None
                 after = keys[index + 1] if index + 1 < len(keys) else None
-                slope = 0.0 if round(frame) in flat else through_slope(before, keys[index], after)
+                slope = (
+                    0.0 if among(frame, flat)
+                    else through_slope(before, keys[index], after, natural[index])
+                )
                 point.interpolation = "BEZIER"
                 point.handle_left_type, point.handle_right_type = "FREE", "FREE"
                 left = (frame - before[0]) / 3.0 if before else 1.0
@@ -2908,6 +2920,16 @@ def _shape_joint_keys(rig, plan, placement=None) -> None:
                 point.handle_left = (frame - left, value - slope * left)
                 point.handle_right = (frame + right, value + slope * right)
             curve.update()
+
+
+def _handle_slope(point) -> float:
+    """The slope of a key's handles, per frame: its right one's, or its left's
+    where the right one is level with the key in time."""
+    for (x, y), sign in ((point.handle_right, 1.0), (point.handle_left, -1.0)):
+        run = (x - point.co[0]) * sign
+        if run > 1e-9:
+            return (y - point.co[1]) * sign / run
+    return 0.0
 
 
 def _handlers_suspended():

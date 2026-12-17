@@ -272,6 +272,18 @@ class TestThroughSlope:
     def test_downhill_keeps_its_sign(self):
         assert velocity.through_slope((1, 1.2), (25, 0.6), (49, 0.0)) == pytest.approx(-0.0375)
 
+    def test_blenders_own_slope_where_it_is_no_faster(self):
+        # A run of even moves: Blender's 0.025 a frame is under the 0.0375 allowed.
+        assert velocity.through_slope((1, 0.0), (25, 0.6), (49, 1.2), 0.025) == 0.025
+
+    def test_blenders_own_slope_held_to_the_slower_move(self):
+        assert velocity.through_slope((1, 0.0), (9, 0.1), (49, 1.2), 0.0225) == pytest.approx(
+            0.01875
+        )
+
+    def test_blenders_own_slope_the_other_way_is_a_stop(self):
+        assert velocity.through_slope((1, 0.0), (25, 0.6), (49, 1.2), -0.01) == 0.0
+
     @pytest.mark.parametrize(
         ("before", "after"),
         [
