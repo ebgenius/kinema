@@ -392,9 +392,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   has Stop ticked; elsewhere carrying the joint through the waypoint at 1.5 times the
   slower move's average speed, so neither move goes faster than 1.5 times its own or
   accelerates harder than 6 times its change over its duration squared. Two even moves the
-  same way play as before, and meet at no acceleration. Keys outside the job, and those a
-  linear move touches, are left as Blender keys them: Optimize Motion starts from those,
-  and shaped, a test job's line came out of it ending at 1.44 m/s² where it ended at 0.77.
+  same way play as before, and meet at no acceleration. Keys outside the job are left as
+  Blender keys them, and so are those a linear move touches, except at a Stop. Those keys
+  aren't shaped because Optimize Motion starts from them: shaped, a test job's line came
+  out of Optimize Motion ending at 1.44 m/s² instead of 0.77 (#219).
   Blender's Default Interpolation never reached these keys: Python's `keyframe_insert`
   ignores it.
 

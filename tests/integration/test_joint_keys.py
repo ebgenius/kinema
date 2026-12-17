@@ -166,6 +166,21 @@ class TestKeys:
         assert {point.interpolation for point in curve.keyframe_points} == {"BEZIER"}
         _within_timing(curve, 1, 25, 0.6)
 
+    def test_a_stop_where_a_line_starts_is_kept(self, addon, api, arm6):
+        """The joint move into the line comes to rest at its waypoint all the same."""
+        api.add_ik_target(arm6)
+        api.add_waypoint(arm6, "a", A)
+        api.add_waypoint(arm6, "b", B)
+        api.add_waypoint(arm6, "c", C)
+        api.add_motion(arm6, "a", "b", 1, 25, stop=True)
+        api.add_motion(arm6, "b", "c", 25, 49, move="LINEAR")
+        assert api.generate(arm6).done
+        curve = _curve(addon, arm6)
+        stop = next(point for point in curve.keyframe_points if point.co[0] == 25)
+        assert stop.handle_left[1] == pytest.approx(stop.co[1], abs=1e-6)
+        arriving = (curve.evaluate(25) - curve.evaluate(25 - STEP)) / STEP * FPS
+        assert arriving == pytest.approx(0.0, abs=AT_REST)
+
     def test_those_a_line_touches_are_left_to_blender(self, addon, api, arm6):
         """Optimize Motion starts from them, and shaped, it found a rougher end
         to test_optimize's TIGHT line."""

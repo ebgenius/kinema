@@ -2857,14 +2857,15 @@ def _shape_joint_keys(rig, plan, placement=None) -> None:
 
     Left to Blender: keys outside the job, though a neighbour there sets the
     slope like any other, and keys on a move ``placement`` keys as a line, or
-    at either end of one. Optimize Motion starts from those, and shaped, the
-    line of test_optimize's TIGHT job came out of it ending at 1.44 m/s²
-    where it ended at 0.77.
+    at either end of one, but for a motion's Stop. Optimize Motion starts from
+    those, and shaped, the line of test_optimize's TIGHT job came out of it
+    ending at 1.44 m/s² where it ended at 0.77.
     """
     if not plan:
         return
     first, last = plan[0].start_frame, plan[-1].end_frame
-    stops = {first, last} | {span.end_frame for span in plan if span.stop}
+    stopped = {span.end_frame for span in plan if span.stop}
+    flat = {first, last} | stopped
     # A key on a line, its ends included.
     lined = [
         (span.start_frame, span.end_frame)
@@ -2882,11 +2883,12 @@ def _shape_joint_keys(rig, plan, placement=None) -> None:
                 frame, value = keys[index]
                 if not first - 1e-3 <= frame <= last + 1e-3:
                     continue
-                if any(a - 1e-3 <= frame <= b + 1e-3 for a, b in lined):
+                stops = round(frame) in stopped
+                if not stops and any(a - 1e-3 <= frame <= b + 1e-3 for a, b in lined):
                     continue
                 before = keys[index - 1] if index else None
                 after = keys[index + 1] if index + 1 < len(keys) else None
-                slope = 0.0 if round(frame) in stops else through_slope(before, keys[index], after)
+                slope = 0.0 if round(frame) in flat else through_slope(before, keys[index], after)
                 point.interpolation = "BEZIER"
                 point.handle_left_type, point.handle_right_type = "FREE", "FREE"
                 left = (frame - before[0]) / 3.0 if before else 1.0

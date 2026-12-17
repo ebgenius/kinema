@@ -292,7 +292,9 @@ span is solved the way it should be:
 - a joint move keys the joint channels, eased: at most 1.5 times its average speed.
   Between two joint moves a joint carries on through the waypoint as fast as neither move
   goes past that, and comes to rest where it turns back or holds, or the motion has Stop
-  ticked. Blender's Default Interpolation doesn't apply;
+  ticked. Blender's Default Interpolation doesn't apply. Where a joint move meets a linear
+  move, its key keeps Blender's own handles unless the motion stops there, so the move
+  can run faster than that until Optimize Motion solves it (#219);
 - a linear move keys the IK goal, plus the joints at both ends in the configurations they
   were taught in. IK solves every frame of the move from those, so the line runs in the taught
   configuration.
