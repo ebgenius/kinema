@@ -823,6 +823,7 @@ def invalidate(rig_name: str | None = None) -> None:
         _cache.clear()
         _pyroki_cache.clear()
         _deferred.clear()
+        pyroki_backend.forget()
     else:
         _cache.pop(rig_name, None)
         # Matched on the stored name rather than the key, which is now an
