@@ -135,6 +135,8 @@ def unresolved(entry: FolderEntry, error: str) -> Importable | None:
             or other.submodule == entry.submodule
             or not within(other.entry)
             or not within(Path(SOURCES, other.submodule).as_posix())
+            # Nor one a link takes out of the catalog: it isn't looked into.
+            or not inside(other.root, Path(SOURCES, other.submodule).as_posix())
         ):
             continue
         if package in PurePosixPath(other.entry.replace("\\", "/")).parts:

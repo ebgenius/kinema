@@ -334,6 +334,27 @@ class TestUnresolved:
         entry = _entry(clone, "fixture_arm")
         assert source.unresolved(entry, "Package not found: fixture_common") is None
 
+    @pytest.mark.parametrize("kind", LINKS)
+    def test_a_submodule_linked_out_of_the_catalog_isnt_looked_into(
+        self, clone, tmp_path, kind, monkeypatch
+    ):
+        add_common_entry(clone)
+        (clone / "src" / "common_repo").rmdir()
+        outside = tmp_path / "empty_elsewhere"
+        outside.mkdir()
+        _link(clone / "src" / "common_repo", outside, kind)
+        entry, error = self._failed(clone)
+        looked = []
+        real = Path.iterdir
+
+        def iterdir(self):
+            looked.append(self)
+            return real(self)
+
+        monkeypatch.setattr(Path, "iterdir", iterdir)
+        assert source.unresolved(entry, error) is None
+        assert clone / "src" / "common_repo" not in looked
+
     def test_another_failure_is_left_to_the_import(self, clone):
         add_common_entry(clone)
         entry = _entry(clone, "fixture_arm")
