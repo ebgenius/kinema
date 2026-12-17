@@ -217,7 +217,10 @@ class TestImportable:
         _link(clone / "descriptions", elsewhere, kind)
         _rewrite(clone, "fixture_tool", entry="descriptions/urdf/tool.urdf")
         found = source.importable(_entry(clone, "fixture_tool"))
-        assert found.problem.endswith("leads outside the catalog through a link")
+        assert found.problem == (
+            "Fixture Tool: its entry descriptions/urdf/tool.urdf leads outside the catalog "
+            "through a link"
+        )
 
     @pytest.mark.parametrize("kind", LINKS)
     def test_a_mesh_base_through_a_link_out_of_the_catalog_isnt_followed(
@@ -255,6 +258,28 @@ class TestImportable:
         found = source.importable(_entry(clone, "fixture_tool"))
         assert not found.problem
         assert found.path == clone / "src/linked_repo/urdf/tool.urdf"
+
+    def test_links_in_a_loop_lead_to_no_file(self, clone):
+        _link(clone / "loop_a", clone / "loop_b", "symlink")
+        _link(clone / "loop_b", clone / "loop_a", "symlink")
+        _rewrite(clone, "fixture_tool", entry="loop_a/tool.urdf")
+        found = source.importable(_entry(clone, "fixture_tool"))
+        assert found.problem == "Fixture Tool: no loop_a/tool.urdf"
+
+    def test_a_path_that_cant_be_resolved_isnt_followed(self, clone, monkeypatch):
+        """As one with a NUL in it, on Linux or macOS, where lstat refuses it."""
+        _rewrite(clone, "fixture_tool", entry="src/tool_repo/urdf/to\x00ol.urdf")
+        real = Path.resolve
+
+        def resolve(self, strict=False):
+            if "\x00" in str(self):
+                raise ValueError("embedded null byte")
+            return real(self, strict)
+
+        monkeypatch.setattr(Path, "resolve", resolve)
+        found = source.importable(_entry(clone, "fixture_tool"))
+        assert found.problem.startswith("Fixture Tool: its entry src/tool_repo/urdf/to")
+        assert found.problem.endswith("leads outside the catalog through a link")
 
     def test_a_catalog_reached_through_a_link_is_still_inside_itself(self, clone, tmp_path):
         _link(tmp_path / "linked_catalog", clone, "symlink")

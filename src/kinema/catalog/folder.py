@@ -424,11 +424,14 @@ def within(relative: str) -> bool:
 def inside(root: Path, relative: str) -> bool:
     """Whether a path an index names, relative to ``root``, the index's
     directory, stays in it once its links are followed: a symbolic link or a
-    junction leading out of the catalog takes it out, as ``..`` would. A link
-    that can't be followed, in a loop say, doesn't stay in it either."""
+    junction leading out of the catalog takes it out, as ``..`` would.
+
+    Links in a loop are left where the loop is, which reads nothing outside it:
+    the file there isn't, and the import says so. A path that can't be resolved
+    at all, as one with a NUL in it can't be on Linux or macOS, doesn't stay in."""
     try:
         return (root / relative).resolve().is_relative_to(root.resolve())
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return False
 
 
