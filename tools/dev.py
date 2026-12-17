@@ -197,8 +197,10 @@ def cmd_debug(args: argparse.Namespace) -> int:
 
 #: Each test's last measured time, which a split suite is balanced by: tests/sharding.py.
 DURATIONS = REPO_ROOT / "tests" / "durations.json"
-#: Memory one Blender test process can take at its peak, solving and compiling.
-GB_PER_JOB = 6
+#: Memory one Blender test process can take at its peak, solving and compiling:
+#: 5.2 to 6.8 GB of private memory across seven processes of a whole run, on
+#: 20 cores and 64 GB.
+GB_PER_JOB = 7
 
 
 def _memory_gb() -> float | None:
@@ -271,8 +273,8 @@ def _jobs(asked: str) -> int:
 
     ``auto`` is half the logical cores, and no more than the memory free holds
     at :data:`GB_PER_JOB` each, at most 8. Measured on 20 cores and 64 GB: four
-    processes solved as fast each as one did, and eight 25% slower each; the
-    whole suite took 281 s in five and 225 s in eight, where one took 21 minutes.
+    processes solved as fast each as one did, and eight 25% slower each. The
+    suite's 2307 tests took 485 s in seven.
     """
     if asked != "auto":
         return max(1, int(asked))

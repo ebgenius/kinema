@@ -1240,8 +1240,8 @@ uv run python tools/dev.py test            # in-Blender suite (real bpy)
 
 The in-Blender suite runs in several Blender processes at once, each with a share of the
 tests: half the logical cores, at most 8, and no more than the memory free when it starts
-holds at 6 GB a process, but always at least one. On 20 cores and 64 GB it has measured 5
-to 8, by what else was open, and the suite took 3½ to 5 minutes, where one process took 21. `-j N` sets the
+holds at 7 GB a process, but always at least one. On 20 cores and 64 GB, the suite's 2307
+tests took 8 minutes in 7 processes, each at most 6.8 GB. `-j N` sets the
 number. `-j 1` runs it in one process, as before, its output as it comes, unless times are
 being recorded. The shares are balanced by each test's last time, in `tests/durations.json`:
 `dev.py test --record-durations` measures them again, and after a run of the whole suite,
