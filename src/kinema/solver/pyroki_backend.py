@@ -89,9 +89,11 @@ class PyrokiSolver:
     actuated_names: tuple[str, ...]
     target_link_index: int
     target_link_name: str
-    #: Cached jitted solves, keyed by which optional costs are in the problem:
-    #: (manipulability, elbow goal). Each combination is a separate JAX kernel
-    #: and a separate compile, which is why the key is not just a bool any more.
+    #: The jitted solves this solver has used, keyed by which optional costs are
+    #: in the problem: (manipulability, elbow goal). Each combination is a
+    #: separate JAX kernel and a separate compile, which is why the key is not
+    #: just a bool any more. The kernels themselves are every solver's:
+    #: :data:`_kernels`.
     #:
     #: Held joints are deliberately *not* in the key. Their cost is in every
     #: kernel with zero weights when nothing is held, so ticking a rail costs
@@ -104,83 +106,8 @@ class PyrokiSolver:
 
     def _solver(self, avoid_singularities: bool, with_elbow: bool = False):
         key = (bool(avoid_singularities), bool(with_elbow))
-        if key in self._compiled:
-            return self._compiled[key]
-
-        from .. import runtime
-
-        stack = runtime.load_solver_stack()
-        if stack is None:
-            raise SolverError(runtime.solver_error() or "JAX stack unavailable")
-
-        jnp, jdc, jaxlie, jaxls, pk = (
-            stack["jnp"], stack["jdc"], stack["jaxlie"], stack["jaxls"], stack["pyroki"]
-        )
-
-        @jdc.jit
-        def _solve(
-            robot, target_wxyz, target_position, link_index, seed,
-            elbow_index, elbow_position, elbow_weight,
-            held_values, held_weights,
-        ):
-            joint_var = robot.joint_var_cls(0)
-            costs = [
-                pk.costs.pose_cost(
-                    robot,
-                    joint_var,
-                    jaxlie.SE3.from_rotation_and_translation(
-                        jaxlie.SO3(target_wxyz), target_position
-                    ),
-                    link_index,
-                    pos_weight=POSITION_WEIGHT,
-                    ori_weight=ORIENTATION_WEIGHT,
-                ),
-                # A constraint, not a penalty: this is the headline difference
-                # from the NumPy fallback.
-                pk.costs.limit_constraint(robot, joint_var),
-                # Keeps successive viewport solves on the same IK branch.
-                pk.costs.rest_cost(joint_var, seed, REST_WEIGHT),
-                # Held joints: the same residual with a per-joint weight, zero
-                # everywhere nothing is held. Always present, so holding one
-                # changes an array rather than the problem's shape.
-                pk.costs.rest_cost(joint_var, held_values, held_weights),
-            ]
-            if avoid_singularities:
-                costs.append(
-                    pk.costs.manipulability_cost(
-                        robot, joint_var, link_index, MANIPULABILITY_WEIGHT
-                    )
-                )
-            if with_elbow:
-                # The same pose cost, with the orientation half switched off:
-                # a position-only goal, which is all an elbow target means.
-                # Its rotation is ignored, so identity is as good as anything.
-                costs.append(
-                    pk.costs.pose_cost(
-                        robot,
-                        joint_var,
-                        jaxlie.SE3.from_rotation_and_translation(
-                            jaxlie.SO3(jnp.array([1.0, 0.0, 0.0, 0.0])), elbow_position
-                        ),
-                        elbow_index,
-                        pos_weight=elbow_weight,
-                        ori_weight=0.0,
-                    )
-                )
-
-            problem = jaxls.LeastSquaresProblem(costs=costs, variables=[joint_var])
-            solution, summary = problem.analyze().solve(
-                initial_vals=jaxls.VarValues.make([joint_var.with_value(seed)]),
-                verbose=False,
-                linear_solver="dense_cholesky",
-                trust_region=jaxls.TrustRegionConfig(lambda_initial=1.0),
-                return_summary=True,
-            )
-            # How many steps it took, for the readout: part of the kernel's
-            # result, so it costs nothing a solve doesn't already compute.
-            return solution[joint_var], summary.iterations
-
-        self._compiled[key] = (_solve, jnp)
+        if key not in self._compiled:
+            self._compiled[key] = _kernel(*key)
         return self._compiled[key]
 
     def solve(
@@ -252,6 +179,101 @@ class PyrokiSolver:
         identity = np.eye(4)
         identity[:3, 3] = (0.3, 0.0, 0.3)
         self.solve(np.zeros(self.dof), identity)
+
+
+#: The IK kernels, shared by every solver: (manipulability, elbow goal, the
+#: jax_dataclasses module it was made with) ->
+#: (jitted solve, jnp). One function for every robot, so JAX traces it once per
+#: robot *shape* -- its joints and links -- and a rig built again, or another
+#: rig of the same robot, reuses the trace instead of tracing and lowering anew.
+_kernels: dict = {}
+
+
+def forget() -> None:
+    """Drop the shared IK kernels and joint variable classes: a new file, or unregistering."""
+    _kernels.clear()
+    _joint_vars.clear()
+
+
+def _kernel(avoid_singularities: bool, with_elbow: bool):
+    from .. import runtime
+
+    stack = runtime.load_solver_stack()
+    if stack is None:
+        raise SolverError(runtime.solver_error() or "JAX stack unavailable")
+
+    jnp, jdc, jaxlie, jaxls, pk = (
+        stack["jnp"], stack["jdc"], stack["jaxlie"], stack["jaxls"], stack["pyroki"]
+    )
+    key = (avoid_singularities, with_elbow, jdc)
+    if key in _kernels:
+        return _kernels[key]
+
+    @jdc.jit
+    def _solve(
+        robot, target_wxyz, target_position, link_index, seed,
+        elbow_index, elbow_position, elbow_weight,
+        held_values, held_weights,
+    ):
+        joint_var = robot.joint_var_cls(0)
+        costs = [
+            pk.costs.pose_cost(
+                robot,
+                joint_var,
+                jaxlie.SE3.from_rotation_and_translation(
+                    jaxlie.SO3(target_wxyz), target_position
+                ),
+                link_index,
+                pos_weight=POSITION_WEIGHT,
+                ori_weight=ORIENTATION_WEIGHT,
+            ),
+            # A constraint, not a penalty: this is the headline difference
+            # from the NumPy fallback.
+            pk.costs.limit_constraint(robot, joint_var),
+            # Keeps successive viewport solves on the same IK branch.
+            pk.costs.rest_cost(joint_var, seed, REST_WEIGHT),
+            # Held joints: the same residual with a per-joint weight, zero
+            # everywhere nothing is held. Always present, so holding one
+            # changes an array rather than the problem's shape.
+            pk.costs.rest_cost(joint_var, held_values, held_weights),
+        ]
+        if avoid_singularities:
+            costs.append(
+                pk.costs.manipulability_cost(
+                    robot, joint_var, link_index, MANIPULABILITY_WEIGHT
+                )
+            )
+        if with_elbow:
+            # The same pose cost, with the orientation half switched off:
+            # a position-only goal, which is all an elbow target means.
+            # Its rotation is ignored, so identity is as good as anything.
+            costs.append(
+                pk.costs.pose_cost(
+                    robot,
+                    joint_var,
+                    jaxlie.SE3.from_rotation_and_translation(
+                        jaxlie.SO3(jnp.array([1.0, 0.0, 0.0, 0.0])), elbow_position
+                    ),
+                    elbow_index,
+                    pos_weight=elbow_weight,
+                    ori_weight=0.0,
+                )
+            )
+
+        problem = jaxls.LeastSquaresProblem(costs=costs, variables=[joint_var])
+        solution, summary = problem.analyze().solve(
+            initial_vals=jaxls.VarValues.make([joint_var.with_value(seed)]),
+            verbose=False,
+            linear_solver="dense_cholesky",
+            trust_region=jaxls.TrustRegionConfig(lambda_initial=1.0),
+            return_summary=True,
+        )
+        # How many steps it took, for the readout: part of the kernel's
+        # result, so it costs nothing a solve doesn't already compute.
+        return solution[joint_var], summary.iterations
+
+    _kernels[key] = (_solve, jnp)
+    return _kernels[key]
 
 
 # --------------------------------------------------------------------------
@@ -344,6 +366,32 @@ def with_limits(robot, limits: dict[str, tuple[float, float, float]]):
 # --------------------------------------------------------------------------
 # construction
 # --------------------------------------------------------------------------
+#: PyRoki's joint variable classes, one per default configuration.
+_joint_vars: dict = {}
+
+
+def _shared_joint_var(stack, robot):
+    """``robot`` with the joint variable class every robot with its defaults shares.
+
+    ``Robot.from_urdf`` defines a new class each time, and the robot carries it
+    as a static field, which JAX compares by identity. So every robot built --
+    each rig, each rebuild of one -- was new to every kernel it went through,
+    which traced and lowered again, and JAX kept each of those traces. One
+    class per default configuration makes a robot built again the same robot.
+    """
+    jnp, jdc, jaxls = stack["jnp"], stack["jdc"], stack["jaxls"]
+    default = np.asarray(robot.joint_var_cls.default_factory())
+    key = (default.shape, str(default.dtype), default.tobytes(), jaxls)
+    shared = _joint_vars.get(key)
+    if shared is None:
+        value = jnp.asarray(default)
+
+        class JointVar(jaxls.Var, default_factory=lambda: value): ...
+
+        shared = _joint_vars[key] = JointVar
+    return jdc.replace(robot, joint_var_cls=shared)
+
+
 def build(urdf, target_link_name: str) -> PyrokiSolver:
     """Compile a solver for ``urdf`` targeting ``target_link_name``."""
     from .. import runtime
@@ -352,7 +400,7 @@ def build(urdf, target_link_name: str) -> PyrokiSolver:
     if stack is None:
         raise SolverError(runtime.solver_error() or "JAX stack unavailable")
 
-    robot = stack["pyroki"].Robot.from_urdf(urdf)
+    robot = _shared_joint_var(stack, stack["pyroki"].Robot.from_urdf(urdf))
     names = tuple(robot.links.names)
     if target_link_name not in names:
         raise SolverError(

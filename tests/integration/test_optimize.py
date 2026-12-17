@@ -93,8 +93,16 @@ def arm6(addon, fixture_dir, clean_scene, builder, modules):
 
     scene = bpy.context.scene
     scene.render.fps, scene.render.fps_base = 30, 1.0
+    return _build_arm6(fixture_dir, builder, modules)
+
+
+def _build_arm6(fixture_dir, builder, modules):
+    """A new arm6 rig, set up as :func:`arm6` has it: one more beside it, if called again."""
+    import bpy
+
+    before = set(bpy.data.objects)
     assert "FINISHED" in bpy.ops.kinema.build_robot(filepath=str(fixture_dir / "arm6.urdf"))
-    rig = next(o for o in bpy.data.objects if builder.is_kinema_rig(o))
+    (rig,) = [o for o in bpy.data.objects if o not in before and builder.is_kinema_rig(o)]
     bpy.context.view_layer.objects.active = rig
     rig.select_set(True)
     _set_q(builder, rig, HOME)
@@ -554,12 +562,45 @@ class TestOptimizing:
         assert len(trajectory._optimizers) == 1
         optimizer, _ = next(iter(trajectory._optimizers.values()))
         solve = optimizer._fn[0]
+        # Shared by every optimizer, the kernel may hold traces from before
+        # this test: what counts is that the second run adds none.
         compiled = solve._cache_size()
+        assert compiled >= 1
 
         assert "FINISHED" in bpy.ops.kinema.generate_motion()
         assert "FINISHED" in bpy.ops.kinema.optimize_motion()
         assert next(iter(trajectory._optimizers.values()))[0] is optimizer
-        assert solve._cache_size() == compiled == 1
+        assert solve._cache_size() == compiled
+
+    def test_a_second_rig_compiles_nothing(self, arm6, builder, modules, fixture_dir):
+        """A rig of the same robot -- or the same rig built again -- solves on the
+        kernel already traced: one kernel for every optimizer, not one each."""
+        import bpy
+
+        trajectory = modules("solver.trajectory")
+        _job(builder, arm6, ROOMY)
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        ((first, _),) = trajectory._optimizers.values()
+        solve = first._fn[0]
+        compiled = solve._cache_size()
+        assert compiled >= 1
+
+        arm6.select_set(False)
+        second = _build_arm6(fixture_dir, builder, modules)
+        _job(builder, second, ROOMY)
+        optimize = modules("ops.optimize")
+        job = optimize.prepare(bpy.context, second)
+        # Not reported as compiling: the status says so before the solve, the result after.
+        assert job.optimizer.ready(job.robot), "the second rig's solve was taken for a compile"
+        optimize.dispatch(job)
+        assert not job.compile_seconds
+        written, _, message = optimize.finish(bpy.context, job)
+        assert written, message
+        # Only the latest optimizer is kept: the first rig's has gone, its kernel not.
+        ((other, name),) = trajectory._optimizers.values()
+        assert other is not first and name == second.name, "precondition: the second rig's own"
+        assert other._fn[0] is solve
+        assert solve._cache_size() == compiled, "the second rig traced the kernel again"
 
 
 class TestWhileSolving:
@@ -1518,12 +1559,16 @@ class TestKeepingClear:
         assert "FINISHED" in bpy.ops.kinema.optimize_motion()
         ((optimizer, _),) = trajectory._optimizers.values()
         solve = optimizer._fn[0]
+        # The kernel is shared by every optimizer, so it may hold traces from
+        # before this test: what counts is that the second solve adds none.
+        compiled = solve._cache_size()
+        assert compiled >= 1
 
         _obstacle("Wall", (2.0, 0.0, 0.5), size=0.2)
         bpy.context.view_layer.objects.active = arm6
         assert "FINISHED" in bpy.ops.kinema.optimize_motion()
         assert next(iter(trajectory._optimizers.values()))[0] is optimizer
-        assert solve._cache_size() == 1
+        assert solve._cache_size() == compiled
 
 
     def test_the_collision_panel_offers_it(self, arm6, builder, modules):

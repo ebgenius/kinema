@@ -715,7 +715,7 @@ def _tcp_speed_limit(rig) -> float:
 # --------------------------------------------------------------------------
 def dispatch(job: Job) -> None:
     """Hand the solve to JAX. Compiles first if this kernel never has, which waits."""
-    compiled = job.optimizer.compiled
+    compiled = job.optimizer.ready(job.robot)
     started = time.perf_counter()
     try:
         job.pending = job.optimizer.dispatch(job.robot, job.problem)
@@ -932,7 +932,7 @@ class KINEMA_OT_optimize_motion(Operator):
         _status(
             context,
             "Optimizing motion... Esc to cancel"
-            if self._job.optimizer.compiled
+            if self._job.optimizer.ready(self._job.robot)
             else "Compiling the optimizer for this robot and job length...",
         )
         return {"RUNNING_MODAL"}

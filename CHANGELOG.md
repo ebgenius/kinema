@@ -383,6 +383,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Memory no longer grows with each rig built.** PyRoki gives every robot it builds a
+  joint variable class of its own, which JAX compares by identity, and Kinema made each
+  rig's IK and Optimize Motion kernels functions of their own. So a second rig of the
+  same robot, or the same rig built again, traced and lowered every kernel anew, and JAX
+  kept each trace for the session: about 480 MB per rig built and optimized, on arm6.
+  Robots with the same joint defaults now share one class, and every rig shares the IK
+  kernel for each set of optional costs (singularity avoidance, an elbow goal) and the
+  Optimize Motion kernel, which JAX traces once for each robot structure, job length and
+  number of obstacles. A second rig of a robot already solved, or the same rig built
+  again, traces nothing for its first IK solve or first Optimize Motion, which no longer
+  reports a compile, and a session's memory grows only with robots of another structure. Opening a file or unregistering still drops them all.
+  The in-Blender test suite, which builds a rig in most tests, peaked at 19 to 23 GB a
+  process and now at 5 to 7, and runs in 8 minutes where it took 11½.
 - **A Root scaled unevenly is refused** (#209). Scaled more along one axis than another,
   Root shears every rotation under it, and Generate Motion and Optimize Motion missed the
   waypoints' lines and turns: on arm6, Root at (2, 1, 1) left a line turned 22.9° off

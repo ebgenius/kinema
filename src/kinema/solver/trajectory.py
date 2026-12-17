@@ -747,7 +747,8 @@ class Optimizer:
         #: jaxls's own log of every iteration, for diagnosing a solve. Read when
         #: the kernel is traced.
         self.verbose = verbose
-        #: Set once the first solve has been dispatched, which is what compiles.
+        #: Set once the first solve has been dispatched, which is what compiles;
+        #: :meth:`ready` also knows the kernel traced for another optimizer.
         self.compiled = False
         self._fn = None
 
@@ -766,6 +767,14 @@ class Optimizer:
         speed_cost, acceleration_cost = _limit_costs(jaxls)
         collision_cost = _collision_cost(jaxls)
         aim_cost, step_cost, corner_cost = _line_costs(jaxls, jaxlie)
+        verbose = self.verbose
+        # One kernel for every optimizer, so JAX traces it once per robot and
+        # padded size -- not once per rig built: see :data:`_kernels`.
+        key = (verbose, speed_cost, acceleration_cost, collision_cost,
+               aim_cost, step_cost, corner_cost)
+        if key in _kernels:
+            self._fn = _kernels[key]
+            return self._fn
 
         @jdc.jit
         def solve(robot, q_init, targets, position_weight, orientation_weight,
@@ -887,7 +896,7 @@ class Optimizer:
                     initial_vals=values_at(q),
                     linear_solver=jaxls.ConjugateGradientConfig(tolerance_max=STEP_TOLERANCE),
                     termination=jaxls.TerminationConfig(max_iterations=MAX_ITERATIONS),
-                    verbose=self.verbose,
+                    verbose=verbose,
                     return_summary=True,
                 )
                 found = solution[joint(ids)]
@@ -932,8 +941,24 @@ class Optimizer:
             # The kept start's iterations: the other's went into nothing kept.
             return kept, jnp.sum(why[4][best]), (best, reached, *why), clear
 
-        self._fn = (solve, jnp, jaxlie)
+        self._fn = _kernels[key] = (solve, jnp, jaxlie)
         return self._fn
+
+    def ready(self, robot) -> bool:
+        """Whether a solve for ``robot`` dispatches without compiling: this
+        optimizer, or another on the same kernel, has solved for a robot of the
+        same structure at this padded length and with these obstacles."""
+        return self.compiled or self._signature(robot) in _traced
+
+    def _signature(self, robot):
+        """What the kernel is traced for: itself, the robot's structure --
+        joints, links and every other static field, as JAX compares them -- and
+        the padded length and obstacles."""
+        from .. import runtime
+
+        solve = self._kernel()[0]
+        return (solve, runtime.load_solver_stack()["jax"].tree.structure(robot),
+                self.size, self.shape)
 
     def dispatch(self, robot, problem: Problem) -> Pending:
         """Start solving ``problem``, padded, and return without waiting for it.
@@ -997,6 +1022,7 @@ class Optimizer:
             line_arrays,
         )
         self.compiled = True
+        _traced.add(self._signature(robot))
         count = None
         if problem.collision is not None:
             count = (len(problem.collision.link), len(problem.collision.kind))
@@ -1431,6 +1457,14 @@ def _line_costs(jaxls, jaxlie):
 #: so a rig rebuilt under it can have its kernels dropped by name.
 _optimizers: OrderedDict = OrderedDict()
 
+#: The jitted trajectory solve every :class:`Optimizer` shares, by its verbosity
+#: and the cost factories it was made from. A function of its own per optimizer
+#: was new to JAX each time, so each rig -- each rebuild of one -- traced and
+#: lowered the whole kernel again, and JAX kept every one of those traces.
+_kernels: dict = {}
+#: What the shared kernels have been traced for: see :meth:`Optimizer.ready`.
+_traced: set = set()
+
 
 def optimizer(identity, rig_name: str, link: str, frames: int,
               shape: tuple[int, int] | None = None) -> Optimizer:
@@ -1470,6 +1504,8 @@ def forget(rig_name: str | None = None) -> None:
     """
     if rig_name is None:
         _optimizers.clear()
+        _kernels.clear()
+        _traced.clear()
         _costs.clear()
         return
     for key, (_, name) in list(_optimizers.items()):

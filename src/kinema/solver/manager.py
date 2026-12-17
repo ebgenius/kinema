@@ -396,12 +396,18 @@ _pyroki_cache: OrderedDict[
 
 #: How many compiled solvers to keep, least-recently-used evicted first.
 #:
-#: Small on purpose. Each entry pins a JAX-compiled kernel, which is tens of
-#: megabytes, and nothing else would ever drop them: rigs are keyed by name, so
-#: deleting a rig or opening a new file leaves entries behind that no longer
-#: describe anything. An unbounded cache here grew until the machine ran out of
-#: memory. Four covers the case this exists for -- an animator flipping between
-#: a couple of tips -- and anything beyond that pays one rebuild.
+#: Small on purpose. Each entry pins a robot and its solver, and nothing else
+#: would ever drop them: rigs are keyed by name, so deleting a rig or opening a
+#: new file leaves entries behind that no longer describe anything. An unbounded
+#: cache here grew until the machine ran out of memory. Four covers the case
+#: this exists for -- an animator flipping between a couple of tips -- and
+#: anything beyond that pays one rebuild.
+#:
+#: The compiled kernels themselves are not bounded here: every solver shares
+#: them (``pyroki_backend._kernels``), and JAX keeps a trace for each robot
+#: *structure* they have solved for, until :func:`invalidate` drops them all.
+#: Before they were shared, JAX kept a trace for every rig built, evicted from
+#: here or not.
 _PYROKI_CACHE_LIMIT = 4
 
 
@@ -811,9 +817,15 @@ def forget_chain(rig_name: str) -> None:
 def invalidate(rig_name: str | None = None) -> None:
     """Drop cached solvers -- after a rig rebuild, or on unregister.
 
-    The compiled PyRoki solvers go too. They are expensive to rebuild, but the
+    The rig's PyRoki solvers go too. They are expensive to rebuild, but the
     reasons to invalidate -- the bones changed underneath us -- are exactly the
-    reasons a compiled kernel for the old bones must not be reused.
+    reasons a solver for the old bones must not be reused.
+
+    The kernels every solver and optimizer share stay unless ``rig_name`` is
+    None: a new file, or unregistering. They are safe to keep across a rebuild
+    because they hold nothing of any rig's -- the robot, its bones and limits
+    are arguments to them, never values they close over -- and JAX traces them
+    again for a robot of another structure.
     """
     from . import trajectory
 
@@ -823,6 +835,7 @@ def invalidate(rig_name: str | None = None) -> None:
         _cache.clear()
         _pyroki_cache.clear()
         _deferred.clear()
+        pyroki_backend.forget()
     else:
         _cache.pop(rig_name, None)
         # Matched on the stored name rather than the key, which is now an
