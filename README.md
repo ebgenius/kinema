@@ -1354,9 +1354,10 @@ how many `catalog.json` files.
   stops at a package in another submodule not cloned, as TurtleBot 4's does at Create 3's
   unless **Package Search Paths** has it, names that submodule, with the command to clone
   it. In unpacked release zips, which have no git, the pick names what is missing instead.
-- **Paths an entry names** stay inside the catalog: one that is absolute, or climbs out
-  with `..`, isn't followed, and the pick says so. A link in a repository is followed
-  wherever it leads, as a description may name files anywhere itself.
+- **Paths an entry names** stay inside the catalog: one that is absolute, climbs out
+  with `..`, or leads out through a symbolic link or a junction, isn't followed, and the
+  pick says so. A link that stays inside the catalog is followed. What the description
+  file itself names, its includes and meshes, isn't checked.
 - **Add to Asset Browser,** in the preferences, registers the folder as the Asset Library
   *Kinema Catalog*, set to append. It lists the assets in any `.blend` file in the folder.
   Nothing there needs the catalog's index, so robots and tools of your own sit in a
