@@ -191,14 +191,17 @@ without teaching it twice, and a motion is retimed without touching the poses.
   later, and every motion after it with it, so they run one after another, each as long
   as it was. Where the later one starts at another waypoint, the joint move across gets
   as few frames as the joints' speed and acceleration limits allow, mimic joints
-  included, on Blender's default eased keys, from the joint values Generate Motion keys
-  at its ends: where a marker was dragged since teaching too. A joint with no speed limit
+  included, on the eased keys Generate Motion gives it, from the joint values it keys at
+  its ends: where a marker was dragged since teaching too. A joint with no speed limit
   is kept under what the Motion Check calls a jump instead.
   An overlap made by moving a strip in the NLA editor is resolved from where the strip
   plays.
 - Each motion has a **Blend** radius and a **Stop** tick, for Optimize Motion: see
-  *Blending and stopping*, below. Generate Motion keys neither, so changing
-  them needs no Generate Motion again. A new motion starts with the **Blend Radius** in the
+  *Blending and stopping*, below. Generate Motion keys no blend, and of Stop only the
+  joint keys at the motion's waypoint, flat; a line's tool runs on through it until
+  Optimize Motion brings it to rest. Changing a blend needs no Generate Motion
+  again, since Optimize Motion applies it; changing Stop does, as joints Optimize Motion
+  holds keep Generate Motion's keys. A new motion starts with the **Blend Radius** in the
   add-on's preferences, 0 unless you set one.
 - Removing a waypoint removes the motions to and from it. **Go To** jumps to the first
   frame the job is at the waypoint.
@@ -288,7 +291,14 @@ Each motion says how the robot moves:
 
 **Generate Motion** writes it out as ordinary keyframes, and keys the live-IK switch so each
 span is solved the way it should be:
-- a joint move keys the joint channels;
+- a joint move keys the joint channels, eased: at most 1.5 times its average speed.
+  Between two joint moves a joint carries on through the waypoint at Blender's own pace,
+  held to 1.5 times the slower move's average speed, which keeps both moves within that.
+  It comes to rest where the job starts and ends, where it turns back or holds, where the
+  motion has Stop ticked, and at both ends of a joint move across a gap. Blender's Default
+  Interpolation doesn't apply. Where a joint move meets a linear move, its key otherwise
+  keeps Blender's own handles, so the move can run faster than that until Optimize Motion
+  solves it (#219);
 - a linear move keys the IK goal, plus the joints at both ends in the configurations they
   were taught in. IK solves every frame of the move from those, so the line runs in the taught
   configuration.

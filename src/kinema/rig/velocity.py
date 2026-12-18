@@ -87,18 +87,54 @@ def speed(now: float, before: float, frames: int, fps: float) -> float:
     return abs(now - before) * fps / abs(frames)
 
 
-#: A joint move keyed at both ends on Blender's eased curve, stopping at each,
-#: is a smoothstep: fastest halfway, at 1.5 times its average speed, and
+#: A joint move keyed at both ends on an eased curve, stopping at each, is a
+#: smoothstep: fastest halfway, at 1.5 times its average speed, and
 #: accelerating hardest at its ends, 6 times its change over its duration
-#: squared.
+#: squared. A move that carries speed through an end, at no more than 1.5
+#: times its average there (:func:`through_slope`), stays within both.
 EASED_SPEED = 1.5
 EASED_ACCELERATION = 6.0
+
+
+def through_slope(before, here, after, natural: float | None = None) -> float:
+    """How fast a joint keyed at ``here`` passes it, in units per frame: the
+    slope Generate Motion gives the key, between ``before`` and ``after``.
+
+    Each is a ``(frame, value)`` key, or None where there is none. Zero, a
+    stop, where the joint turns back or holds on either side, or has no key on
+    one. Otherwise ``natural``, the slope Blender's own handles give the key,
+    held to as fast as the joint can go without either move it joins going
+    faster or accelerating harder than the eased curve it is timed for:
+    :data:`EASED_SPEED` times the slower move's average speed. That, where
+    ``natural`` is None, and zero where it goes the other way.
+
+    Keyed with handles a third of the way to each neighbour, a move whose ends
+    carry between none and that much is a cubic that never turns back, at most
+    :data:`EASED_SPEED` times its average speed and :data:`EASED_ACCELERATION`
+    times its change over its duration squared, as a stop at each end is.
+    """
+    if before is None or after is None:
+        return 0.0
+    (x0, v0), (x1, v1), (x2, v2) = before, here, after
+    if x1 <= x0 or x2 <= x1:
+        return 0.0
+    into, out = (v1 - v0) / (x1 - x0), (v2 - v1) / (x2 - x1)
+    if into * out <= 0.0:
+        return 0.0
+    most = EASED_SPEED * min(abs(into), abs(out))
+    if natural is None:
+        return math.copysign(most, into)
+    if natural * into <= 0.0:
+        return 0.0
+    return math.copysign(min(abs(natural), most), into)
 
 
 def frames_to_move(changes, speeds, accelerations, fps: float) -> int:
     """The fewest whole frames a joint move making ``changes`` takes, eased as
     keys ease it, with no joint over its limit in ``speeds`` or
-    ``accelerations`` (None where it has none). At least one."""
+    ``accelerations`` (None where it has none). At least one. Timed for a stop
+    at each end, which a move that carries speed through one doesn't exceed:
+    see :data:`EASED_SPEED`."""
     seconds = 0.0
     for change, speed_limit, acceleration_limit in zip(
         changes, speeds, accelerations, strict=True

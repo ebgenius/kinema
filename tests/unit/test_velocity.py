@@ -258,6 +258,73 @@ class TestFramesToMove:
         assert velocity.frames_to_move([1.0], [1.5], [None], 24.0) == 24
 
 
+class TestThroughSlope:
+    """#180: how fast a joint keyed between two moves passes its waypoint."""
+
+    def test_two_even_moves_the_same_way_meet_at_half_as_much_again(self):
+        # 0.6 over 24 frames each side: 0.025 a frame on average, 0.0375 at the key.
+        assert velocity.through_slope((1, 0.0), (25, 0.6), (49, 1.2)) == pytest.approx(0.0375)
+
+    def test_the_slower_move_sets_it(self):
+        # 0.1 over 8 frames into 1.1 over 40: the short move's 0.0125 a frame decides.
+        assert velocity.through_slope((1, 0.0), (9, 0.1), (49, 1.2)) == pytest.approx(0.01875)
+
+    def test_downhill_keeps_its_sign(self):
+        assert velocity.through_slope((1, 1.2), (25, 0.6), (49, 0.0)) == pytest.approx(-0.0375)
+
+    def test_blenders_own_slope_where_it_is_no_faster(self):
+        # A run of even moves: Blender's 0.025 a frame is under the 0.0375 allowed.
+        assert velocity.through_slope((1, 0.0), (25, 0.6), (49, 1.2), 0.025) == 0.025
+
+    def test_blenders_own_slope_held_to_the_slower_move(self):
+        assert velocity.through_slope((1, 0.0), (9, 0.1), (49, 1.2), 0.0225) == pytest.approx(
+            0.01875
+        )
+
+    def test_blenders_own_slope_the_other_way_is_a_stop(self):
+        assert velocity.through_slope((1, 0.0), (25, 0.6), (49, 1.2), -0.01) == 0.0
+
+    @pytest.mark.parametrize(
+        ("before", "after"),
+        [
+            ((1, 0.0), (49, 0.0)),  # turns back
+            ((1, 0.6), (49, 1.2)),  # holds before
+            ((1, 0.0), (49, 0.6)),  # holds after
+            (None, (49, 1.2)),  # nothing before
+            ((1, 0.0), None),  # nothing after
+        ],
+    )
+    def test_a_stop_otherwise(self, before, after):
+        assert velocity.through_slope(before, (25, 0.6), after) == 0.0
+
+    @pytest.mark.parametrize("ratio", [0.1, 0.5, 1.0, 2.0, 10.0])
+    def test_neither_move_passes_its_eased_timing(self, ratio):
+        """Keyed with handles at thirds, each move is a cubic: never faster than
+        1.5 times its average, never accelerating harder than 6 times its change
+        over its duration squared, and never turning back."""
+        keys = [(0.0, 0.0), (10.0, 1.0), (10.0 + 10.0 * ratio, 2.0), (40.0 + 10.0 * ratio, 2.5)]
+        slopes = [
+            velocity.through_slope(
+                keys[i - 1] if i else None, keys[i], keys[i + 1] if i + 1 < len(keys) else None
+            )
+            for i in range(len(keys))
+        ]
+        for (x0, v0), (x1, v1), m0, m1 in zip(keys, keys[1:], slopes, slopes[1:], strict=False):
+            span, change = x1 - x0, v1 - v0
+            for step in range(1001):
+                t = step / 1000
+                speed = (
+                    6 * t * (1 - t) * change
+                    + m0 * span * (1 - 4 * t + 3 * t * t)
+                    + m1 * span * (3 * t * t - 2 * t)
+                ) / span
+                bend = abs(
+                    (6 - 12 * t) * change + m0 * span * (6 * t - 4) + m1 * span * (6 * t - 2)
+                ) / span**2
+                assert 0.0 <= speed <= 1.5 * change / span + 1e-12
+                assert bend <= 6.0 * change / span**2 + 1e-12
+
+
 class TestFramesAlong:
     """A joint move timed by following each joint along the eased curve."""
 

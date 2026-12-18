@@ -88,8 +88,9 @@ from bpy.types import Operator, PropertyGroup
 from mathutils import Matrix
 
 from ..rig import builder, motion_check
-from ..rig.velocity import frames_along
+from ..rig.velocity import frames_along, through_slope
 from ..rig.waypoints import (
+    MADE_BRIDGE,
     MADE_HOLD,
     MOVE_JOINT,
     MOVE_LINEAR,
@@ -110,7 +111,7 @@ from ..solver.chain import chain_from_rig, mimic_rules
 from ..ui.panel import active_rig
 from . import before_optimize, references, strips, velocity
 from . import collision as collision_ops
-from .ik import key_joint_value, own_fcurve_containers
+from .ik import action_frame, joint_channel, key_joint_value, own_fcurve_containers
 from .outcome import Outcome, reported
 from .pose import apply_joint_values, bone_matrices, joint_values
 from .velocity import acceleration_limit_of, joint_value, limit_of
@@ -1025,7 +1026,8 @@ def _unwrapped(motion):
 def _joint_move_sizer(rig, fps: float):
     """``frames(start, end)``: how many frames a joint move from one set of joint
     values to another takes, with no joint over its speed or acceleration limit
-    as the Motion Check measures them, keyed on Blender's default eased curve;
+    as the Motion Check measures them, eased to a stop at each end as Generate
+    Motion keys it;
     and the names of the joints that jump on the way, which no number of frames
     smooths out. A joint with no speed limit is kept under what the check calls
     a jump.
@@ -1317,7 +1319,7 @@ def resolve_overlaps(context, rig) -> Outcome:
         message += (
             f". The joint move from '{start.name}' to '{end.name}' takes frames "
             f"{first}-{last}, as few as keep its joints within their speed and "
-            f"acceleration limits, keyed on Blender's default eased curve"
+            f"acceleration limits, eased to a stop at each end"
         )
         jumped = jumping.get(id(motion))
         if jumped:
@@ -1427,11 +1429,13 @@ def generate_job(context, rig) -> Outcome:
             rig.kinema_ik_enabled = False
             rig.keyframe_insert(data_path="kinema_ik_enabled", frame=owned[1])
         _set_linear_interpolation(rig, ik_name)
+        _shape_joint_keys(rig, plan, placement)
         muted = strips.lay_out(rig, plan)
     rig.kinema_generated_range = owned
     # What was generated, so Optimize Motion can tell when the keys no
     # longer follow the waypoints.
     rig.kinema_generated_job = job_signature(rig, blending=False)
+    rig.kinema_generated_stops = stop_signature(rig)
     rig.kinema_optimized_job = ""
     context.scene.frame_set(original)
     checks = check_job(context, rig, plan, placement=placement)
@@ -2433,16 +2437,31 @@ def store_check(rig, checks) -> int:
     return sum(1 for check in checks or () if motion_check.problems(check))
 
 
+def stop_signature(rig) -> str:
+    """The motions with Stop ticked, by name and frames, as Generate Motion keys
+    them: joints come to rest there, and Optimize Motion keeps those keys for
+    the joints it holds. Empty with none, as a rig generated before it was
+    stored is."""
+    stopped = sorted(
+        (motion.name, int(motion.frame_start), int(motion.frame_end))
+        for motion in getattr(rig, "kinema_motions", ())
+        if motion.stop
+    )
+    return repr(stopped) if stopped else ""
+
+
 def job_signature(rig, blending: bool = True) -> str:
     """A fingerprint of the job as it stands: its motions, and the waypoints' poses.
 
     Each motion's name, waypoints, move and frames, and its blend and stop
     unless ``blending`` is False; each waypoint's name, pose and joints.
-    Without blending, it's what Generate Motion reads, which keys neither:
+    Without blending, it's what Generate Motion reads, which keys no blend:
     stored with what it generated, so a blend changed since needs no Generate
-    Motion again. With it, stored with a motion check and compared by the
-    panel, so findings about a job that has since been edited are marked as
-    such instead of being shown as current. The keys are not in it -- editing
+    Motion again. The stops it keys are stored apart (:func:`stop_signature`):
+    a strip's motion is told by this one, which a stop doesn't change. With
+    blending, stored with a motion check and compared by the panel, so findings
+    about a job that has since been edited are marked as such instead of being
+    shown as current. The keys are not in it -- editing
     a curve by hand is only caught by Check Again. A rig saved before motions,
     not converted yet, is fingerprinted as that version did it:
     :func:`_signature_before_motions`.
@@ -2841,6 +2860,94 @@ def _set_linear_interpolation(rig, ik_name: str | None) -> None:
             curve.update()
 
 
+def _shape_joint_keys(rig, plan, placement=None) -> None:
+    """Give the joint keys between joint moves the curve those moves are timed for.
+
+    Blender keys from Python with Auto Clamped handles whatever the
+    preferences say, and those slope a key by its neighbours alone: a short
+    move into a long one the same way went 1.72 times its average speed, where
+    :func:`~kinema.rig.velocity.frames_to_move` times a joint move for 1.5.
+    Instead each key's handles lie a third of the way to its neighbours, at
+    :func:`~kinema.rig.velocity.through_slope`: flat where the joint turns
+    back, holds or has no key beyond, where the job starts, ends or a motion
+    stops, and at both ends of the joint move across a gap, which Resolve
+    Overlaps sizes stopping at each, mimic joints held at a limit part-way
+    included (:func:`~kinema.rig.velocity.frames_along`); else carrying the
+    joint through the waypoint as fast as neither move it joins goes past its
+    timing, at Blender's own slope where that is no faster: a run of even moves
+    keeps the near-steady pace Blender gives it.
+
+    Left to Blender: keys outside the job, though a neighbour there sets the
+    slope like any other, and keys on a move ``placement`` keys as a line, or
+    at either end of one, but for a motion's Stop and the gap move's ends.
+    Optimize Motion starts from those, and shaped, the line of test_optimize's
+    TIGHT job came out of it ending at 1.44 m/s² where it ended at 0.77.
+    """
+    if not plan:
+        return
+
+    # In the time of the keys: a strip of the user's tweaked in the NLA holds
+    # them in its own, which keyframe_insert maps scene frames into.
+    def at(frame):
+        return action_frame(rig, frame)
+
+    def among(frame, frames):
+        return any(abs(frame - other) < 1e-3 for other in frames)
+
+    first, last = sorted((at(plan[0].start_frame), at(plan[-1].end_frame)))
+    # Flat even where a line touches them: a motion's stop, and the gap move's ends.
+    held = [at(span.end_frame) for span in plan if span.stop] + [
+        at(frame) for span in plan if span.made == MADE_BRIDGE
+        for frame in (span.start_frame, span.end_frame)
+    ]
+    flat = [first, last, *held]
+    # A key on a line, its ends included.
+    lined = [
+        sorted((at(span.start_frame), at(span.end_frame)))
+        for span in plan
+        if keyed_as(span, placement) == MOVE_LINEAR
+    ]
+    wanted = {joint_channel(pose_bone) for pose_bone in builder.joint_bones(rig)}
+    for container in own_fcurve_containers(rig):
+        for curve in container:
+            if (curve.data_path, curve.array_index) not in wanted:
+                continue
+            curve.update()  # Blender's own handles, for each key's own slope.
+            points = sorted(curve.keyframe_points, key=lambda point: point.co[0])
+            keys = [(float(point.co[0]), float(point.co[1])) for point in points]
+            natural = [_handle_slope(point) for point in points]
+            for index, point in enumerate(points):
+                frame, value = keys[index]
+                if not first - 1e-3 <= frame <= last + 1e-3:
+                    continue
+                on_line = any(a - 1e-3 <= frame <= b + 1e-3 for a, b in lined)
+                if on_line and not among(frame, held):
+                    continue
+                before = keys[index - 1] if index else None
+                after = keys[index + 1] if index + 1 < len(keys) else None
+                slope = (
+                    0.0 if among(frame, flat)
+                    else through_slope(before, keys[index], after, natural[index])
+                )
+                point.interpolation = "BEZIER"
+                point.handle_left_type, point.handle_right_type = "FREE", "FREE"
+                left = (frame - before[0]) / 3.0 if before else 1.0
+                right = (after[0] - frame) / 3.0 if after else 1.0
+                point.handle_left = (frame - left, value - slope * left)
+                point.handle_right = (frame + right, value + slope * right)
+            curve.update()
+
+
+def _handle_slope(point) -> float:
+    """The slope of a key's handles, per frame: its right one's, or its left's
+    where the right one is level with the key in time."""
+    for (x, y), sign in ((point.handle_right, 1.0), (point.handle_left, -1.0)):
+        run = (x - point.co[0]) * sign
+        if run > 1e-9:
+            return (y - point.co[1]) * sign / run
+    return 0.0
+
+
 def _handlers_suspended():
     from .. import handlers
 
@@ -2909,7 +3016,13 @@ def register_props() -> None:
         description="Fingerprint of the waypoints the last Generate Motion keyed",
         default="",
     )
-    # The same, for the job as Optimize Motion last wrote it: Check Again
+    # The motions with Stop ticked it generated, as stop_signature() saw them.
+    bpy.types.Object.kinema_generated_stops = StringProperty(
+        name="Generated Stops",
+        description="The motions with Stop ticked when Generate Motion last keyed them",
+        default="",
+    )
+    # The job fingerprint again, as Optimize Motion last wrote it: Check Again
     # estimates the frames a move needs only there.
     bpy.types.Object.kinema_optimized_job = StringProperty(
         name="Optimized Job",
@@ -2936,6 +3049,7 @@ def unregister_props() -> None:
     del bpy.types.Object.kinema_motion_check_job
     del bpy.types.Object.kinema_generated_range
     del bpy.types.Object.kinema_generated_job
+    del bpy.types.Object.kinema_generated_stops
     del bpy.types.Object.kinema_job_action
     del bpy.types.Object.kinema_optimized_job
     del bpy.types.Object.kinema_active_waypoint

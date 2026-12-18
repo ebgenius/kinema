@@ -197,10 +197,18 @@ def prepare(context, rig) -> Job:
     signature = wp.job_signature(rig)
     if not rig.kinema_generated_job:
         raise Refused("Generate Motion first: there's no job to optimize yet")
-    # A blend or a stop changed since needs no keys of Generate Motion's.
+    # A blend changed since needs no keys of Generate Motion's.
     if rig.kinema_generated_job != wp.job_signature(rig, blending=False):
         raise Refused(
             "The waypoints or motions have changed since the job was generated: "
+            "Generate Motion again, then optimize"
+        )
+    # A stop does, for the joints Optimize Motion holds: Generate Motion brings
+    # them to rest there. A job generated before it recorded stops has none.
+    if rig.kinema_generated_stops != wp.stop_signature(rig):
+        raise Refused(
+            "Stop is ticked or unticked on a motion since the job was generated, or "
+            "the job is older than Generate Motion bringing joints to rest at a stop: "
             "Generate Motion again, then optimize"
         )
     solver, pyroki = _model(rig)
