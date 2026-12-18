@@ -2439,11 +2439,11 @@ def store_check(rig, checks) -> int:
 def job_signature(rig, blending: bool = True) -> str:
     """A fingerprint of the job as it stands: its motions, and the waypoints' poses.
 
-    Each motion's name, waypoints, move and frames, and its blend and stop
+    Each motion's name, waypoints, move and frames, its stop, and its blend
     unless ``blending`` is False; each waypoint's name, pose and joints.
-    Without blending, it's what Generate Motion reads, which keys neither:
+    Without blending, it's what Generate Motion reads, which keys no blend:
     stored with what it generated, so a blend changed since needs no Generate
-    Motion again. With it, stored with a motion check and compared by the
+    Motion again, but a stop does. With it, stored with a motion check and compared by the
     panel, so findings about a job that has since been edited are marked as
     such instead of being shown as current. The keys are not in it -- editing
     a curve by hand is only caught by Check Again. A rig saved before motions,
@@ -2486,6 +2486,10 @@ def job_signature(rig, blending: bool = True) -> str:
         if blending and (motion.blend > 0.0 or motion.stop):
             # Only then, so a job with neither keeps the fingerprint it had.
             part += (round(float(motion.blend), 6), bool(motion.stop))
+        elif motion.stop:
+            # Generate Motion brings the joints to rest there, which Optimize
+            # Motion keeps for the joints it holds.
+            part += ("stop",)
         parts.append(part)
     return hashlib.sha1(repr(parts).encode("utf-8")).hexdigest()
 

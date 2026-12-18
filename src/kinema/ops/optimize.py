@@ -197,7 +197,8 @@ def prepare(context, rig) -> Job:
     signature = wp.job_signature(rig)
     if not rig.kinema_generated_job:
         raise Refused("Generate Motion first: there's no job to optimize yet")
-    # A blend or a stop changed since needs no keys of Generate Motion's.
+    # A blend changed since needs no keys of Generate Motion's; a stop does,
+    # for the joints Optimize Motion holds.
     if rig.kinema_generated_job != wp.job_signature(rig, blending=False):
         raise Refused(
             "The waypoints or motions have changed since the job was generated: "

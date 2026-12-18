@@ -27,7 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where it peaked at 1.79. Where a line meets a joint move that swings away, which Optimize
   Motion already comes to rest for, a blend keeps the tool moving at the cost of more
   acceleration. Generate Motion keys no blend, and of Stop only the joints coming to rest
-  between two joint moves (#180); its keys stay current when either changes.
+  between two joint moves (#180); its keys stay current when a blend changes, and need
+  Generate Motion again when Stop does, for the joints Optimize Motion holds.
 - **The tool in the Motion Check** (#169). Under each move, the tool's fastest speed and its
   acceleration on the move's first and last frames, with the hardest inside it where that is
   harder, moving and turning, measured as Trace Tool measures them in the robot's own
