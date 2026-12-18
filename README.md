@@ -198,7 +198,8 @@ without teaching it twice, and a motion is retimed without touching the poses.
   plays.
 - Each motion has a **Blend** radius and a **Stop** tick, for Optimize Motion: see
   *Blending and stopping*, below. Generate Motion keys no blend, and of Stop only the
-  joints coming to rest between two joint moves. Changing a blend needs no Generate Motion
+  joint keys at the motion's waypoint, flat; a line's tool runs on through it until
+  Optimize Motion brings it to rest. Changing a blend needs no Generate Motion
   again, since Optimize Motion applies it; changing Stop does, as joints Optimize Motion
   holds keep Generate Motion's keys. A new motion starts with the **Blend Radius** in the
   add-on's preferences, 0 unless you set one.

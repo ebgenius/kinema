@@ -3,8 +3,8 @@
 A motion's Blend radius lets Optimize Motion cut the corner at its end waypoint
 instead of meeting it: within the radius, a line doesn't hold the tool, which
 keeps its speed. Stop brings the tool to rest on the waypoint instead. Generate
-Motion keys no blend, and of Stop only the joints coming to rest between two joint
-moves; the Motion Check measures both.
+Motion keys no blend, and of Stop only the joint keys at the waypoint, flat; the
+Motion Check measures both.
 """
 
 from __future__ import annotations
