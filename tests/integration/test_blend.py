@@ -192,7 +192,21 @@ class TestBlending:
             bpy.ops.kinema.optimize_motion()
         assert "FINISHED" in bpy.ops.kinema.generate_motion()
         _motion(arm6, "B").stop = False
-        with pytest.raises(RuntimeError, match="Generate Motion again"):
+        with pytest.raises(RuntimeError, match="Stop is ticked or unticked"):
+            bpy.ops.kinema.optimize_motion()
+
+    def test_a_job_generated_before_stops_were_recorded_is_told_so(
+        self, arm6, builder, modules  # noqa: F811
+    ):
+        """Generated with Stop ticked, before Generate Motion stored its stops:
+        its held joints don't rest there, and the refusal says why."""
+        import bpy
+
+        _job(builder, arm6, TIGHT)
+        _motion(arm6, "B").stop = True
+        assert "FINISHED" in bpy.ops.kinema.generate_motion()
+        arm6.kinema_generated_stops = ""
+        with pytest.raises(RuntimeError, match="older than Generate Motion bringing joints"):
             bpy.ops.kinema.optimize_motion()
 
     def test_the_check_says_how_close_a_blend_passed(self, arm6, builder, modules):  # noqa: F811
