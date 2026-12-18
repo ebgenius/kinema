@@ -182,8 +182,12 @@ class TestBlending:
         keeps its keys for the joints it holds: ticked since, they're out of date."""
         import bpy
 
+        waypoints = modules("ops.waypoints")
         _job(builder, arm6, TIGHT)
+        job = waypoints.job_signature(arm6, blending=False)
         _motion(arm6, "B").stop = True
+        # A strip is still told as its motion's by the job, which a stop leaves.
+        assert waypoints.job_signature(arm6, blending=False) == job
         with pytest.raises(RuntimeError, match="Generate Motion again"):
             bpy.ops.kinema.optimize_motion()
         assert "FINISHED" in bpy.ops.kinema.generate_motion()

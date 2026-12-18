@@ -209,24 +209,34 @@ class TestThroughAWaypoint:
 
 
 class TestKeys:
-    def test_default_interpolation_doesnt_reach_them(self, addon, api, arm6):
+    @pytest.mark.parametrize("preference", ["CONSTANT", "LINEAR"])
+    def test_default_interpolation_doesnt_reach_them(self, addon, api, arm6, preference):
         """Python's keyframe_insert ignores the preference; the keys are given
-        their curve all the same, should that ever change."""
+        their curve all the same, should that ever change: as with the default."""
         import bpy
+
+        api.add_waypoint(arm6, "a", A)
+        api.add_waypoint(arm6, "b", B)
+        api.add_motion(arm6, "a", "b", 1, 25)
+
+        def keyed():
+            assert api.generate(arm6).done
+            return [
+                (p.interpolation, tuple(p.co), tuple(p.handle_left), tuple(p.handle_right))
+                for p in _curve(addon, arm6).keyframe_points
+            ]
 
         edit = bpy.context.preferences.edit
         was = edit.keyframe_new_interpolation_type
-        edit.keyframe_new_interpolation_type = "CONSTANT"
+        assert was == "BEZIER", "precondition: the default"
+        default = keyed()
+        edit.keyframe_new_interpolation_type = preference
         try:
-            api.add_waypoint(arm6, "a", A)
-            api.add_waypoint(arm6, "b", B)
-            api.add_motion(arm6, "a", "b", 1, 25)
-            assert api.generate(arm6).done
+            assert keyed() == default
         finally:
             edit.keyframe_new_interpolation_type = was
-        curve = _curve(addon, arm6)
-        assert {point.interpolation for point in curve.keyframe_points} == {"BEZIER"}
-        _within_timing(curve, 1, 25, 0.6)
+        assert {key[0] for key in default} == {"BEZIER"}
+        _within_timing(_curve(addon, arm6), 1, 25, 0.6)
 
     def test_the_gap_move_into_a_line_stops_at_its_end(self, addon, api, arm6):
         api.add_ik_target(arm6)

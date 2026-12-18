@@ -1435,6 +1435,7 @@ def generate_job(context, rig) -> Outcome:
     # What was generated, so Optimize Motion can tell when the keys no
     # longer follow the waypoints.
     rig.kinema_generated_job = job_signature(rig, blending=False)
+    rig.kinema_generated_stops = stop_signature(rig)
     rig.kinema_optimized_job = ""
     context.scene.frame_set(original)
     checks = check_job(context, rig, plan, placement=placement)
@@ -2436,16 +2437,31 @@ def store_check(rig, checks) -> int:
     return sum(1 for check in checks or () if motion_check.problems(check))
 
 
+def stop_signature(rig) -> str:
+    """The motions with Stop ticked, by name and frames, as Generate Motion keys
+    them: joints come to rest there, and Optimize Motion keeps those keys for
+    the joints it holds. Empty with none, as a rig generated before it was
+    stored is."""
+    stopped = sorted(
+        (motion.name, int(motion.frame_start), int(motion.frame_end))
+        for motion in getattr(rig, "kinema_motions", ())
+        if motion.stop
+    )
+    return repr(stopped) if stopped else ""
+
+
 def job_signature(rig, blending: bool = True) -> str:
     """A fingerprint of the job as it stands: its motions, and the waypoints' poses.
 
-    Each motion's name, waypoints, move and frames, its stop, and its blend
+    Each motion's name, waypoints, move and frames, and its blend and stop
     unless ``blending`` is False; each waypoint's name, pose and joints.
     Without blending, it's what Generate Motion reads, which keys no blend:
     stored with what it generated, so a blend changed since needs no Generate
-    Motion again, but a stop does. With it, stored with a motion check and compared by the
-    panel, so findings about a job that has since been edited are marked as
-    such instead of being shown as current. The keys are not in it -- editing
+    Motion again. The stops it keys are stored apart (:func:`stop_signature`):
+    a strip's motion is told by this one, which a stop doesn't change. With
+    blending, stored with a motion check and compared by the panel, so findings
+    about a job that has since been edited are marked as such instead of being
+    shown as current. The keys are not in it -- editing
     a curve by hand is only caught by Check Again. A rig saved before motions,
     not converted yet, is fingerprinted as that version did it:
     :func:`_signature_before_motions`.
@@ -2486,10 +2502,6 @@ def job_signature(rig, blending: bool = True) -> str:
         if blending and (motion.blend > 0.0 or motion.stop):
             # Only then, so a job with neither keeps the fingerprint it had.
             part += (round(float(motion.blend), 6), bool(motion.stop))
-        elif motion.stop:
-            # Generate Motion brings the joints to rest there, which Optimize
-            # Motion keeps for the joints it holds.
-            part += ("stop",)
         parts.append(part)
     return hashlib.sha1(repr(parts).encode("utf-8")).hexdigest()
 
@@ -3004,7 +3016,13 @@ def register_props() -> None:
         description="Fingerprint of the waypoints the last Generate Motion keyed",
         default="",
     )
-    # The same, for the job as Optimize Motion last wrote it: Check Again
+    # The motions with Stop ticked it generated, as stop_signature() saw them.
+    bpy.types.Object.kinema_generated_stops = StringProperty(
+        name="Generated Stops",
+        description="The motions with Stop ticked when Generate Motion last keyed them",
+        default="",
+    )
+    # The job fingerprint again, as Optimize Motion last wrote it: Check Again
     # estimates the frames a move needs only there.
     bpy.types.Object.kinema_optimized_job = StringProperty(
         name="Optimized Job",
@@ -3031,6 +3049,7 @@ def unregister_props() -> None:
     del bpy.types.Object.kinema_motion_check_job
     del bpy.types.Object.kinema_generated_range
     del bpy.types.Object.kinema_generated_job
+    del bpy.types.Object.kinema_generated_stops
     del bpy.types.Object.kinema_job_action
     del bpy.types.Object.kinema_optimized_job
     del bpy.types.Object.kinema_active_waypoint
