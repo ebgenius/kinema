@@ -293,11 +293,12 @@ Each motion says how the robot moves:
 span is solved the way it should be:
 - a joint move keys the joint channels, eased: at most 1.5 times its average speed.
   Between two joint moves a joint carries on through the waypoint at Blender's own pace,
-  held to what keeps both moves within that. It comes to rest where the job starts and ends, where it turns back or
-  holds, where the motion has Stop ticked, and at both ends of a joint move across a gap.
-  Blender's Default Interpolation doesn't apply. Where a joint move meets a linear move,
-  its key otherwise keeps Blender's own handles, so the move can run faster than that
-  until Optimize Motion solves it (#219);
+  held to 1.5 times the slower move's average speed, which keeps both moves within that.
+  It comes to rest where the job starts and ends, where it turns back or holds, where the
+  motion has Stop ticked, and at both ends of a joint move across a gap. Blender's Default
+  Interpolation doesn't apply. Where a joint move meets a linear move, its key otherwise
+  keeps Blender's own handles, so the move can run faster than that until Optimize Motion
+  solves it (#219);
 - a linear move keys the IK goal, plus the joints at both ends in the configurations they
   were taught in. IK solves every frame of the move from those, so the line runs in the taught
   configuration.

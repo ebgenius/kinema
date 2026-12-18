@@ -389,19 +389,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   neighbours alone: a 0.1 rad move over 8 frames into a 1.1 rad move the same way over 40
   peaked at 1.72 times its average speed, where Resolve Overlaps sizes a joint move for
   1.5. A joint key between joint moves now has handles a third of the way to its
-  neighbours: flat where the job starts and ends, a joint turns back or holds, a motion has
-  Stop ticked, and at both ends of a joint move across a gap, which Resolve Overlaps sizes
-  stopping at each; elsewhere carrying the joint through the waypoint at Blender's own
-  slope, held to 1.5 times the slower move's average speed, so neither move goes faster
-  than 1.5 times its own or accelerates harder than 6 times its change over its duration
-  squared. Two even moves the same way, and a run of them, play as before. In a strip of
-  the user's tweaked in the NLA, the keys are shaped in the strip's own time. Keys outside the job are left as
-  Blender keys them, and so are those a linear move touches, except at a Stop or at the end
-  of a joint move across a gap. Those keys
-  aren't shaped because Optimize Motion starts from them: shaped, a test job's line came
-  out of Optimize Motion ending at 1.44 m/s² instead of 0.77 (#219).
-  Blender's Default Interpolation never reached these keys: Python's `keyframe_insert`
-  ignores it.
+  neighbours: flat where the job starts and ends, a joint turns back or holds, a motion
+  has Stop ticked, and at both ends of a joint move across a gap, which Resolve Overlaps
+  sizes stopping at each; elsewhere carrying the joint through the waypoint at Blender's
+  own slope, held to 1.5 times the slower move's average speed, so neither move goes
+  faster than 1.5 times its own or accelerates harder than 6 times its change over its
+  duration squared. Two even moves the same way, and a run of them, play as before. When
+  you are editing one of your own NLA strips in tweak mode, the keys are shaped in that
+  strip's time, where Blender puts them. Keys outside the job are left as Blender keys
+  them, and so are those a linear move touches, except at a Stop or at the end of a joint
+  move across a gap. Those keys aren't shaped because Optimize Motion starts from them:
+  shaped, a test job's line came out of Optimize Motion ending at 1.44 m/s² instead of
+  0.77 (#219). Blender's Default Interpolation never reached these keys: Python's
+  `keyframe_insert` ignores it.
 
 - **Memory no longer grows with each rig built.** PyRoki gives every robot it builds a
   joint variable class of its own, which JAX compares by identity, and Kinema made each
