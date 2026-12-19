@@ -384,6 +384,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Optimize Motion keeps moving through the exit of a long blend** (#222).
+  A forward step near the edge could count as going backwards, making the tool
+  rush through the edge and nearly stop on the following linear move.
 - **A joint move into another plays within the timing it is sized for** (#180). Generate
   Motion keyed joints on Blender's Auto Clamped handles, which slope a key by its
   neighbours alone: a 0.1 rad move over 8 frames into a 1.1 rad move the same way over 40

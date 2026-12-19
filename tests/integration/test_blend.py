@@ -76,6 +76,24 @@ class TestBlending:
         assert row.blend == pytest.approx(0.02)
         assert 0.0 < row.passed <= 0.02
 
+    def test_a_long_blend_does_not_send_the_tool_racing_then_stall_it_on_the_line(
+        self, arm6, builder, modules  # noqa: F811
+    ):
+        """Blend halfway along B-C. The surge and stall were around frames
+        91 and 100, well past the frames around B (61) checked for a corner."""
+        import bpy
+
+        _job(builder, arm6, TIGHT, TWO_LINES)
+        _motion(arm6, "B").blend = 0.13  # capped at half of B-C (258 mm)
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        middle = (TIGHT[1] + TIGHT[2]) // 2
+        near = _tool_near(modules, arm6, "B", middle)
+        assert near.distance[middle - AROUND] < 0.129 < near.distance[middle + AROUND]
+        # Mean speed on B-C is 0.129 m/s. Before the fix it peaked at
+        # 0.374 m/s and fell below 0.001 m/s without triggering Motion Check.
+        assert min(near.speed.values()) > 0.05
+        assert max(near.speed.values()) < 0.23
+
     def test_a_line_blended_into_a_joint_move_keeps_moving(
         self, arm6, builder, modules  # noqa: F811
     ):
