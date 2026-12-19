@@ -56,6 +56,8 @@ PROP_FROM = "kinema_kept_from"
 PROP_FROM_SLOT = "kinema_kept_from_slot"
 #: On the copy: the job's first and last frames, which Optimize wrote.
 PROP_FRAMES = "kinema_kept_frames"
+#: The last Kinema write, before any hand edits captured in this copy.
+PROP_KEYS = "kinema_kept_keys"
 #: On the copy: the channels Optimize keyed, ``"<data path>|<index>"`` a line.
 PROP_CHANNELS = "kinema_kept_channels"
 #: On the copy: live IK's switch as it was set, for a rig whose switch nothing keys.
@@ -105,6 +107,7 @@ def keep(rig, first: int, last: int, channels) -> None:
     copy[PROP_KEPT] = rig
     copy[PROP_FROM] = action
     copy[PROP_FRAMES] = (int(first), int(last))
+    copy[PROP_KEYS] = rig.kinema_generated_keys
     copy[PROP_CHANNELS] = "\n".join(f"{path}|{index}" for path, index in channels)
     copy[PROP_IK] = bool(rig.kinema_ik_enabled)
     # The copy's own slot, by handle: its identifier changes if it is renamed.
@@ -343,6 +346,28 @@ def _curves(action, slot):
     return action.fcurves
 
 
+def kept_containers(copy):
+    """The kept slot, without creating any channel bags on a read."""
+    return strips._curves(copy, _slot(copy, copy.get(PROP_SLOT)))
+
+
+def write_containers(rig):
+    """What play_optimized and strips.editing will write, without switching."""
+    anim = rig.animation_data
+    if anim is None:
+        return
+    action, slot = anim.action, getattr(anim, "action_slot", None)
+    if action is not None and action == kept(rig):
+        copy = action
+        action = copy.get(PROP_OVER)
+        slot = _slot(action, copy.get(PROP_OVER_SLOT))
+    if action is not None:
+        yield from strips._curves(action, slot)
+    job = rig.kinema_job_action
+    if job is not None and job != action and not anim.use_tweak_mode:
+        yield from strips._curves(job, strips._slot(rig))
+
+
 def _target(rig):
     """The action and slot Revert would write into: what :func:`strips.editing`
     makes active. The slot is None where editing picks it, the job's own."""
@@ -425,6 +450,7 @@ def revert(context, rig) -> Outcome:
         muted = strips.lay_out(rig, plan) if plan else 0
     context.scene.frame_set(original)
     rig.kinema_optimized_job = ""
+    rig.kinema_generated_keys = copy.get(PROP_KEYS, "")
     drop(rig)
 
     message = f"Reverted Optimize Motion over frames {first}-{last}"

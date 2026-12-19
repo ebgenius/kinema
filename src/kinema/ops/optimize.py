@@ -789,6 +789,7 @@ def finish(context, job: Job) -> tuple[bool, str, str]:
     muted = write_keys(context, rig, frames, q, job.free, wp.job_plan(rig).spans)
 
     rig.kinema_optimized_job = job.signature
+    rig.kinema_generated_keys = wp.written_keys(rig, *rig.kinema_generated_range)
 
     plan = wp.job_plan(rig).spans
     samples = wp.play_job(context, rig, plan)

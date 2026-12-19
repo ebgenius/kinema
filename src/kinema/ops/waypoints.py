@@ -1344,6 +1344,20 @@ class KINEMA_OT_generate_motion(KinemaWaypointOperator):
         "for joint moves, the IK target for linear ones"
     )
 
+    def invoke(self, context, event):
+        rig = active_rig(context)
+        affected = replacement_range(rig)
+        if affected is None:
+            return self.execute(context)
+        first, last = affected
+        message = f"Hand edits in frames {first}–{last} may be lost."
+        if before_optimize.kept(rig) is not None:
+            message += " This also discards the copy from before Optimize."
+        return context.window_manager.invoke_confirm(
+            self, event, title="Replace animation?",
+            message=message, confirm_text="Replace Keys",
+        )
+
     def execute(self, context: bpy.types.Context) -> set[str]:
         return reported(self, generate_job(context, active_rig(context)))
 
@@ -1432,6 +1446,7 @@ def generate_job(context, rig) -> Outcome:
         _shape_joint_keys(rig, plan, placement)
         muted = strips.lay_out(rig, plan)
     rig.kinema_generated_range = owned
+    rig.kinema_generated_keys = written_keys(rig, *owned)
     # What was generated, so Optimize Motion can tell when the keys no
     # longer follow the waypoints.
     rig.kinema_generated_job = job_signature(rig, blending=False)
@@ -2804,6 +2819,86 @@ def _union(a: tuple[int, int] | None, b: tuple[int, int]) -> tuple[int, int]:
     return (min(a[0], b[0]), max(a[1], b[1]))
 
 
+def _key_signature(containers, paths, first, last):
+    """Keys Generate would clear, independent of selection and curve order.
+
+    Auto and Vector handles follow neighbouring keys, even ones outside the job.
+    Only record handle positions the animator controls directly.
+    """
+    curves = []
+    manual = {"FREE", "ALIGNED"}
+    for container in containers:
+        for curve in container:
+            if curve.data_path not in paths:
+                continue
+            keys = []
+            for point in curve.keyframe_points:
+                if not first <= point.co[0] <= last:
+                    continue
+                left, right = point.handle_left_type, point.handle_right_type
+                keys.append((
+                    tuple(point.co), point.interpolation, point.easing,
+                    point.back, point.amplitude, point.period, left, right,
+                    tuple(point.handle_left) if left in manual else None,
+                    tuple(point.handle_right) if right in manual else None,
+                ))
+            if keys:
+                curves.append((curve.data_path, curve.array_index, keys))
+    return hashlib.sha1(repr(sorted(curves)).encode()).hexdigest() if curves else ""
+
+
+def written_keys(rig, first, last):
+    """Read the job and any hand keys strips.editing will merge into it."""
+    paths = _generated_paths(rig, ik_bone_name(rig))
+    containers = list(before_optimize.write_containers(rig))
+    signature = _key_signature(containers, paths, first, last)
+    anim = rig.animation_data
+    if anim and anim.use_tweak_mode and not strips.tweaking(rig):
+        # A user's strip stays tweaked. Clearing uses the original range,
+        # but insertion and handle shaping use the strip's action time.
+        mapped = sorted(action_frame(rig, f) for f in (first, last))
+        if mapped != [first, last]:
+            signature += _key_signature(containers, paths, *mapped)
+    return signature
+
+
+def replacement_range(rig):
+    """Frames at risk on interactive Generate, or None for untouched output.
+
+    No job_plan here. It can convert old jobs and sync markers, and cancelling
+    the confirmation must leave the file, the strips and playback as they were.
+    """
+    try:
+        if rig.kinema_job_version < JOB_VERSION and not rig.kinema_motions:
+            plan = spans(rig.kinema_waypoints)
+        else:
+            plan = plan_motions(_as_played(rig)[0], rig.kinema_waypoints).spans
+    except WaypointError:
+        return None  # Generate itself reports the refusal.
+    if not plan:
+        return None
+    end = plan[-1]
+    # A hold on a moving reference can finish on live IK too. Allow for
+    # its switch-off key without walking the scene before confirmation.
+    switch = end.move == MOVE_LINEAR or (
+        is_still(end) and references.reference_of(rig, end.end) is not None
+    )
+    owned = (plan[0].start_frame, end.end_frame + int(switch))
+    affected = _union(_generated_range(rig), owned)
+    current = written_keys(rig, *affected)
+    if current and current != rig.kinema_generated_keys:
+        return affected
+    # Generating also discards the backup, which can contain hand edits
+    # made before Optimize, or while playing the earlier version.
+    copy = before_optimize.kept(rig)
+    if copy is not None:
+        paths = _generated_paths(rig, ik_bone_name(rig))
+        saved = _key_signature(before_optimize.kept_containers(copy), paths, *affected)
+        if saved and saved != copy.get(before_optimize.PROP_KEYS):
+            return affected
+    return None
+
+
 def _clear_generated(rig, ik_name: str | None, first: int, last: int) -> None:
     """Clear the keys a previous generation wrote, and only those.
 
@@ -3010,6 +3105,11 @@ def register_props() -> None:
         size=2,
         default=(0, -1),
     )
+    bpy.types.Object.kinema_generated_keys = StringProperty(
+        name="Generated Keys",
+        description="Fingerprint of the keys last written by Generate or Optimize Motion",
+        options={"HIDDEN"},
+    )
     # The waypoints that range was generated from, as job_signature() saw them.
     bpy.types.Object.kinema_generated_job = StringProperty(
         name="Generated Job",
@@ -3048,6 +3148,7 @@ def unregister_props() -> None:
     del bpy.types.Object.kinema_motion_check
     del bpy.types.Object.kinema_motion_check_job
     del bpy.types.Object.kinema_generated_range
+    del bpy.types.Object.kinema_generated_keys
     del bpy.types.Object.kinema_generated_job
     del bpy.types.Object.kinema_generated_stops
     del bpy.types.Object.kinema_job_action

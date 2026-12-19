@@ -235,10 +235,18 @@ marker with that operator does the same, and Kinema reads the marker's parent.
   What moves it from elsewhere, a constraint or a driver, isn't seen: **Check Again**
   catches that.
 
-(The keys **Generate Motion** writes are the *output*. Dragging those in the dope sheet
-retimes the animation, as it would for anything else, but the next regeneration writes the
-motion's own frames again, so the Motions list is where a retime belongs if you want it to
-stick.)
+**Editing by hand.** Feel free to finish the animation in the Graph Editor and skip
+Optimize Motion. **Key All** and edits to the curves change playback. The waypoints and
+the Motions list keep their own poses and timing. For a retime to survive regeneration,
+change the motion's frames in the list or retime its NLA strip.
+
+Before **Generate Motion** replaces joint or IK keys that differ from Kinema's last
+write, it asks about the affected frames. **Cancel** keeps your edits and the copy
+from before Optimize. **Replace Keys** rebuilds the job from the motion plan and
+discards that copy. The range includes the previous job and the switch-off frame
+after a final linear move. Files saved without a record of the last write can prompt
+on the first regeneration. Scripts using `kinema.api.generate` or calling the operator
+directly with `EXEC_DEFAULT` still replace keys without a dialog.
 
 **The job on the NLA.** Generate Motion keeps the job's keys in the robot's active action,
 where the Graph Editor and Action Editor list them. Turn on **Job as NLA Strips** in the

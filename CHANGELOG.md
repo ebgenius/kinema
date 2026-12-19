@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Generate Motion** asks before replacing hand-keyed poses or edited joint and
+  IK curves (#224). Cancel to keep animating by hand, or choose Replace Keys to
+  rebuild from the motions. Unchanged jobs and direct script calls need no prompt.
 - **Blend and Stop per motion** (#205), for Optimize Motion. Within a motion's Blend radius
   of its end waypoint, a line doesn't hold the tool, and it is held to the slower motion's
   mean speed at least, or the TCP Speed Limit where lower, as nearly as the frames allow, so

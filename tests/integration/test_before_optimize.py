@@ -128,6 +128,27 @@ def _optimize():
 
 
 class TestKeeping:
+    def test_generate_protects_both_takes(self, arm6, builder, modules, before, layout):
+        import bpy
+
+        wp = modules("ops.waypoints")
+        _job(builder, arm6, TIGHT)
+        _optimize()
+        assert wp.replacement_range(arm6) is None
+        copy = before.kept(arm6)
+        assert before.play_before(arm6).done
+        assert wp.replacement_range(arm6) is None
+        path, index = wp.joint_channel(builder.joint_bones(arm6)[0])
+        curve = next(
+            c for bag in before.kept_containers(copy) for c in bag
+            if (c.data_path, c.array_index) == (path, index)
+        )
+        curve.keyframe_points.insert(11, 0.5)
+        assert wp.replacement_range(arm6) == (FIRST, LAST)
+        assert before.playing_before(arm6) and before.kept(arm6) == copy
+        assert "FINISHED" in bpy.ops.kinema.revert_optimize()
+        assert wp.replacement_range(arm6) == (FIRST, LAST)
+
     def test_optimize_keeps_the_job_as_it_was_once(self, arm6, builder, modules, before, layout):
         _job(builder, arm6, TIGHT)
         generated = _keys(_job_action(modules, arm6))

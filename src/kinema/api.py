@@ -784,6 +784,9 @@ def generate(rig) -> Report:
     Motion. Refused with why -- motions that overlap, a linear move with no IK
     target, a Root scaled more along one axis than another -- it keys nothing.
 
+    This script call replaces keys in the job's range without the interactive
+    confirmation, including hand edits and the copy kept before Optimize.
+
     As Generate Motion does, it first catches the job up, refused or not: a rig
     saved before motions is given them, and a waypoint whose object is gone goes
     back to the base, where its joints were taught.
