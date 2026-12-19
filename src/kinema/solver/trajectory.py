@@ -1074,14 +1074,17 @@ def blend_progress(place, length, holds, radii):
     along it has got than ``place`` says, in metres: inside the sphere it blends
     out of at its start, as far as that sphere's edge, ``radii[0]`` along, and
     inside the one it blends into at its end, that one's, ``radii[1]`` short of
-    the end. ``holds`` says how far outside each the tool is, as
-    :func:`sphere_hold` does.
+    the end. Count the whole sphere, including the band where the pose
+    weight fades. Interpolating progress with that weight makes a forward
+    step from 180 to 190 mm in a 200 mm blend count as 5 mm backwards.
 
-    Added to ``place * length``, and nothing at all, value or slope, outside
-    both: a job without blends solves to the bit as it did without them."""
+    Added to ``place * length``, and zero outside both spheres."""
+    from jax import numpy as jnp
+
     gone = place * length
-    return holds[1] * (1.0 - holds[0]) * (radii[0] - gone) + (1.0 - holds[1]) * (
-        length - radii[1] - gone
+    return jnp.where(
+        holds[0] < 1.0, radii[0] - gone,
+        jnp.where(holds[1] < 1.0, length - radii[1] - gone, 0.0),
     )
 
 
@@ -1408,10 +1411,13 @@ def _line_costs(jaxls, jaxlie):
 
             before = place_before * (1.0 - from_start) * length_before
             now = (place_now * (1.0 - to_end) + to_end) * length
-            gate = holds[0] * holds[1]
-            gate_before = holds_before[0] * holds_before[1]
+            # A step touching either sphere uses edge progress throughout
+            # the fade. Only the pose and speed floor use fractional weights.
+            outside = (holds[0] == 1.0) & (holds[1] == 1.0)
+            outside_before = (holds_before[0] == 1.0) & (holds_before[1] == 1.0)
+            plain = outside & outside_before
             back = hinge(jnp, (before - now) / length, ORDER_BAND) * order_weight
-            back = back * gate * gate_before
+            back = jnp.where(plain, back, 0.0)
             # Where a sphere holds either end of the step, going back is
             # measured from its edge. A residual of its own, nothing where no
             # sphere is: folded into the one above, it moved what jobs without
@@ -1423,7 +1429,7 @@ def _line_costs(jaxls, jaxlie):
                 place_now, length, holds, gate_radius
             )
             back_edge = hinge(jnp, (edge_before - edge_now) / length, ORDER_BAND) * order_weight
-            back_edge = back_edge * (1.0 - gate * gate_before)
+            back_edge = jnp.where(plain, 0.0, back_edge)
             moved = measure @ (tool_now.translation() - tool_before.translation())
             # Not jnp.linalg.norm: its gradient at a standstill is NaN.
             speed = jnp.sqrt(jnp.sum(moved * moved) + 1e-12) / dt

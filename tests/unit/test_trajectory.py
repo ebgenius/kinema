@@ -235,6 +235,20 @@ class TestBlends:
         assert got(0.05, (0.0, 1.0)) == pytest.approx(0.02)
         assert trajectory.blend_progress(0.5, 0.1, (1.0, 1.0), (0.0, 0.0)) == 0.0
 
+    def test_progress_through_the_pose_fade_never_goes_back(self):
+        """On a metre-long line, moving from 180 to 190 mm used to take
+        progress from 200 back to 195 mm. The same happens entering the far blend."""
+        radius = 0.2
+        positions = [0.18, 0.19, 0.21, 0.79, 0.81, 0.82]
+        progress = []
+        for x in positions:
+            holds = (self._hold(x, radius), self._hold(1.0 - x, radius))
+            correction = trajectory.blend_progress(x, 1.0, holds, (radius, radius))
+            progress.append(float(x + correction))
+
+        # In reverse, crossing either edge still counts the 10 mm outside it.
+        assert progress == pytest.approx([0.2, 0.2, 0.21, 0.79, 0.8, 0.8])
+
     def test_each_blend_keeps_its_own_speed_inside_its_own_sphere(self):
         """Inside the sphere at the move's start only: that blend's 0.4 m/s is
         asked for, and the 0.1 m/s of the blend at its end isn't, though the
