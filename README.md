@@ -244,12 +244,16 @@ regeneration, change those frames in the Motions list or retime the motion's NLA
 deleted keys, samples and curve modifiers. It also checks the entire copy from before
 Optimize, even edits to other channels or outside the job. **Cancel** keeps your edits
 and that copy. **Replace Keys** rebuilds the job from the motion plan and discards the
-copy. The range includes the previous job and the switch-off frame after a final
-linear move. The warning also covers IK target keys outside the job when Generate
-will change their interpolation to Linear. Those keys stay in place.
+copy. Generate clears joint and IK motion keys across the combined range of the
+previous and current jobs, including the switch-off frame after a final linear
+move or a hold on a moving reference. IK target keys outside that combined range
+stay in place, but the warning includes them if their interpolation will change
+to Linear.
 With **Play Before Optimize** on, Generate checks Root scale and solves the poses
-on the optimized job after confirmation. Files saved without a record of the last write can prompt
-on the first regeneration. Scripts using `kinema.api.generate` or calling the operator
+on the optimized job after confirmation. The warning allows for a possible extra
+switch frame after a referenced hold while the earlier take is playing.
+Files saved without a record of the last write can prompt on the first regeneration.
+Scripts using `kinema.api.generate` or calling the operator
 directly with `EXEC_DEFAULT` still replace keys without a dialog.
 
 **The job on the NLA.** Generate Motion keeps the job's keys in the robot's active action,
@@ -551,8 +555,10 @@ robot keeps it. Two buttons under Optimize Motion use it:
 - **Play Before Optimize** plays the copy in place of the optimized job, to compare them by
   eye, clearances included, and pressed again plays the optimized job exactly as before.
   It changes which keys play and nothing else: with the job in the robot's active action,
-  the copy becomes the active action, so keys made by hand meanwhile go into it. With the
-  job on NLA strips, the copy plays on a *Kinema Before Optimize* track above them, with
+  the copy becomes the active action, so keys made by hand meanwhile go into it.
+  **Optimize Motion** replaces that copy without the Generate Motion warning.
+  Save a separate copy of the Action first if you want to keep those edits.
+  With the job on NLA strips, the copy plays on a *Kinema Before Optimize* track above them, with
   the job's own tracks muted meanwhile, which needs the robot's NLA on and no track
   soloed. Where nothing keys live IK's switch, it is
   set as it was before Optimize while the copy plays.

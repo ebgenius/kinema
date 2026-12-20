@@ -1126,13 +1126,14 @@ class Keyed:
     changed: dict
 
 
-def keyed_job(context, rig, plan) -> tuple[Keyed | None, Outcome | None]:
+def keyed_job(context, rig, plan, *, placement=None) -> tuple[Keyed | None, Outcome | None]:
     """What Generate Motion keys ``plan`` from, and None; or None, and why it
     refuses the job. Writes nothing: Resolve Overlaps asks the same before it
     moves anything, so it never moves a job Generate would refuse."""
     # Where every waypoint is on every frame of the job, for those taught
     # relative to an object that moves: see ops/references.py.
-    placement = place_job(context, rig, plan)
+    if placement is None:
+        placement = place_job(context, rig, plan)
 
     needs_ik = any(keyed_as(span, placement) == MOVE_LINEAR for span in plan)
     ik_name = ik_bone_name(rig)
@@ -1372,7 +1373,8 @@ class KINEMA_OT_generate_motion(KinemaWaypointOperator):
                 for s in plan
             ]
         if not playing_copy:
-            _, failed = keyed_job(context, rig, plan)
+            placement = _preview_placement(context, rig, plan)
+            _, failed = keyed_job(context, rig, plan, placement=placement)
             if failed:
                 return reported(self, failed)
         first, last = affected
@@ -2885,13 +2887,18 @@ def _key_signature(containers, paths=None, first=-float("inf"), last=float("inf"
     return hashlib.sha1(b"".join(sorted(curves))).hexdigest() if curves else ""
 
 
+def _tweaked_action(rig):
+    """The user's strip keeps its own time. Generate exits a job strip first."""
+    anim = rig.animation_data
+    return anim is not None and anim.use_tweak_mode and not strips.tweaking(rig)
+
+
 def written_keys(rig, first, last):
     """Read the job and any hand keys strips.editing will merge into it."""
     paths = _generated_paths(rig, ik_bone_name(rig))
     containers = list(before_optimize.write_containers(rig))
     signature = _key_signature(containers, paths, first, last)
-    anim = rig.animation_data
-    if anim and anim.use_tweak_mode and not strips.tweaking(rig):
+    if _tweaked_action(rig):
         # A user's strip stays tweaked. Clearing uses the original range,
         # but insertion and handle shaping use the strip's action time.
         mapped = sorted(action_frame(rig, f) for f in (first, last))
@@ -2914,6 +2921,37 @@ def _preview_spans(rig):
         return []  # Generate itself reports the refusal.
 
 
+def _preview_placement(context, rig, plan):
+    """Preserve pending pose edits across the frame changes in Placement.
+
+    Returning to the original frame evaluates the keys again. Keep the actual
+    channels, including inactive rotations and full turns lost by matrix_basis.
+    """
+    refs = {
+        references.reference_of(rig, w) for span in plan for w in (span.start, span.end)
+    } - {None}
+    if not refs:
+        return place_job(context, rig, plan)
+    saved = [
+        (bone, name, tuple(getattr(bone, name)))
+        for bone in rig.pose.bones for name in references.BONE_TRANSFORM
+    ]
+    saved.extend(
+        (obj, name, tuple(getattr(obj, name)))
+        for obj in refs | {rig} if obj.is_editable for name in references.TRANSFORM
+    )
+    live = rig.kinema_ik_enabled
+    with _handlers_suspended():
+        try:
+            return place_job(context, rig, plan)
+        finally:
+            for owner, name, value in saved:
+                if tuple(getattr(owner, name)) != value:
+                    setattr(owner, name, value)
+            if rig.kinema_ik_enabled != live:
+                rig.kinema_ik_enabled = live
+
+
 def replacement_range(rig, plan=None):
     """Frames at risk on interactive Generate, or None for untouched output."""
     if plan is None:
@@ -2921,12 +2959,13 @@ def replacement_range(rig, plan=None):
     if not plan:
         return None
     end = plan[-1]
-    # Only a final hold can need an extra switch frame despite being Joint.
-    # Read that span alone, using the same tracking decision as Generate.
-    placement = None
-    if end.move != MOVE_LINEAR and is_still(end):
-        placement = place_job(bpy.context, rig, [end])
-    switch = keyed_as(end, placement) == MOVE_LINEAR
+    switch = end.move == MOVE_LINEAR
+    if not switch and is_still(end) and references.reference_of(rig, end.end) is not None:
+        # A retained take can move with the reference while the job stays
+        # put. Allow for the switch without changing playback to find out.
+        switch = before_optimize.playing_before(rig) or needs_tracking(
+            end, _preview_placement(bpy.context, rig, [end])
+        )
     owned = (plan[0].start_frame, end.end_frame + int(switch))
     affected = _union(_generated_range(rig), owned)
     # Interpolation is set across the entire IK bone, even outside the
@@ -2934,12 +2973,16 @@ def replacement_range(rig, plan=None):
     # the warning, never the range handed to _clear_generated.
     first, last = affected
     changed = False
+    tweaked = _tweaked_action(rig)
     for curve in _ik_curves(before_optimize.write_containers(rig), ik_bone_name(rig)):
         for point in curve.keyframe_points:
             if point.interpolation != "LINEAR":
                 changed = True
-                first = min(first, math.floor(point.co[0]))
-                last = max(last, math.ceil(point.co[0]))
+                frame = point.co[0]
+                if tweaked:
+                    frame = rig.animation_data.nla_tweak_strip_time_to_scene(frame)
+                first = min(first, math.floor(frame))
+                last = max(last, math.ceil(frame))
     if changed:
         return first, last
     current = written_keys(rig, *affected)

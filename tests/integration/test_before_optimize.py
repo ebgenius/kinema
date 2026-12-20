@@ -151,6 +151,8 @@ class TestKeeping:
             if (c.data_path, c.array_index) == (path, index)
         )
         curve.keyframe_points.insert(11, 0.5)
+        assert before.copy_changed(copy)
+        assert wp.written_keys(arm6, FIRST, LAST) == arm6.kinema_generated_keys
         assert wp.replacement_range(arm6) == (FIRST, LAST)
 
         def state():

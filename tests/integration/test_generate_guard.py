@@ -238,7 +238,15 @@ def test_other_slot_of_the_same_action(arm6, api, wp):
     assert other.evaluate(31) == pytest.approx(0.3)
 
 
-def test_key_in_offset_strip(arm6, wp, api):
+@pytest.mark.parametrize("ik_keys", [False, True])
+def test_key_in_offset_strip(arm6, wp, api, ik_keys):
+    import bpy
+
+    if ik_keys:
+        assert "FINISHED" in bpy.ops.kinema.add_ik()
+        goal = arm6.pose.bones[wp.ik_bone_name(arm6)]
+        for frame in (40, 50):
+            goal.keyframe_insert("scale", index=0, frame=frame)
     bone = wp.builder.joint_bones(arm6)[0]
     for frame in (1, 150):
         bone.keyframe_insert("rotation_euler", index=1, frame=frame)
@@ -252,7 +260,7 @@ def test_key_in_offset_strip(arm6, wp, api):
     try:
         motion = arm6.kinema_motions[0]
         motion.frame_end, motion.frame_start = 129, 101
-        assert wp.replacement_range(arm6) == (101, 129)
+        assert wp.replacement_range(arm6) == (101, 150 if ik_keys else 129)
         assert anim.use_tweak_mode
         assert api.generate(arm6).done
         assert wp.replacement_range(arm6) is None
@@ -336,6 +344,85 @@ def test_switch_after_final_hold(arm6, wp, api, moving):
         assert wp.written_keys(arm6, 62, 62)
 
 
+@pytest.mark.parametrize("case", ["cancel", "refused", "playing"])
+def test_cancel_referenced_hold_preserves_pose(arm6, wp, monkeypatch, case):
+    import bpy
+
+    scene = bpy.context.scene
+    empty = bpy.data.objects.new("Conveyor", None)
+    scene.collection.objects.link(empty)
+    waypoint = arm6.kinema_waypoints[0]
+    waypoint.reference = empty
+    arm6.kinema_motions[0].end = waypoint.uid
+    root = arm6.pose.bones[wp.builder.ROOT_BONE]
+    bone = wp.builder.joint_bones(arm6)[0]
+    root.keyframe_insert("scale", frame=1)
+    bone.keyframe_insert("rotation_euler", index=1, frame=31)
+    before = wp.before_optimize
+    if case == "playing":
+        before.keep(arm6, 1, 61, [])
+    try:
+        if case == "playing":
+            assert before.play_before(arm6).done
+        scene.frame_set(31, subframe=0.25)
+        if case != "cancel":
+            root.scale.x = 2
+        scale = tuple(root.scale)
+        bone.rotation_euler.y = 0.3
+        bpy.context.view_layer.update()
+        action = arm6.animation_data.action
+        monkeypatch.setattr(wp, "active_rig", lambda context: arm6)
+        messages = []
+        operator = SimpleNamespace(report=lambda level, text: messages.append(text))
+        context = SimpleNamespace(
+            scene=scene,
+            window_manager=SimpleNamespace(invoke_confirm=lambda *a, **kw: {"CANCELLED"}),
+        )
+        assert wp.KINEMA_OT_generate_motion.invoke(operator, context, None) == {"CANCELLED"}
+        if case == "refused":
+            assert "uneven" in messages[0]
+        else:
+            assert not messages
+        bpy.context.view_layer.update()
+        assert arm6.animation_data.action == action
+        assert (scene.frame_current, scene.frame_subframe) == (31, 0.25)
+        assert tuple(root.scale) == scale
+        assert bone.rotation_euler.y == pytest.approx(0.3)
+        scene.frame_set(31)
+        assert tuple(root.scale) == (1, 1, 1)
+        assert bone.rotation_euler.y != pytest.approx(0.3)
+    finally:
+        if case == "playing":
+            before.drop(arm6)
+
+
+def test_final_hold_while_copy_moves_with_reference(arm6, wp, api):
+    import bpy
+
+    assert "FINISHED" in bpy.ops.kinema.add_ik()
+    empty = bpy.data.objects.new("Conveyor", None)
+    bpy.context.scene.collection.objects.link(empty)
+    waypoint = arm6.kinema_waypoints[0]
+    waypoint.reference = empty
+    arm6.kinema_motions[0].end = waypoint.uid
+    arm6.keyframe_insert("location", frame=1)
+    assert api.generate(arm6).done
+    before = wp.before_optimize
+    before.keep(arm6, 1, 61, [])
+    try:
+        assert before.play_before(arm6).done
+        empty.keyframe_insert("location", frame=1)
+        for obj in (arm6, empty):
+            obj.location.x = 0.01
+            obj.keyframe_insert("location", frame=61)
+        assert wp.replacement_range(arm6) == (1, 62)
+        assert before.playing_before(arm6)
+        assert api.generate(arm6).done
+        assert tuple(arm6.kinema_generated_range) == (1, 62)
+    finally:
+        before.drop(arm6)
+
+
 @pytest.mark.parametrize("channel", ["location", "scale"])
 def test_ik_interpolation_outside_job(arm6, wp, api, channel):
     import bpy
@@ -412,6 +499,25 @@ def test_pending_marker_sync_refusal(arm6, wp, reason, monkeypatch):
     assert marker.parent is None
     assert (tuple(waypoint.pose), tuple(waypoint.taught), marker.matrix_world) == saved
     assert not arm6.kinema_generated_job
+
+
+def test_preview_matches_sync_after_reparent(arm6, wp):
+    import bpy
+
+    waypoint = arm6.kinema_waypoints[0]
+    original = tuple(waypoint.pose)
+    empty = bpy.data.objects.new("Workpiece", None)
+    bpy.context.scene.collection.objects.link(empty)
+    waypoint.marker.parent = empty
+    waypoint.marker.location.x += 0.1
+    bpy.context.view_layer.update()
+    preview = wp.references.preview_sync(arm6, waypoint)
+    assert preview.pose_space == preview.reference == empty
+    assert tuple(preview.pose) != original
+    assert tuple(waypoint.pose) == original and waypoint.pose_space is None
+    wp.references.sync(arm6, waypoint)
+    assert tuple(preview.pose) == pytest.approx(tuple(waypoint.pose))
+    assert tuple(preview.taught) == tuple(waypoint.taught)
 
 
 @pytest.mark.parametrize("change", ["new parent", "deleted parent"])
