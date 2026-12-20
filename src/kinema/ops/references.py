@@ -23,6 +23,7 @@ those, so every visit keeps the configuration taught.
 from __future__ import annotations
 
 import hashlib
+from types import SimpleNamespace
 
 import bpy
 import numpy as np
@@ -244,6 +245,43 @@ def settle(waypoint, reference) -> None:
             waypoint.reference = reference
         finally:
             del waypoint["_settling"]
+
+
+class _WaypointPreview(dict):
+    """Local writes for sync, including the custom property used by settle.
+
+    Keep the real waypoint's identity and taught data for the solver. The
+    marker also needs its own transform fields since place_marker reparents it.
+    """
+
+    def __init__(self, waypoint):
+        super().__init__()
+        self._source = waypoint
+        marker = waypoint.marker
+        if marker is not None:
+            self.marker = SimpleNamespace(
+                parent=marker.parent, parent_type=marker.parent_type,
+                matrix_world=marker.matrix_world.copy(),
+                matrix_parent_inverse=marker.matrix_parent_inverse.copy(),
+                matrix_basis=marker.matrix_basis.copy(),
+            )
+
+    def __getattr__(self, name):
+        return getattr(self._source, name)
+
+
+def preview_sync(rig, waypoint):
+    """What prepare_job will read after sync, without editing the scene."""
+    ref = reference_of(rig, waypoint)
+    if (
+        ref == waypoint.pose_space
+        and (ref is not None or not any(waypoint.taught))
+        and (waypoint.marker is None or waypoint.marker.parent is not None)
+    ):
+        return waypoint
+    preview = _WaypointPreview(waypoint)
+    sync(rig, preview)
+    return preview
 
 
 def sync(rig, waypoint) -> str | None:

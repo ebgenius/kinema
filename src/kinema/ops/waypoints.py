@@ -1355,21 +1355,23 @@ class KINEMA_OT_generate_motion(KinemaWaypointOperator):
         problem = uneven_root(rig)
         if problem:
             return reported(self, Outcome(False, "ERROR", problem))
-        needs_sync = False
         for waypoint in rig.kinema_waypoints:
             problem = refusal(rig, waypoint)
             if problem:
                 return reported(self, Outcome(False, "ERROR", problem))
-            # A reparented marker or a deleted reference needs prepare_job
-            # to restore the pose first. That writes, so defer that check.
-            ref = references.reference_of(rig, waypoint)
-            if (ref != waypoint.pose_space or (ref is None and any(waypoint.taught))
-                    or (waypoint.marker is not None and waypoint.marker.parent is None)):
-                needs_sync = True
-        if not needs_sync:
-            _, failed = keyed_job(context, rig, plan)
-            if failed:
-                return reported(self, failed)
+        if rig.library is None:
+            # prepare_job will sync markers on execute. Check the same poses
+            # now, leaving even a cleared parent untouched on cancellation.
+            previews = {
+                w.as_pointer(): references.preview_sync(rig, w) for w in rig.kinema_waypoints
+            }
+            plan = [
+                replace(s, start=previews[s.start.as_pointer()], end=previews[s.end.as_pointer()])
+                for s in plan
+            ]
+        _, failed = keyed_job(context, rig, plan)
+        if failed:
+            return reported(self, failed)
         first, last = affected
         message = f"Replace animation in frames {first}–{last}?"
         if before_optimize.kept(rig) is not None:
@@ -2870,9 +2872,11 @@ def _key_signature(containers, paths=None, first=-float("inf"), last=float("inf"
             samples = tuple(tuple(p.co) for p in curve.sampled_points)
             modifiers = tuple(references._modifier(m) for m in curve.modifiers)
             if keys or samples or modifiers:
+                group = curve.group
                 data = (
                     curve.data_path, curve.array_index, keys, samples,
                     curve.mute, curve.extrapolation, modifiers,
+                    (group.name, group.mute) if group is not None else None,
                 )
                 curves.append(hashlib.sha1(repr(data).encode()).digest())
     return hashlib.sha1(b"".join(sorted(curves))).hexdigest() if curves else ""

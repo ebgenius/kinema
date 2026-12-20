@@ -162,9 +162,9 @@ def test_whole_copy_is_at_risk(arm6, wp, api, edit):
     if edit == "before":
         bone.keyframe_insert("rotation_euler", index=1, frame=31)
     before.keep(arm6, 1, 61, [])
-    # Simulate the new baseline after the solver writes the active Action.
-    arm6.kinema_generated_keys = wp.written_keys(arm6, 1, 61)
     try:
+        # Simulate the new baseline after the solver writes the active Action.
+        arm6.kinema_generated_keys = wp.written_keys(arm6, 1, 61)
         copy = before.kept(arm6)
         if edit != "before":
             assert wp.replacement_range(arm6) is None
@@ -234,12 +234,14 @@ def test_key_in_offset_strip(arm6, wp, api):
         assert wp.replacement_range(arm6) is None
         before = wp.before_optimize
         before.keep(arm6, 101, 129, [])
-        assert wp.replacement_range(arm6) is None
-        copy = before.kept(arm6)
-        curve = next(iter(before.kept_containers(copy)[0]))
-        curve.keyframe_points.insert(11, 0.7)
-        assert wp.replacement_range(arm6) == (101, 129)
-        before.drop(arm6)
+        try:
+            assert wp.replacement_range(arm6) is None
+            copy = before.kept(arm6)
+            curve = next(iter(before.kept_containers(copy)[0]))
+            curve.keyframe_points.insert(11, 0.7)
+            assert wp.replacement_range(arm6) == (101, 129)
+        finally:
+            before.drop(arm6)
     finally:
         anim.use_tweak_mode = False
 
@@ -256,3 +258,108 @@ def test_edited_ik_target(arm6, wp, api):
     goal.location.x += 0.1
     assert goal.keyframe_insert("location", index=0, frame=31)
     assert wp.replacement_range(arm6) == (1, 62)
+
+
+@pytest.mark.parametrize("retained", [False, True])
+def test_group_changes(arm6, wp, api, addon, retained):
+    assert api.generate(arm6).done
+    curve = _curve(addon, arm6)
+    if curve.group is None:
+        action = arm6.animation_data.action
+        bag = action.layers[0].strips[0].channelbag(arm6.animation_data.action_slot)
+        curve.group = bag.groups.new("FK")
+    # Start with a grouped curve, then change only the group.
+    arm6.kinema_generated_keys = wp.written_keys(arm6, 1, 61)
+    before = wp.before_optimize
+    try:
+        if retained:
+            before.keep(arm6, 1, 61, [])
+            bag = before.kept_containers(before.kept(arm6))[0]
+            curve = bag.find(curve.data_path, index=curve.array_index)
+        assert wp.replacement_range(arm6) is None
+        group = curve.group
+        group.mute = True
+        assert wp.replacement_range(arm6) == (1, 61)
+        group.mute = False
+        assert wp.replacement_range(arm6) is None
+        group.name = "Shoulder"
+        assert wp.replacement_range(arm6) == (1, 61)
+    finally:
+        if retained:
+            before.drop(arm6)
+
+
+def test_switch_after_final_moving_hold(arm6, wp, api):
+    import bpy
+
+    assert "FINISHED" in bpy.ops.kinema.add_ik()
+    empty = bpy.data.objects.new("Conveyor", None)
+    bpy.context.scene.collection.objects.link(empty)
+    waypoint = arm6.kinema_waypoints[0]
+    waypoint.reference = empty
+    arm6.kinema_motions[0].end = waypoint.uid
+    empty.keyframe_insert("location", frame=1)
+    empty.location.x = 0.01
+    empty.keyframe_insert("location", frame=61)
+    bone = wp.builder.joint_bones(arm6)[0]
+    bone.keyframe_insert("rotation_euler", index=1, frame=62)
+    assert wp.replacement_range(arm6) == (1, 62)
+    assert api.generate(arm6).done
+    assert tuple(arm6.kinema_generated_range) == (1, 62)
+    assert wp.replacement_range(arm6) is None
+
+
+@pytest.mark.parametrize("reason", ["IK target", "marker"])
+def test_pending_marker_sync_refusal(arm6, wp, reason, monkeypatch):
+    import bpy
+
+    bone = wp.builder.joint_bones(arm6)[0]
+    bone.keyframe_insert("rotation_euler", index=1, frame=31)
+    waypoint = arm6.kinema_waypoints[0]
+    marker = waypoint.marker
+    marker.parent = None
+    if reason == "IK target":
+        arm6.kinema_motions[0].move = "LINEAR"
+    else:
+        marker.location.x += 50
+    bpy.context.view_layer.update()
+    saved = tuple(waypoint.pose), tuple(waypoint.taught), marker.matrix_world.copy()
+    messages = []
+    operator = SimpleNamespace(report=lambda level, text: messages.append(text))
+    monkeypatch.setattr(wp, "active_rig", lambda context: arm6)
+    context = SimpleNamespace(scene=bpy.context.scene)
+    assert wp.KINEMA_OT_generate_motion.invoke(operator, context, None) == {"CANCELLED"}
+    assert reason in messages[0]
+    assert marker.parent is None
+    assert (tuple(waypoint.pose), tuple(waypoint.taught), marker.matrix_world) == saved
+    assert not arm6.kinema_generated_job
+
+
+@pytest.mark.parametrize("change", ["new parent", "deleted parent"])
+def test_cancel_before_marker_sync(arm6, wp, change, monkeypatch):
+    import bpy
+
+    empty = bpy.data.objects.new("Workpiece", None)
+    bpy.context.scene.collection.objects.link(empty)
+    waypoint = arm6.kinema_waypoints[0]
+    if change == "new parent":
+        waypoint.marker.parent = empty
+    else:
+        waypoint.reference = empty
+        bpy.data.objects.remove(empty, do_unlink=True)
+    bpy.context.view_layer.update()
+    wp.builder.joint_bones(arm6)[0].keyframe_insert("rotation_euler", index=1, frame=31)
+
+    def state():
+        return (waypoint.marker.parent, waypoint.reference, waypoint.pose_space,
+                tuple(waypoint.pose), tuple(waypoint.taught), waypoint.marker.matrix_basis.copy())
+
+    saved = state()
+    monkeypatch.setattr(wp, "active_rig", lambda context: arm6)
+    context = SimpleNamespace(
+        scene=bpy.context.scene,
+        window_manager=SimpleNamespace(invoke_confirm=lambda *a, **kw: {"CANCELLED"}),
+    )
+    assert wp.KINEMA_OT_generate_motion.invoke(None, context, None) == {"CANCELLED"}
+    assert state() == saved
+    assert not arm6.kinema_generated_job
