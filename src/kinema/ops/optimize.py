@@ -880,7 +880,14 @@ def write_keys(context, rig, frames, q, free, plan=None) -> int:
             for pose_bone, index in bones:
                 set_joint_value(pose_bone, row[index])
                 key_joint_value(pose_bone, frame)
+        existing = wp.switch_edges(rig, first, last)
         _key_switch_off(rig, first, last)
+        # Never adopt a hand key already at either boundary.
+        for key, signature in wp.switch_edges(rig, first, last).items():
+            if key not in existing:
+                if wp.PROP_SWITCHES not in rig:
+                    rig[wp.PROP_SWITCHES] = {}
+                rig[wp.PROP_SWITCHES][key] = signature
         if not ik_switch_is_animated(rig):
             # Nothing keys the switch, so it stays as set: off.
             rig.kinema_ik_enabled = False

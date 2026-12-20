@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from ..conftest import requires_bpy
-from . import test_joint_keys, test_strips
+from . import test_joint_keys, test_references, test_strips
 from .test_joint_keys import A, B, _curve
 
 api, arm6, prefs = test_joint_keys.api, test_joint_keys.arm6, test_strips.prefs
@@ -238,11 +238,11 @@ def test_other_slot_of_the_same_action(arm6, api, wp):
     assert other.evaluate(31) == pytest.approx(0.3)
 
 
-@pytest.mark.parametrize("ik_keys", [False, True])
-def test_key_in_offset_strip(arm6, wp, api, ik_keys):
+@pytest.mark.parametrize("repeat, end", [(0, 129), (1, 150), (2, 299), (2.25, 299), (2.5, 448)])
+def test_key_in_offset_strip(arm6, wp, api, repeat, end):
     import bpy
 
-    if ik_keys:
+    if repeat:
         assert "FINISHED" in bpy.ops.kinema.add_ik()
         goal = arm6.pose.bones[wp.ik_bone_name(arm6)]
         for frame in (40, 50):
@@ -253,6 +253,7 @@ def test_key_in_offset_strip(arm6, wp, api, ik_keys):
     anim = arm6.animation_data
     track = anim.nla_tracks.new()
     strip = track.strips.new("mine", 101, anim.action)
+    strip.repeat = repeat or 1
     anim.action = None
     anim.nla_tracks.active = track
     track.select = strip.select = True
@@ -260,7 +261,7 @@ def test_key_in_offset_strip(arm6, wp, api, ik_keys):
     try:
         motion = arm6.kinema_motions[0]
         motion.frame_end, motion.frame_start = 129, 101
-        assert wp.replacement_range(arm6) == (101, 150 if ik_keys else 129)
+        assert wp.replacement_range(arm6) == (101, end)
         assert anim.use_tweak_mode
         assert api.generate(arm6).done
         assert wp.replacement_range(arm6) is None
@@ -276,6 +277,67 @@ def test_key_in_offset_strip(arm6, wp, api, ik_keys):
             before.drop(arm6)
     finally:
         anim.use_tweak_mode = False
+
+
+@pytest.mark.parametrize("side", ["earlier", "later"])
+@pytest.mark.parametrize("regenerate", [False, True])
+def test_optimize_switches_when_extending_job(arm6, wp, api, side, regenerate):
+    import bpy
+
+    motion = arm6.kinema_motions[0]
+    motion.frame_end, motion.frame_start = 71, 11
+    assert api.generate(arm6).done
+    assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+    if regenerate:
+        assert api.generate(arm6).done
+    assert wp.replacement_range(arm6) is None
+    if side == "earlier":
+        motion.frame_start = 1
+        edge, expected = 10, (1, 71)
+    else:
+        api.add_waypoint(arm6, "c", test_joint_keys.C)
+        api.add_motion(arm6, "b", "c", 71, 131)
+        edge, expected = 72, (11, 131)
+    assert wp.replacement_range(arm6) is None
+    switch = next(
+        c for bag in wp.own_fcurve_containers(arm6) for c in bag
+        if c.data_path == "kinema_ik_enabled"
+    )
+    point = next(p for p in switch.keyframe_points if p.co.x == edge)
+    if regenerate:
+        point.co.y = 1 - point.co.y
+    else:
+        wp.builder.joint_bones(arm6)[0].keyframe_insert("rotation_euler", index=1, frame=edge)
+    assert wp.replacement_range(arm6) == expected
+
+
+@pytest.mark.parametrize("case", ["pre-existing", "deleted", "revert", "repeat"])
+def test_switch_ownership_on_nla(arm6, wp, api, prefs, case):
+    import bpy
+
+    prefs.job_as_strips = True
+    if case == "pre-existing":
+        arm6.keyframe_insert("kinema_ik_enabled", frame=62)
+    assert api.generate(arm6).done
+    assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+    if case == "repeat":
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+    if case in {"revert", "repeat"}:
+        assert "FINISHED" in bpy.ops.kinema.revert_optimize()
+    if case == "deleted":
+        switch = next(
+            c for bag in wp.own_fcurve_containers(arm6) for c in bag
+            if c.data_path == "kinema_ik_enabled"
+        )
+        switch.keyframe_points.remove(next(p for p in switch.keyframe_points if p.co.x == 62))
+    assert wp.replacement_range(arm6) is None
+    arm6.kinema_motions[0].frame_end = 81
+    if case in {"pre-existing", "deleted"}:
+        assert wp.replacement_range(arm6) == (1, 81)
+    else:
+        assert wp.replacement_range(arm6) is None
+    assert api.generate(arm6).done
+    assert wp.replacement_range(arm6) is None
 
 
 def test_edited_ik_target(arm6, wp, api):
@@ -342,6 +404,35 @@ def test_switch_after_final_hold(arm6, wp, api, moving):
     assert wp.replacement_range(arm6) is None
     if not moving:
         assert wp.written_keys(arm6, 62, 62)
+
+
+@pytest.mark.parametrize("edit", ["marker", "ancestor"])
+def test_preview_preserves_reference_chain_and_markers(arm6, wp, edit, monkeypatch):
+    import bpy
+
+    gantry = test_references._gantry(arm6)
+    empty = test_references._empty("Workpiece")
+    test_references._on_bone(empty, gantry, "Carriage")
+    arm6.kinema_waypoints[0].reference = empty
+    target = (
+        gantry.pose.bones["Carriage"] if edit == "ancestor" else arm6.kinema_waypoints[1].marker
+    )
+    target.keyframe_insert("location", index=0, frame=31)
+    wp.builder.joint_bones(arm6)[0].keyframe_insert("rotation_euler", index=1, frame=31)
+    bpy.context.scene.frame_set(31)
+    initial = target.location.x
+    target.location.x += 0.001
+    bpy.context.view_layer.update()
+    monkeypatch.setattr(wp, "active_rig", lambda context: arm6)
+    context = SimpleNamespace(
+        scene=bpy.context.scene,
+        window_manager=SimpleNamespace(invoke_confirm=lambda *a, **kw: {"CANCELLED"}),
+    )
+    assert wp.KINEMA_OT_generate_motion.invoke(None, context, None) == {"CANCELLED"}
+    bpy.context.view_layer.update()
+    assert target.location.x == pytest.approx(initial + 0.001)
+    bpy.context.scene.frame_set(31)
+    assert target.location.x == pytest.approx(initial)
 
 
 @pytest.mark.parametrize("case", ["cancel", "refused", "playing"])
@@ -443,7 +534,10 @@ def test_ik_interpolation_outside_job(arm6, wp, api, channel):
     assert all(p.interpolation == "LINEAR" for p in curve.keyframe_points)
     assert wp.replacement_range(arm6) is None
     curve.keyframe_points[0].interpolation = "CONSTANT"
+    wp.builder.joint_bones(arm6)[0].keyframe_insert("rotation_euler", index=1, frame=31)
     assert wp.replacement_range(arm6) == (1, 100)
+    curve.keyframe_points[0].interpolation = "LINEAR"
+    assert wp.replacement_range(arm6) == (1, 61)
 
 
 def test_root_scale_on_playing_copy_does_not_refuse_job(arm6, wp, api, monkeypatch):

@@ -2847,7 +2847,9 @@ def _union(a: tuple[int, int] | None, b: tuple[int, int]) -> tuple[int, int]:
     return (min(a[0], b[0]), max(a[1], b[1]))
 
 
-def _key_signature(containers, paths=None, first=-float("inf"), last=float("inf")):
+def _key_signature(
+    containers, paths=None, first=-float("inf"), last=float("inf"), skip_switches=()
+):
     """Keys Generate would clear, independent of selection and curve order.
 
     Auto and Vector handles follow neighbouring keys, even ones outside the job.
@@ -2862,6 +2864,8 @@ def _key_signature(containers, paths=None, first=-float("inf"), last=float("inf"
             keys = []
             for point in curve.keyframe_points:
                 if not first <= point.co[0] <= last:
+                    continue
+                if curve.data_path == builder.PROP_IK_ENABLED and point.co[0] in skip_switches:
                     continue
                 left, right = point.handle_left_type, point.handle_right_type
                 keys.append((
@@ -2893,18 +2897,53 @@ def _tweaked_action(rig):
     return anim is not None and anim.use_tweak_mode and not strips.tweaking(rig)
 
 
+# Optimize adds switch keys just outside the job. Keep their fingerprints
+# separately so Generate never has to claim the other channels at those frames.
+PROP_SWITCHES = "kinema_generated_switches"
+
+
+def switch_edges(rig, first, last):
+    """Only existing switch keys outside Generate's range, in Action time."""
+    containers = list(own_fcurve_containers(rig))
+    owned = _generated_range(rig)
+    edges = {}
+    for frame in (first - 1, last + 1):
+        time = action_frame(rig, frame)
+        if owned and (owned[0] <= frame <= owned[1] or owned[0] <= time <= owned[1]):
+            continue
+        signature = _key_signature(containers, {builder.PROP_IK_ENABLED}, time, time)
+        if signature:
+            edges[str(time)] = signature
+    return edges
+
+
 def written_keys(rig, first, last):
     """Read the job and any hand keys strips.editing will merge into it."""
     paths = _generated_paths(rig, ik_bone_name(rig))
     containers = list(before_optimize.write_containers(rig))
-    signature = _key_signature(containers, paths, first, last)
+
+    def signature(low, high):
+        skip = set()
+        changed = False
+        for key, saved in rig.get(PROP_SWITCHES, {}).items():
+            frame = float(key)
+            if low <= frame <= high:
+                if _key_signature(containers, {builder.PROP_IK_ENABLED}, frame, frame) == saved:
+                    skip.add(frame)
+                else:
+                    changed = True
+        # A deleted switch leaves no key to hash. Flag the mismatch while
+        # retaining the rest of the fingerprint, even in mapped strip time.
+        return ("!" if changed else "") + _key_signature(containers, paths, low, high, skip)
+
+    result = signature(first, last)
     if _tweaked_action(rig):
         # A user's strip stays tweaked. Clearing uses the original range,
         # but insertion and handle shaping use the strip's action time.
         mapped = sorted(action_frame(rig, f) for f in (first, last))
         if mapped != [first, last]:
-            signature += _key_signature(containers, paths, *mapped)
-    return signature
+            result += signature(*mapped)
+    return result
 
 
 def _preview_spans(rig):
@@ -2932,14 +2971,24 @@ def _preview_placement(context, rig, plan):
     } - {None}
     if not refs:
         return place_job(context, rig, plan)
-    saved = [
-        (bone, name, tuple(getattr(bone, name)))
-        for bone in rig.pose.bones for name in references.BONE_TRANSFORM
-    ]
-    saved.extend(
-        (obj, name, tuple(getattr(obj, name)))
-        for obj in refs | {rig} if obj.is_editable for name in references.TRANSFORM
-    )
+    # Even reading just the final hold evaluates every marker. Use the real
+    # objects here, since the plan may contain stand-ins for pending sync.
+    markers = {w.marker for w in rig.kinema_waypoints if w.marker is not None}
+    seen = set()
+    saved = []
+    for obj in refs | markers | {rig}:
+        while obj is not None and obj not in seen:
+            seen.add(obj)
+            if obj.is_editable:
+                saved.extend(
+                    (obj, name, tuple(getattr(obj, name))) for name in references.TRANSFORM
+                )
+                if obj.pose:
+                    saved.extend(
+                        (bone, name, tuple(getattr(bone, name)))
+                        for bone in obj.pose.bones for name in references.BONE_TRANSFORM
+                    )
+            obj = obj.parent
     live = rig.kinema_ik_enabled
     with _handlers_suspended():
         try:
@@ -2950,6 +2999,23 @@ def _preview_placement(context, rig, plan):
                     setattr(owner, name, value)
             if rig.kinema_ik_enabled != live:
                 rig.kinema_ik_enabled = live
+
+
+def _ik_key_times(rig, strip, frame):
+    """First and last occurrence of an Action key on a tweaked strip."""
+    scene = rig.animation_data.nla_tweak_strip_time_to_scene(frame)
+    if strip is None or strip.repeat <= 1 or strip.use_animated_time:
+        return scene, scene
+    # Blender maps to the first cycle (the last when reversed). Count only
+    # occurrences that fit, including a partial cycle at the far end.
+    length = (strip.action_frame_end - strip.action_frame_start) * strip.scale
+    if length <= 0 or not strip.action_frame_start <= frame <= strip.action_frame_end:
+        return scene, scene
+    room = scene - strip.frame_start if strip.use_reverse else strip.frame_end - scene
+    cycles = min(math.ceil(strip.repeat) - 1, max(0, math.floor(room / length + 1e-6)))
+    if strip.use_reverse:
+        return scene - cycles * length, scene
+    return scene, scene + cycles * length
 
 
 def replacement_range(rig, plan=None):
@@ -2974,15 +3040,15 @@ def replacement_range(rig, plan=None):
     first, last = affected
     changed = False
     tweaked = _tweaked_action(rig)
+    strip = strips.tweaked_strip(rig) if tweaked else None
     for curve in _ik_curves(before_optimize.write_containers(rig), ik_bone_name(rig)):
         for point in curve.keyframe_points:
             if point.interpolation != "LINEAR":
                 changed = True
                 frame = point.co[0]
-                if tweaked:
-                    frame = rig.animation_data.nla_tweak_strip_time_to_scene(frame)
-                first = min(first, math.floor(frame))
-                last = max(last, math.ceil(frame))
+                low, high = _ik_key_times(rig, strip, frame) if tweaked else (frame, frame)
+                first = min(first, math.floor(low))
+                last = max(last, math.ceil(high))
     if changed:
         return first, last
     current = written_keys(rig, *affected)
@@ -3015,6 +3081,13 @@ def _clear_generated(rig, ik_name: str | None, first: int, last: int) -> None:
     ``first`` and ``last`` are both inclusive.
     """
     wanted = _generated_paths(rig, ik_name)
+    if PROP_SWITCHES in rig:
+        # A newly extended job takes over these frames. Elsewhere the
+        # Optimize keys survive regeneration, as do their fingerprints.
+        switches = rig[PROP_SWITCHES]
+        for key in list(switches):
+            if first <= float(key) <= last:
+                del switches[key]
     for container in own_fcurve_containers(rig):
         for curve in list(container):
             if curve.data_path not in wanted:
