@@ -41,7 +41,9 @@ def test_first_generate_and_cancel(arm6, wp, monkeypatch):
         return {"CANCELLED"}
 
     monkeypatch.setattr(wp, "active_rig", lambda context: arm6)
-    context = SimpleNamespace(window_manager=SimpleNamespace(invoke_confirm=cancel))
+    context = SimpleNamespace(
+        scene=bpy.context.scene, window_manager=SimpleNamespace(invoke_confirm=cancel)
+    )
     assert wp.KINEMA_OT_generate_motion.invoke(None, context, None) == {"CANCELLED"}
     assert wp.written_keys(arm6, 1, 62) == before
     assert arm6.animation_data.action == action
@@ -94,6 +96,95 @@ def test_retime_and_switch_frame(arm6, api, wp):
     assert wp.replacement_range(arm6) == (1, 61)
 
 
+def test_delete_all_keys(arm6, wp, api):
+    assert wp.replacement_range(arm6) is None
+    assert api.generate(arm6).done
+    arm6.animation_data_clear()
+    assert wp.replacement_range(arm6) == (1, 61)
+
+
+def test_sampled_curve_on_first_generation(arm6, wp, addon):
+    bone = wp.builder.joint_bones(arm6)[0]
+    for frame in (1, 61):
+        bone.keyframe_insert("rotation_euler", index=1, frame=frame)
+    curve = _curve(addon, arm6)
+    curve.convert_to_samples(1, 61)
+    assert curve.sampled_points and not curve.keyframe_points
+    assert wp.replacement_range(arm6) == (1, 61)
+    before = wp.written_keys(arm6, 1, 61)
+    curve.sampled_points[1].co.y += 0.1
+    assert wp.written_keys(arm6, 1, 61) != before
+
+
+@pytest.mark.parametrize("edit", ["mute", "extrapolation", "modifier"])
+def test_curve_edits(addon, api, arm6, wp, edit):
+    assert api.generate(arm6).done
+    curve = _curve(addon, arm6)
+    if edit == "modifier":
+        modifier = curve.modifiers.new("CYCLES")
+        before = wp.written_keys(arm6, 1, 61)
+        modifier.cycles_after = 2
+        assert wp.written_keys(arm6, 1, 61) != before
+    elif edit == "mute":
+        curve.mute = True
+    else:
+        curve.extrapolation = "LINEAR"
+    assert wp.replacement_range(arm6) == (1, 61)
+
+
+@pytest.mark.parametrize("reason", ["uneven", "IK target", "marker"])
+def test_refusal_precedes_confirmation(arm6, wp, reason, monkeypatch):
+    import bpy
+
+    bone = wp.builder.joint_bones(arm6)[0]
+    bone.keyframe_insert("rotation_euler", index=1, frame=31)
+    if reason == "uneven":
+        arm6.pose.bones[wp.builder.ROOT_BONE].scale.x = 2
+    elif reason == "IK target":
+        arm6.kinema_motions[0].move = "LINEAR"
+    else:
+        arm6.kinema_waypoints[0].marker.location.x += 50
+    bpy.context.view_layer.update()
+    messages = []
+    operator = SimpleNamespace(report=lambda level, text: messages.append(text))
+    monkeypatch.setattr(wp, "active_rig", lambda context: arm6)
+    context = SimpleNamespace(scene=bpy.context.scene)
+    assert wp.KINEMA_OT_generate_motion.invoke(operator, context, None) == {"CANCELLED"}
+    assert reason in messages[0]
+    assert not arm6.kinema_generated_job
+
+
+@pytest.mark.parametrize("edit", ["outside", "scale", "delete", "before", "other slot"])
+def test_whole_copy_is_at_risk(arm6, wp, api, edit):
+    assert api.generate(arm6).done
+    before = wp.before_optimize
+    bone = wp.builder.joint_bones(arm6)[0]
+    if edit == "before":
+        bone.keyframe_insert("rotation_euler", index=1, frame=31)
+    before.keep(arm6, 1, 61, [])
+    # Simulate the new baseline after the solver writes the active Action.
+    arm6.kinema_generated_keys = wp.written_keys(arm6, 1, 61)
+    try:
+        copy = before.kept(arm6)
+        if edit != "before":
+            assert wp.replacement_range(arm6) is None
+        bag = before.kept_containers(copy)[0]
+        if edit == "delete":
+            for curve in list(bag):
+                bag.remove(curve)
+        elif edit == "scale":
+            bag.new(bone.path_from_id("scale"), index=0).keyframe_points.insert(31, 1.5)
+        elif edit == "outside":
+            bag[0].keyframe_points.insert(200, 0.2)
+        elif edit == "other slot":
+            slot = copy.slots.new(id_type="OBJECT", name="another robot")
+            other = copy.layers[0].strips[0].channelbag(slot, ensure=True)
+            other.fcurves.new("location", index=0).keyframe_points.insert(200, 0.2)
+        assert wp.replacement_range(arm6) == (1, 61)
+    finally:
+        before.drop(arm6)
+
+
 def test_hand_action_over_job(arm6, api, wp, prefs):
     import bpy
 
@@ -141,6 +232,14 @@ def test_key_in_offset_strip(arm6, wp, api):
         assert anim.use_tweak_mode
         assert api.generate(arm6).done
         assert wp.replacement_range(arm6) is None
+        before = wp.before_optimize
+        before.keep(arm6, 101, 129, [])
+        assert wp.replacement_range(arm6) is None
+        copy = before.kept(arm6)
+        curve = next(iter(before.kept_containers(copy)[0]))
+        curve.keyframe_points.insert(11, 0.7)
+        assert wp.replacement_range(arm6) == (101, 129)
+        before.drop(arm6)
     finally:
         anim.use_tweak_mode = False
 

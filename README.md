@@ -236,14 +236,15 @@ marker with that operator does the same, and Kinema reads the marker's parent.
   catches that.
 
 **Editing by hand.** Feel free to finish the animation in the Graph Editor and skip
-Optimize Motion. **Key All** and edits to the curves change playback. The waypoints and
-the Motions list keep their own poses and timing. For a retime to survive regeneration,
-change the motion's frames in the list or retime its NLA strip.
+Optimize Motion. **Key All** and curve edits change playback. Waypoints keep their taught
+poses. Each motion's Start and End frames set its timing. For a retime to survive
+regeneration, change those frames in the Motions list or retime the motion's NLA strip.
 
-Before **Generate Motion** replaces joint or IK keys that differ from Kinema's last
-write, it asks about the affected frames. **Cancel** keeps your edits and the copy
-from before Optimize. **Replace Keys** rebuilds the job from the motion plan and
-discards that copy. The range includes the previous job and the switch-off frame
+**Generate Motion** asks before replacing edited joint or IK animation, including
+deleted keys, samples and curve modifiers. It also checks the entire copy from before
+Optimize, even edits to other channels or outside the job. **Cancel** keeps your edits
+and that copy. **Replace Keys** rebuilds the job from the motion plan and discards the
+copy. The range includes the previous job and the switch-off frame
 after a final linear move. Files saved without a record of the last write can prompt
 on the first regeneration. Scripts using `kinema.api.generate` or calling the operator
 directly with `EXEC_DEFAULT` still replace keys without a dialog.

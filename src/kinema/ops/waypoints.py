@@ -1346,15 +1346,36 @@ class KINEMA_OT_generate_motion(KinemaWaypointOperator):
 
     def invoke(self, context, event):
         rig = active_rig(context)
-        affected = replacement_range(rig)
+        plan = _preview_spans(rig)
+        affected = replacement_range(rig, plan)
         if affected is None:
             return self.execute(context)
+        # Refuse before asking permission to replace anything. Run the same
+        # checks again on execute, after catching up markers and playback.
+        problem = uneven_root(rig)
+        if problem:
+            return reported(self, Outcome(False, "ERROR", problem))
+        needs_sync = False
+        for waypoint in rig.kinema_waypoints:
+            problem = refusal(rig, waypoint)
+            if problem:
+                return reported(self, Outcome(False, "ERROR", problem))
+            # A reparented marker or a deleted reference needs prepare_job
+            # to restore the pose first. That writes, so defer that check.
+            ref = references.reference_of(rig, waypoint)
+            if (ref != waypoint.pose_space or (ref is None and any(waypoint.taught))
+                    or (waypoint.marker is not None and waypoint.marker.parent is None)):
+                needs_sync = True
+        if not needs_sync:
+            _, failed = keyed_job(context, rig, plan)
+            if failed:
+                return reported(self, failed)
         first, last = affected
-        message = f"Hand edits in frames {first}–{last} may be lost."
+        message = f"Replace animation in frames {first}–{last}?"
         if before_optimize.kept(rig) is not None:
-            message += " This also discards the copy from before Optimize."
+            message += " This discards the entire copy from before Optimize."
         return context.window_manager.invoke_confirm(
-            self, event, title="Replace animation?",
+            self, event, title="Hand edits may be lost",
             message=message, confirm_text="Replace Keys",
         )
 
@@ -2819,7 +2840,7 @@ def _union(a: tuple[int, int] | None, b: tuple[int, int]) -> tuple[int, int]:
     return (min(a[0], b[0]), max(a[1], b[1]))
 
 
-def _key_signature(containers, paths, first, last):
+def _key_signature(containers, paths=None, first=-float("inf"), last=float("inf")):
     """Keys Generate would clear, independent of selection and curve order.
 
     Auto and Vector handles follow neighbouring keys, even ones outside the job.
@@ -2829,7 +2850,7 @@ def _key_signature(containers, paths, first, last):
     manual = {"FREE", "ALIGNED"}
     for container in containers:
         for curve in container:
-            if curve.data_path not in paths:
+            if paths is not None and curve.data_path not in paths:
                 continue
             keys = []
             for point in curve.keyframe_points:
@@ -2842,9 +2863,19 @@ def _key_signature(containers, paths, first, last):
                     tuple(point.handle_left) if left in manual else None,
                     tuple(point.handle_right) if right in manual else None,
                 ))
-            if keys:
-                curves.append((curve.data_path, curve.array_index, keys))
-    return hashlib.sha1(repr(sorted(curves)).encode()).hexdigest() if curves else ""
+            # Clearing removes a curve with no keyframe points altogether,
+            # including all its samples and any modifier-only animation.
+            if not keys and curve.keyframe_points:
+                continue
+            samples = tuple(tuple(p.co) for p in curve.sampled_points)
+            modifiers = tuple(references._modifier(m) for m in curve.modifiers)
+            if keys or samples or modifiers:
+                data = (
+                    curve.data_path, curve.array_index, keys, samples,
+                    curve.mute, curve.extrapolation, modifiers,
+                )
+                curves.append(hashlib.sha1(repr(data).encode()).digest())
+    return hashlib.sha1(b"".join(sorted(curves))).hexdigest() if curves else ""
 
 
 def written_keys(rig, first, last):
@@ -2862,19 +2893,24 @@ def written_keys(rig, first, last):
     return signature
 
 
-def replacement_range(rig):
-    """Frames at risk on interactive Generate, or None for untouched output.
+def _preview_spans(rig):
+    """The motion plan without changing the file.
 
     No job_plan here. It can convert old jobs and sync markers, and cancelling
     the confirmation must leave the file, the strips and playback as they were.
     """
     try:
         if rig.kinema_job_version < JOB_VERSION and not rig.kinema_motions:
-            plan = spans(rig.kinema_waypoints)
-        else:
-            plan = plan_motions(_as_played(rig)[0], rig.kinema_waypoints).spans
+            return spans(rig.kinema_waypoints)
+        return plan_motions(_as_played(rig)[0], rig.kinema_waypoints).spans
     except WaypointError:
-        return None  # Generate itself reports the refusal.
+        return []  # Generate itself reports the refusal.
+
+
+def replacement_range(rig, plan=None):
+    """Frames at risk on interactive Generate, or None for untouched output."""
+    if plan is None:
+        plan = _preview_spans(rig)
     if not plan:
         return None
     end = plan[-1]
@@ -2886,16 +2922,13 @@ def replacement_range(rig):
     owned = (plan[0].start_frame, end.end_frame + int(switch))
     affected = _union(_generated_range(rig), owned)
     current = written_keys(rig, *affected)
-    if current and current != rig.kinema_generated_keys:
+    if current != rig.kinema_generated_keys:
         return affected
     # Generating also discards the backup, which can contain hand edits
     # made before Optimize, or while playing the earlier version.
     copy = before_optimize.kept(rig)
-    if copy is not None:
-        paths = _generated_paths(rig, ik_bone_name(rig))
-        saved = _key_signature(before_optimize.kept_containers(copy), paths, *affected)
-        if saved and saved != copy.get(before_optimize.PROP_KEYS):
-            return affected
+    if copy is not None and before_optimize.copy_changed(copy):
+        return affected
     return None
 
 

@@ -21,6 +21,8 @@ The job is ``test_optimize``'s TIGHT one: arm6 at 30 fps over frames 1-166.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from ..conftest import requires_bpy
@@ -128,7 +130,9 @@ def _optimize():
 
 
 class TestKeeping:
-    def test_generate_protects_both_takes(self, arm6, builder, modules, before, layout):
+    def test_generate_protects_both_takes(
+        self, arm6, builder, modules, before, layout, monkeypatch
+    ):
         import bpy
 
         wp = modules("ops.waypoints")
@@ -145,6 +149,25 @@ class TestKeeping:
         )
         curve.keyframe_points.insert(11, 0.5)
         assert wp.replacement_range(arm6) == (FIRST, LAST)
+
+        def state():
+            anim = arm6.animation_data
+            tracks = [(t.name, t.mute, t.is_solo, tuple(s.action for s in t.strips))
+                      for t in anim.nla_tracks]
+            return (anim.action, anim.action_slot, anim.use_nla, anim.use_tweak_mode,
+                    tracks, _keys_by_slot(copy), _keys_by_slot(copy[before.PROP_FROM]))
+
+        def cancel(operator, event, **options):
+            assert "before Optimize" in options["message"]
+            return {"CANCELLED"}
+
+        original = state()
+        context = SimpleNamespace(
+            scene=bpy.context.scene, window_manager=SimpleNamespace(invoke_confirm=cancel)
+        )
+        monkeypatch.setattr(wp, "active_rig", lambda context: arm6)
+        assert wp.KINEMA_OT_generate_motion.invoke(None, context, None) == {"CANCELLED"}
+        assert state() == original
         assert before.playing_before(arm6) and before.kept(arm6) == copy
         assert "FINISHED" in bpy.ops.kinema.revert_optimize()
         assert wp.replacement_range(arm6) == (FIRST, LAST)
