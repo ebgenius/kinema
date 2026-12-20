@@ -1350,16 +1350,18 @@ class KINEMA_OT_generate_motion(KinemaWaypointOperator):
         affected = replacement_range(rig, plan)
         if affected is None:
             return self.execute(context)
-        # Refuse before asking permission to replace anything. Run the same
-        # checks again on execute, after catching up markers and playback.
-        problem = uneven_root(rig)
-        if problem:
-            return reported(self, Outcome(False, "ERROR", problem))
+        # The retained take may drive Root differently. Only execute can
+        # switch back to the job to check its scale and solve its poses.
+        playing_copy = before_optimize.playing_before(rig)
+        if not playing_copy:
+            problem = uneven_root(rig)
+            if problem:
+                return reported(self, Outcome(False, "ERROR", problem))
         for waypoint in rig.kinema_waypoints:
             problem = refusal(rig, waypoint)
             if problem:
                 return reported(self, Outcome(False, "ERROR", problem))
-        if rig.library is None:
+        if not playing_copy and rig.library is None:
             # prepare_job will sync markers on execute. Check the same poses
             # now, leaving even a cleared parent untouched on cancellation.
             previews = {
@@ -1369,9 +1371,10 @@ class KINEMA_OT_generate_motion(KinemaWaypointOperator):
                 replace(s, start=previews[s.start.as_pointer()], end=previews[s.end.as_pointer()])
                 for s in plan
             ]
-        _, failed = keyed_job(context, rig, plan)
-        if failed:
-            return reported(self, failed)
+        if not playing_copy:
+            _, failed = keyed_job(context, rig, plan)
+            if failed:
+                return reported(self, failed)
         first, last = affected
         message = f"Replace animation in frames {first}–{last}?"
         if before_optimize.kept(rig) is not None:
@@ -2860,7 +2863,7 @@ def _key_signature(containers, paths=None, first=-float("inf"), last=float("inf"
                     continue
                 left, right = point.handle_left_type, point.handle_right_type
                 keys.append((
-                    tuple(point.co), point.interpolation, point.easing,
+                    tuple(point.co), point.type, point.interpolation, point.easing,
                     point.back, point.amplitude, point.period, left, right,
                     tuple(point.handle_left) if left in manual else None,
                     tuple(point.handle_right) if right in manual else None,
@@ -2875,7 +2878,7 @@ def _key_signature(containers, paths=None, first=-float("inf"), last=float("inf"
                 group = curve.group
                 data = (
                     curve.data_path, curve.array_index, keys, samples,
-                    curve.mute, curve.extrapolation, modifiers,
+                    curve.mute, curve.extrapolation, curve.auto_smoothing, modifiers,
                     (group.name, group.mute) if group is not None else None,
                 )
                 curves.append(hashlib.sha1(repr(data).encode()).digest())
@@ -2918,13 +2921,27 @@ def replacement_range(rig, plan=None):
     if not plan:
         return None
     end = plan[-1]
-    # A hold on a moving reference can finish on live IK too. Allow for
-    # its switch-off key without walking the scene before confirmation.
-    switch = end.move == MOVE_LINEAR or (
-        is_still(end) and references.reference_of(rig, end.end) is not None
-    )
+    # Only a final hold can need an extra switch frame despite being Joint.
+    # Read that span alone, using the same tracking decision as Generate.
+    placement = None
+    if end.move != MOVE_LINEAR and is_still(end):
+        placement = place_job(bpy.context, rig, [end])
+    switch = keyed_as(end, placement) == MOVE_LINEAR
     owned = (plan[0].start_frame, end.end_frame + int(switch))
     affected = _union(_generated_range(rig), owned)
+    # Interpolation is set across the entire IK bone, even outside the
+    # cleanup range. Its known result is LINEAR on every key. Extend only
+    # the warning, never the range handed to _clear_generated.
+    first, last = affected
+    changed = False
+    for curve in _ik_curves(before_optimize.write_containers(rig), ik_bone_name(rig)):
+        for point in curve.keyframe_points:
+            if point.interpolation != "LINEAR":
+                changed = True
+                first = min(first, math.floor(point.co[0]))
+                last = max(last, math.ceil(point.co[0]))
+    if changed:
+        return first, last
     current = written_keys(rig, *affected)
     if current != rig.kinema_generated_keys:
         return affected
@@ -2970,6 +2987,16 @@ def _clear_generated(rig, ik_name: str | None, first: int, last: int) -> None:
                 curve.update()
 
 
+def _ik_curves(containers, ik_name):
+    """All channels whose interpolation Generate sets, on the rig's own slot."""
+    if ik_name:
+        prefix = f'pose.bones["{ik_name}"]'
+        for container in containers:
+            for curve in container:
+                if curve.data_path.startswith(prefix):
+                    yield curve
+
+
 def _set_linear_interpolation(rig, ik_name: str | None) -> None:
     """Make the IK goal's own curves LINEAR.
 
@@ -2980,16 +3007,10 @@ def _set_linear_interpolation(rig, ik_name: str | None) -> None:
     should come out linear, and easing it is then something the user chooses in
     the graph editor rather than something they have to undo.
     """
-    if not ik_name:
-        return
-    prefix = f'pose.bones["{ik_name}"]'
-    for container in own_fcurve_containers(rig):
-        for curve in container:
-            if not curve.data_path.startswith(prefix):
-                continue
-            for point in curve.keyframe_points:
-                point.interpolation = "LINEAR"
-            curve.update()
+    for curve in _ik_curves(own_fcurve_containers(rig), ik_name):
+        for point in curve.keyframe_points:
+            point.interpolation = "LINEAR"
+        curve.update()
 
 
 def _shape_joint_keys(rig, plan, placement=None) -> None:

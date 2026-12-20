@@ -154,7 +154,9 @@ def test_refusal_precedes_confirmation(arm6, wp, reason, monkeypatch):
     assert not arm6.kinema_generated_job
 
 
-@pytest.mark.parametrize("edit", ["outside", "scale", "delete", "before", "other slot"])
+@pytest.mark.parametrize(
+    "edit", ["outside", "scale", "delete", "before", "other slot", "smoothing", "key type"]
+)
 def test_whole_copy_is_at_risk(arm6, wp, api, edit):
     assert api.generate(arm6).done
     before = wp.before_optimize
@@ -176,6 +178,11 @@ def test_whole_copy_is_at_risk(arm6, wp, api, edit):
             bag.new(bone.path_from_id("scale"), index=0).keyframe_points.insert(31, 1.5)
         elif edit == "outside":
             bag[0].keyframe_points.insert(200, 0.2)
+        elif edit == "smoothing":
+            curve = bag[0]
+            curve.auto_smoothing = "NONE" if curve.auto_smoothing != "NONE" else "CONT_ACCEL"
+        elif edit == "key type":
+            bag[0].keyframe_points[0].type = "BREAKDOWN"
         elif edit == "other slot":
             slot = copy.slots.new(id_type="OBJECT", name="another robot")
             other = copy.layers[0].strips[0].channelbag(slot, ensure=True)
@@ -185,10 +192,27 @@ def test_whole_copy_is_at_risk(arm6, wp, api, edit):
         before.drop(arm6)
 
 
+def test_job_emptied_before_optimize_still_warns(arm6, api, wp):
+    assert api.generate(arm6).done
+    for bag in wp.own_fcurve_containers(arm6):
+        for curve in list(bag):
+            bag.remove(curve)
+    assert wp.written_keys(arm6, 1, 61) == ""
+    before = wp.before_optimize
+    before.keep(arm6, 1, 61, [])
+    try:
+        assert before.copy_changed(before.kept(arm6))
+    finally:
+        before.drop(arm6)
+
+
 def test_hand_action_over_job(arm6, api, wp, prefs):
     import bpy
 
     prefs.job_as_strips = True
+    assert api.generate(arm6).done
+    assert arm6.animation_data.action is None
+    assert wp.replacement_range(arm6) is None
     assert api.generate(arm6).done
     assert wp.replacement_range(arm6) is None
     bpy.context.scene.frame_set(31)
@@ -289,7 +313,8 @@ def test_group_changes(arm6, wp, api, addon, retained):
             before.drop(arm6)
 
 
-def test_switch_after_final_moving_hold(arm6, wp, api):
+@pytest.mark.parametrize("moving", [False, True])
+def test_switch_after_final_hold(arm6, wp, api, moving):
     import bpy
 
     assert "FINISHED" in bpy.ops.kinema.add_ik()
@@ -299,14 +324,68 @@ def test_switch_after_final_moving_hold(arm6, wp, api):
     waypoint.reference = empty
     arm6.kinema_motions[0].end = waypoint.uid
     empty.keyframe_insert("location", frame=1)
-    empty.location.x = 0.01
+    empty.location.x = 0.01 if moving else 0.0
     empty.keyframe_insert("location", frame=61)
     bone = wp.builder.joint_bones(arm6)[0]
     bone.keyframe_insert("rotation_euler", index=1, frame=62)
-    assert wp.replacement_range(arm6) == (1, 62)
+    assert wp.replacement_range(arm6) == ((1, 62) if moving else None)
     assert api.generate(arm6).done
-    assert tuple(arm6.kinema_generated_range) == (1, 62)
+    assert tuple(arm6.kinema_generated_range) == (1, 62 if moving else 61)
     assert wp.replacement_range(arm6) is None
+    if not moving:
+        assert wp.written_keys(arm6, 62, 62)
+
+
+@pytest.mark.parametrize("channel", ["location", "scale"])
+def test_ik_interpolation_outside_job(arm6, wp, api, channel):
+    import bpy
+
+    assert "FINISHED" in bpy.ops.kinema.add_ik()
+    goal = arm6.pose.bones[wp.ik_bone_name(arm6)]
+    for frame in (100, 120):
+        assert goal.keyframe_insert(channel, index=0, frame=frame)
+    curve = next(
+        c for bag in wp.own_fcurve_containers(arm6) for c in bag
+        if c.data_path == goal.path_from_id(channel)
+    )
+    for point in curve.keyframe_points:
+        point.interpolation = "BEZIER"
+    assert wp.replacement_range(arm6) == (1, 120)
+    assert api.generate(arm6).done
+    assert tuple(arm6.kinema_generated_range) == (1, 61)
+    assert all(p.interpolation == "LINEAR" for p in curve.keyframe_points)
+    assert wp.replacement_range(arm6) is None
+    curve.keyframe_points[0].interpolation = "CONSTANT"
+    assert wp.replacement_range(arm6) == (1, 100)
+
+
+def test_root_scale_on_playing_copy_does_not_refuse_job(arm6, wp, api, monkeypatch):
+    import bpy
+
+    assert api.generate(arm6).done
+    root = arm6.pose.bones[wp.builder.ROOT_BONE]
+    root.keyframe_insert("scale", index=0, frame=1)
+    before = wp.before_optimize
+    before.keep(arm6, 1, 61, [])
+    try:
+        assert before.play_before(arm6).done
+        copy = before.kept(arm6)
+        root.scale.x = 2
+        root.keyframe_insert("scale", index=0, frame=1)
+        bpy.context.scene.frame_set(1)
+        assert wp.uneven_root(arm6)
+        monkeypatch.setattr(wp, "active_rig", lambda context: arm6)
+        context = SimpleNamespace(
+            scene=bpy.context.scene,
+            window_manager=SimpleNamespace(invoke_confirm=lambda *a, **kw: {"CANCELLED"}),
+        )
+        assert wp.KINEMA_OT_generate_motion.invoke(None, context, None) == {"CANCELLED"}
+        assert arm6.animation_data.action == copy and before.playing_before(arm6)
+        assert root.scale.x == 2
+        assert api.generate(arm6).done
+        assert root.scale.x == 1
+    finally:
+        before.drop(arm6)
 
 
 @pytest.mark.parametrize("reason", ["IK target", "marker"])

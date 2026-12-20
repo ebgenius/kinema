@@ -137,9 +137,12 @@ class TestKeeping:
 
         wp = modules("ops.waypoints")
         _job(builder, arm6, TIGHT)
+        generated_keys = arm6.kinema_generated_keys
         _optimize()
+        assert arm6.kinema_generated_keys != generated_keys
         assert wp.replacement_range(arm6) is None
         copy = before.kept(arm6)
+        assert copy[before.PROP_KEYS] == generated_keys
         assert before.play_before(arm6).done
         assert wp.replacement_range(arm6) is None
         path, index = wp.joint_channel(builder.joint_bones(arm6)[0])
@@ -170,6 +173,7 @@ class TestKeeping:
         assert state() == original
         assert before.playing_before(arm6) and before.kept(arm6) == copy
         assert "FINISHED" in bpy.ops.kinema.revert_optimize()
+        assert arm6.kinema_generated_keys == generated_keys
         assert wp.replacement_range(arm6) == (FIRST, LAST)
 
     def test_optimize_keeps_the_job_as_it_was_once(self, arm6, builder, modules, before, layout):

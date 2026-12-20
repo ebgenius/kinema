@@ -244,8 +244,11 @@ regeneration, change those frames in the Motions list or retime the motion's NLA
 deleted keys, samples and curve modifiers. It also checks the entire copy from before
 Optimize, even edits to other channels or outside the job. **Cancel** keeps your edits
 and that copy. **Replace Keys** rebuilds the job from the motion plan and discards the
-copy. The range includes the previous job and the switch-off frame
-after a final linear move. Files saved without a record of the last write can prompt
+copy. The range includes the previous job and the switch-off frame after a final
+linear move. The warning also covers IK target keys outside the job when Generate
+will change their interpolation to Linear. Those keys stay in place.
+With **Play Before Optimize** on, Generate checks Root scale and solves the poses
+on the optimized job after confirmation. Files saved without a record of the last write can prompt
 on the first regeneration. Scripts using `kinema.api.generate` or calling the operator
 directly with `EXEC_DEFAULT` still replace keys without a dialog.
 
