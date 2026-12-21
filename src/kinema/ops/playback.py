@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 
 from ..rig import builder
 from . import before_optimize, references
@@ -41,13 +42,48 @@ def _curve_signature(curve):
     return (*data, curve.auto_smoothing)
 
 
-def signature(rig, scene):
+def note_solved(rig, solved):
+    """Collect the joints IK controls at this sample of the checked job.
+
+    Read the evaluated switches during measurement. This also covers strips,
+    animated tips and Holds without evaluating animation in the panel.
+    """
+    from ..solver import chain, manager
+
+    if not rig.kinema_ik_enabled or rig.kinema_solver_mode == manager.MODE_OFF:
+        return
+    target = rig.get(builder.PROP_IK_BONE)
+    if not target or target not in rig.pose.bones:
+        return
+    for bone in chain.chain_bones(rig, manager.tip_bone(rig)):
+        if not rig.pose.bones[bone.name].kinema_ik_hold:
+            solved.add(bone.name)
+
+
+def _drivers(rig, paths, keyed):
+    """Read pose drivers, including the bindings of imported mimic joints."""
+    from .collision import _settings
+
+    data = rig.animation_data
+    for curve in (data.drivers if data else ()):
+        if curve.data_path not in paths:
+            continue
+        if not curve.mute:
+            keyed.add((curve.data_path, curve.array_index))
+        driver = curve.driver
+        variables = tuple(
+            (_settings(var), tuple(_settings(target) for target in var.targets))
+            for var in driver.variables
+        )
+        yield _curve_signature(curve), _settings(driver), variables
+
+
+def signature(rig, scene, solved=()):
     """Read the rig's own slot and NLA stack, including the surrounding keys.
 
     Check samples a frame on either side. Handles and modifiers can depend
     on even more distant keys. The range Generate clears is irrelevant here.
     """
-    from ..solver.manager import MODE_OFF
     from .ik import TIP_PATH, joint_channel
 
     controls = [builder.PROP_IK_ENABLED, TIP_PATH, builder.PROP_SOLVER_MODE]
@@ -69,18 +105,16 @@ def signature(rig, scene):
         return seen[key]
 
     animation, keyed = references._animation(rig, paths, curve_signature=read_curve)
+    drivers = tuple(_drivers(rig, paths, keyed))
     # A keyed input changes as the playhead moves. Read only the channels
     # nothing animates, in local space (the swivel rides a moving parent).
     settings = tuple((path, getattr(rig, path)) for path in controls if (path, 0) not in keyed)
     pins = tuple((path, b.kinema_ik_hold) for b, path in holds if (path, 0) not in keyed)
-    # A free joint's solved angle is output. A permanently held joint, or
-    # a joint on an FK-only rig, can also be posed by hand without any keys.
-    live = (builder.PROP_IK_ENABLED, 0) in keyed or rig.kinema_ik_enabled
-    solves = (builder.PROP_SOLVER_MODE, 0) in keyed or rig.kinema_solver_mode != MODE_OFF
-    if rig.get(builder.PROP_IK_BONE) and live and solves:
-        for bone, path in holds:
-            if (path, 0) in keyed or not bone.kinema_ik_hold:
-                keyed.add(joint_channel(bone))
+    # An angle written by IK can persist when scrubbing into an FK span.
+    # Only skip those outputs, never a persistently hand-controlled joint.
+    for bone, _ in holds:
+        if bone.name in solved:
+            keyed.add(joint_channel(bone))
     pose = tuple(
         (
             bone.name,
@@ -90,7 +124,16 @@ def signature(rig, scene):
         for bone in rig.pose.bones
     )
     fps = scene.render.fps / scene.render.fps_base
-    return hashlib.sha1(repr((animation, settings, pins, pose, fps)).encode()).hexdigest()
+    inputs = animation, drivers, settings, pins, sorted(solved), pose, fps
+    return hashlib.sha1(repr(inputs).encode()).hexdigest()
+
+
+def store(row, rig, scene, solved):
+    """Keep the solver outputs with the baseline that excludes them."""
+    # A script can check immediately after keying, before a depsgraph update.
+    forget()
+    row.solved = json.dumps(sorted(solved))
+    row.playback = signature(rig, scene, solved)
 
 
 def outdated(rig, scene):
@@ -100,6 +143,12 @@ def outdated(rig, scene):
     rows = rig.kinema_motion_check
     if not rows or not rows[0].playback:
         return "Playback has no saved check. Use Check Again"
-    if rows[0].playback != signature(rig, scene):
+    try:
+        solved = json.loads(rows[0].solved)
+    except ValueError:
+        solved = None
+    if not isinstance(solved, list) or not all(isinstance(name, str) for name in solved):
+        return "Playback has no saved check. Use Check Again"
+    if rows[0].playback != signature(rig, scene, solved):
         return "Playback changed. Use Check Again"
     return ""

@@ -798,10 +798,9 @@ def finish(context, job: Job) -> tuple[bool, str, str]:
     rig.kinema_generated_keys = wp.written_keys(rig, *rig.kinema_generated_range)
 
     plan = wp.job_plan(rig).spans
-    samples = wp.play_job(context, rig, plan)
-    checks = wp.check_job(context, rig, plan, samples=samples)
+    checks, samples, solved = wp.measure_job(context, rig, plan)
     wp.estimate_frames_needed(context, rig, checks, samples)
-    flagged = wp.store_check(rig, checks)
+    flagged = wp.store_check(rig, checks, solved)
     traced = None
     if job.before is not None:
         after = trace_ops.measure(context, rig, job.first, job.last)

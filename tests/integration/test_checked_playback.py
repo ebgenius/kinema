@@ -6,10 +6,11 @@ import math
 import pytest
 
 from ..conftest import requires_bpy
-from . import test_joint_keys, test_nullspace, test_strips
+from . import test_joint_keys, test_mimic, test_nullspace, test_strips
 from .test_joint_keys import A, B, _curve
 
 api, arm6, prefs = test_joint_keys.api, test_joint_keys.arm6, test_strips.prefs
+gripper = test_mimic.gripper
 pytestmark = requires_bpy
 
 
@@ -154,6 +155,83 @@ def test_unkeyed_inputs(addon, arm6, api, checked, edit):
     else:
         target.location.x += 0.1
     assert checked()
+
+
+@pytest.mark.parametrize("strips", [False, True])
+@pytest.mark.parametrize("case", ["joint", "hold", "solver", "tip", "animated_tip", "solved"])
+def test_joint_without_a_curve(addon, arm6, api, checked, prefs, strips, case):
+    """Only joints that live IK actually controls can change just by scrubbing."""
+    import bpy
+
+    builder = importlib.import_module(f"{addon.__name__}.rig.builder")
+    prefs.job_as_strips = strips
+    assert "FINISHED" in bpy.ops.kinema.add_ik()
+    if case != "joint":
+        arm6.kinema_motions[0].move = "LINEAR"
+    assert api.generate(arm6).done
+    joint = builder.joint_bones(arm6)[3]
+    curve = _curve(addon, arm6, 3)
+    action = curve.id_data
+    bag = action.layers[0].strips[0].channelbags[0]
+    bag.fcurves.remove(curve)
+    if case == "hold":
+        joint.kinema_ik_hold = True
+        joint.keyframe_insert("kinema_ik_hold", frame=1)
+    elif case == "solver":
+        arm6.kinema_solver_mode = "OFF"
+        arm6.keyframe_insert("kinema_solver_mode", frame=1)
+    elif case == "tip":
+        arm6.kinema_ik_tip = 1
+    elif case in {"animated_tip", "solved"}:
+        arm6.kinema_ik_tip = 1
+        arm6.keyframe_insert("kinema_ik_tip", frame=1)
+        arm6.kinema_ik_tip = 2 if case == "animated_tip" else -1
+        arm6.keyframe_insert("kinema_ik_tip", frame=31)
+    scene = bpy.context.scene
+    scene.frame_set(10)
+    assert "FINISHED" in bpy.ops.kinema.check_motion()
+    angles = []
+    for frame in (10, 40, 55, 20):
+        scene.frame_set(frame)
+        angles.append(joint.rotation_euler.y)
+        assert not checked()
+    if case == "solved":
+        assert max(angles) - min(angles) > 1e-5
+    else:
+        assert max(angles) - min(angles) < 1e-5
+        joint.rotation_euler.y += 0.1
+        assert checked()
+
+
+@pytest.mark.parametrize("edit", ["expression", "binding", "mute", "remove"])
+def test_mimic_driver_is_an_input_but_its_value_is_not(addon, api, gripper, edit):
+    import bpy
+
+    panel = importlib.import_module(f"{addon.__name__}.ui.panel")
+    api.add_waypoint(gripper, "a", [0.0, 0.0])
+    api.add_waypoint(gripper, "b", [0.4, 0.03])
+    api.add_motion(gripper, "a", "b", 1, 41)
+    assert api.generate(gripper).done
+    scene = bpy.context.scene
+    for frame, value in ((1, 0.0), (41, -0.03), (1, 0.0)):
+        scene.frame_set(frame)
+        assert test_mimic._value(gripper, "grip_mirror") == pytest.approx(value)
+        assert not panel.check_outdated(gripper, scene)
+    drivers = gripper.animation_data.drivers
+    curve = next(fc for fc in drivers if '"grip_mirror"' in fc.data_path)
+    if edit == "expression":
+        curve.driver.expression = "-q * 0.5"
+    elif edit == "binding":
+        target = curve.driver.variables[0].targets[0]
+        if target.bone_target:
+            target.bone_target = "lift"
+        else:
+            target.data_path = 'pose.bones["lift"].rotation_euler[1]'
+    elif edit == "mute":
+        curve.mute = True
+    else:
+        drivers.remove(curve)
+    assert panel.check_outdated(gripper, scene)
 
 
 @pytest.mark.parametrize("control", ["kinema_ik_hold", "kinema_ik_tip"])
@@ -361,6 +439,8 @@ def test_legacy_and_changed_fps(arm6, api, checked):
     assert checked()
     render.fps -= 1
     assert not checked()
+    arm6.kinema_motion_check[0].solved = "incomplete"
+    assert "Check Again" in checked()
     # An older writer replaces the rows but knows nothing of a playback marker.
     arm6.kinema_motion_check.clear()
     arm6.kinema_motion_check.add()
