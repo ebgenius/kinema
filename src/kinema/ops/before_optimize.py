@@ -56,6 +56,10 @@ PROP_FROM = "kinema_kept_from"
 PROP_FROM_SLOT = "kinema_kept_from_slot"
 #: On the copy: the job's first and last frames, which Optimize wrote.
 PROP_FRAMES = "kinema_kept_frames"
+#: The last Kinema write, before any hand edits captured in this copy.
+PROP_KEYS = "kinema_kept_keys"
+#: All animation on the copy when it was made, unless already hand edited.
+PROP_SNAPSHOT = "kinema_kept_snapshot"
 #: On the copy: the channels Optimize keyed, ``"<data path>|<index>"`` a line.
 PROP_CHANNELS = "kinema_kept_channels"
 #: On the copy: live IK's switch as it was set, for a rig whose switch nothing keys.
@@ -90,6 +94,8 @@ def keep(rig, first: int, last: int, channels) -> None:
     """Keep the active action, the job about to be optimised, in place of the last
     copy. Called by Optimize Motion with the job active, before it writes
     ``channels`` -- ``(data path, index)`` -- over ``first``-``last``."""
+    from . import waypoints as wp
+
     drop(rig)
     anim = rig.animation_data
     action = anim.action if anim is not None else None
@@ -105,6 +111,13 @@ def keep(rig, first: int, last: int, channels) -> None:
     copy[PROP_KEPT] = rig
     copy[PROP_FROM] = action
     copy[PROP_FRAMES] = (int(first), int(last))
+    copy[PROP_KEYS] = rig.kinema_generated_keys
+    if wp.PROP_SWITCHES in rig:
+        copy[wp.PROP_SWITCHES] = dict(rig[wp.PROP_SWITCHES])
+    # Compare in the original strip's time while it is still active.
+    # An edit made before Optimize must survive as a reason to warn too.
+    clean = wp.written_keys(rig, *rig.kinema_generated_range) == rig.kinema_generated_keys
+    copy[PROP_SNAPSHOT] = _snapshot(copy) if clean else "edited"
     copy[PROP_CHANNELS] = "\n".join(f"{path}|{index}" for path, index in channels)
     copy[PROP_IK] = bool(rig.kinema_ik_enabled)
     # The copy's own slot, by handle: its identifier changes if it is renamed.
@@ -343,6 +356,43 @@ def _curves(action, slot):
     return action.fcurves
 
 
+def _snapshot(copy):
+    """Generate removes the entire Action. Cover every slot in action time."""
+    from . import waypoints as wp
+    from .ik import _iter_fcurve_containers
+
+    return "|".join(
+        wp._key_signature([curves]) for curves in _iter_fcurve_containers(copy)
+    )
+
+
+def copy_changed(copy):
+    """Also warn for older copies with no known baseline."""
+    return copy.get(PROP_SNAPSHOT) != _snapshot(copy)
+
+
+def kept_containers(copy):
+    """The kept slot, without creating any channel bags on a read."""
+    return strips._curves(copy, _slot(copy, copy.get(PROP_SLOT)))
+
+
+def write_containers(rig):
+    """What play_optimized and strips.editing will write, without switching."""
+    anim = rig.animation_data
+    if anim is None:
+        return
+    action, slot = anim.action, getattr(anim, "action_slot", None)
+    if action is not None and action == kept(rig):
+        copy = action
+        action = copy.get(PROP_OVER)
+        slot = _slot(action, copy.get(PROP_OVER_SLOT))
+    if action is not None:
+        yield from strips._curves(action, slot)
+    job = rig.kinema_job_action
+    if job is not None and job != action and not anim.use_tweak_mode:
+        yield from strips._curves(job, strips._slot(rig))
+
+
 def _target(rig):
     """The action and slot Revert would write into: what :func:`strips.editing`
     makes active. The slot is None where editing picks it, the job's own."""
@@ -425,6 +475,11 @@ def revert(context, rig) -> Outcome:
         muted = strips.lay_out(rig, plan) if plan else 0
     context.scene.frame_set(original)
     rig.kinema_optimized_job = ""
+    rig.kinema_generated_keys = copy.get(PROP_KEYS, "")
+    if wp.PROP_SWITCHES in copy:
+        rig[wp.PROP_SWITCHES] = dict(copy[wp.PROP_SWITCHES])
+    elif wp.PROP_SWITCHES in rig:
+        del rig[wp.PROP_SWITCHES]
     drop(rig)
 
     message = f"Reverted Optimize Motion over frames {first}-{last}"

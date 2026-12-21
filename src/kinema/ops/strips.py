@@ -290,14 +290,23 @@ def tweaking(rig) -> bool:
     return anim.nla_tracks.active in _job_tracks(rig)
 
 
+def tweaked_strip(rig):
+    """The strip being tweaked, including a user's own strip."""
+    anim = rig.animation_data
+    if anim is None or not anim.use_tweak_mode or anim.nla_tracks.active is None:
+        return None
+    track = anim.nla_tracks.active
+    return next((s for s in track.strips if s.active), None) or next(
+        (s for s in track.strips if s.select), None
+    )
+
+
 def _tweaked(rig):
     """The job's ``(track, strip)`` being tweaked, or None."""
     if not tweaking(rig):
         return None
     track = rig.animation_data.nla_tracks.active
-    strip = next((s for s in track.strips if s.active), None) or next(
-        (s for s in track.strips if s.select), None
-    )
+    strip = tweaked_strip(rig)
     return (track, strip) if strip is not None else None
 
 

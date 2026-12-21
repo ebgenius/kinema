@@ -235,10 +235,30 @@ marker with that operator does the same, and Kinema reads the marker's parent.
   What moves it from elsewhere, a constraint or a driver, isn't seen: **Check Again**
   catches that.
 
-(The keys **Generate Motion** writes are the *output*. Dragging those in the dope sheet
-retimes the animation, as it would for anything else, but the next regeneration writes the
-motion's own frames again, so the Motions list is where a retime belongs if you want it to
-stick.)
+**Editing by hand.** Feel free to finish the animation in the Graph Editor and skip
+Optimize Motion. **Key All** and curve edits change playback. Waypoints keep their taught
+poses. Each motion's Start and End frames set its timing. For a retime to survive
+regeneration, change those frames in the Motions list or retime the motion's NLA strip.
+
+**Generate Motion** asks before replacing edited joint or IK animation, including
+deleted keys, samples and curve modifiers. It also checks the entire copy from before
+Optimize, even edits to other channels or outside the job. **Cancel** keeps your edits
+and that copy. **Replace Keys** rebuilds the job from the motion plan and discards the
+copy. Generate clears joint and IK motion keys across the combined range of the
+previous and current jobs, including the switch-off frame after a final linear
+move or a hold on a moving reference. IK target keys outside that combined range
+stay in place, but the warning includes them if their interpolation will change
+to Linear. If you're editing an NLA strip with Animated Strip Time, the same
+IK key can play at several frames, so the warning covers the whole strip
+when its interpolation changes.
+With **Play Before Optimize** on, Generate checks Root scale and solves the poses
+on the optimized job after confirmation. For waypoints on a reference object,
+Generate also waits until confirmation to sample the scene and solve their poses.
+The warning includes a possible extra switch frame when a final hold depends
+on the earlier take or on motion that requires evaluating the scene.
+Files saved without a record of the last write can prompt on the first regeneration.
+Scripts using `kinema.api.generate` or calling the operator
+directly with `EXEC_DEFAULT` still replace keys without a dialog.
 
 **The job on the NLA.** Generate Motion keeps the job's keys in the robot's active action,
 where the Graph Editor and Action Editor list them. Turn on **Job as NLA Strips** in the
@@ -539,8 +559,10 @@ robot keeps it. Two buttons under Optimize Motion use it:
 - **Play Before Optimize** plays the copy in place of the optimized job, to compare them by
   eye, clearances included, and pressed again plays the optimized job exactly as before.
   It changes which keys play and nothing else: with the job in the robot's active action,
-  the copy becomes the active action, so keys made by hand meanwhile go into it. With the
-  job on NLA strips, the copy plays on a *Kinema Before Optimize* track above them, with
+  the copy becomes the active action, so keys made by hand meanwhile go into it.
+  **Optimize Motion** replaces that copy without the Generate Motion warning.
+  Save a separate copy of the Action first if you want to keep those edits.
+  With the job on NLA strips, the copy plays on a *Kinema Before Optimize* track above them, with
   the job's own tracks muted meanwhile, which needs the robot's NLA on and no track
   soloed. Where nothing keys live IK's switch, it is
   set as it was before Optimize while the copy plays.

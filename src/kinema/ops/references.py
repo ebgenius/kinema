@@ -23,6 +23,7 @@ those, so every visit keeps the configuration taught.
 from __future__ import annotations
 
 import hashlib
+from types import SimpleNamespace
 
 import bpy
 import numpy as np
@@ -244,6 +245,43 @@ def settle(waypoint, reference) -> None:
             waypoint.reference = reference
         finally:
             del waypoint["_settling"]
+
+
+class _WaypointPreview(dict):
+    """Local writes for sync, including the custom property used by settle.
+
+    Keep the real waypoint's identity and taught data for the solver. The
+    marker also needs its own transform fields since place_marker reparents it.
+    """
+
+    def __init__(self, waypoint):
+        super().__init__()
+        self._source = waypoint
+        marker = waypoint.marker
+        if marker is not None:
+            self.marker = SimpleNamespace(
+                parent=marker.parent, parent_type=marker.parent_type,
+                matrix_world=marker.matrix_world.copy(),
+                matrix_parent_inverse=marker.matrix_parent_inverse.copy(),
+                matrix_basis=marker.matrix_basis.copy(),
+            )
+
+    def __getattr__(self, name):
+        return getattr(self._source, name)
+
+
+def preview_sync(rig, waypoint):
+    """What prepare_job will read after sync, without editing the scene."""
+    ref = reference_of(rig, waypoint)
+    if (
+        ref == waypoint.pose_space
+        and (ref is not None or not any(waypoint.taught))
+        and (waypoint.marker is None or waypoint.marker.parent is not None)
+    ):
+        return waypoint
+    preview = _WaypointPreview(waypoint)
+    sync(rig, preview)
+    return preview
 
 
 def sync(rig, waypoint) -> str | None:
@@ -599,6 +637,31 @@ def fingerprint(obj, depth: int = 0) -> tuple:
         )
     constraints = _constraints(obj.constraints)
     return (obj.name, animation, still, placed, constraints, fingerprint(parent, depth + 1))
+
+
+def may_move(obj, first, last):
+    """Could a final hold need an IK switch? Never step the scene to preview it.
+
+    Check simple transform curves directly. When placement depends on other
+    evaluated data, allow the extra frame in the warning only.
+    """
+    from .ik import _active_containers
+
+    while obj is not None:
+        if obj.constraints or obj.rigid_body or obj.parent_type in PART_PARENTS:
+            return True
+        anim = obj.animation_data
+        if anim is not None:
+            if anim.drivers or (anim.nla_tracks and _animation(obj)[1]):
+                return True
+            for bag in _active_containers(anim, anim.action):
+                for curve in bag:
+                    if curve.data_path in TRANSFORM and _drives(curve):
+                        start = curve.evaluate(first)
+                        if any(curve.evaluate(f) != start for f in range(first + 1, last + 1)):
+                            return True
+        obj = obj.parent
+    return False
 
 
 class Placement:

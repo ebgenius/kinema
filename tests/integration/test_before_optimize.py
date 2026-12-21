@@ -21,6 +21,8 @@ The job is ``test_optimize``'s TIGHT one: arm6 at 30 fps over frames 1-166.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from ..conftest import requires_bpy
@@ -128,6 +130,54 @@ def _optimize():
 
 
 class TestKeeping:
+    def test_generate_protects_both_takes(
+        self, arm6, builder, modules, before, layout, monkeypatch
+    ):
+        import bpy
+
+        wp = modules("ops.waypoints")
+        _job(builder, arm6, TIGHT)
+        generated_keys = arm6.kinema_generated_keys
+        _optimize()
+        assert arm6.kinema_generated_keys != generated_keys
+        assert wp.replacement_range(arm6) is None
+        copy = before.kept(arm6)
+        assert copy[before.PROP_KEYS] == generated_keys
+        assert before.play_before(arm6).done
+        assert wp.replacement_range(arm6) is None
+        path, index = wp.joint_channel(builder.joint_bones(arm6)[0])
+        curve = next(
+            c for bag in before.kept_containers(copy) for c in bag
+            if (c.data_path, c.array_index) == (path, index)
+        )
+        curve.keyframe_points.insert(11, 0.5)
+        assert before.copy_changed(copy)
+        assert wp.written_keys(arm6, FIRST, LAST) == arm6.kinema_generated_keys
+        assert wp.replacement_range(arm6) == (FIRST, LAST)
+
+        def state():
+            anim = arm6.animation_data
+            tracks = [(t.name, t.mute, t.is_solo, tuple(s.action for s in t.strips))
+                      for t in anim.nla_tracks]
+            return (anim.action, anim.action_slot, anim.use_nla, anim.use_tweak_mode,
+                    tracks, _keys_by_slot(copy), _keys_by_slot(copy[before.PROP_FROM]))
+
+        def cancel(operator, event, **options):
+            assert "before Optimize" in options["message"]
+            return {"CANCELLED"}
+
+        original = state()
+        context = SimpleNamespace(
+            scene=bpy.context.scene, window_manager=SimpleNamespace(invoke_confirm=cancel)
+        )
+        monkeypatch.setattr(wp, "active_rig", lambda context: arm6)
+        assert wp.KINEMA_OT_generate_motion.invoke(None, context, None) == {"CANCELLED"}
+        assert state() == original
+        assert before.playing_before(arm6) and before.kept(arm6) == copy
+        assert "FINISHED" in bpy.ops.kinema.revert_optimize()
+        assert arm6.kinema_generated_keys == generated_keys
+        assert wp.replacement_range(arm6) == (FIRST, LAST)
+
     def test_optimize_keeps_the_job_as_it_was_once(self, arm6, builder, modules, before, layout):
         _job(builder, arm6, TIGHT)
         generated = _keys(_job_action(modules, arm6))

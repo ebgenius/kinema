@@ -1344,6 +1344,51 @@ class KINEMA_OT_generate_motion(KinemaWaypointOperator):
         "for joint moves, the IK target for linear ones"
     )
 
+    def invoke(self, context, event):
+        rig = active_rig(context)
+        plan = _preview_spans(rig)
+        affected = replacement_range(rig, plan)
+        if affected is None:
+            return self.execute(context)
+        # The retained take may drive Root differently. Only execute can
+        # switch back to the job to check its scale and solve its poses.
+        playing_copy = before_optimize.playing_before(rig)
+        if not playing_copy:
+            problem = uneven_root(rig)
+            if problem:
+                return reported(self, Outcome(False, "ERROR", problem))
+        for waypoint in rig.kinema_waypoints:
+            problem = refusal(rig, waypoint)
+            if problem:
+                return reported(self, Outcome(False, "ERROR", problem))
+        if not playing_copy and rig.library is None:
+            # prepare_job will sync markers on execute. Check the same poses
+            # now, leaving even a cleared parent untouched on cancellation.
+            previews = {
+                w.as_pointer(): references.preview_sync(rig, w) for w in rig.kinema_waypoints
+            }
+            plan = [
+                replace(s, start=previews[s.start.as_pointer()], end=previews[s.end.as_pointer()])
+                for s in plan
+            ]
+        # Placement samples the scene for relative poses. Defer that solve
+        # until confirmed, so Cancel cannot run frame-change handlers.
+        if not playing_copy and not any(
+            references.reference_of(rig, w) is not None
+            for span in plan for w in (span.start, span.end)
+        ):
+            _, failed = keyed_job(context, rig, plan)
+            if failed:
+                return reported(self, failed)
+        first, last = affected
+        message = f"Replace animation in frames {first}–{last}?"
+        if before_optimize.kept(rig) is not None:
+            message += " This discards the entire copy from before Optimize."
+        return context.window_manager.invoke_confirm(
+            self, event, title="Hand edits may be lost",
+            message=message, confirm_text="Replace Keys",
+        )
+
     def execute(self, context: bpy.types.Context) -> set[str]:
         return reported(self, generate_job(context, active_rig(context)))
 
@@ -1432,6 +1477,7 @@ def generate_job(context, rig) -> Outcome:
         _shape_joint_keys(rig, plan, placement)
         muted = strips.lay_out(rig, plan)
     rig.kinema_generated_range = owned
+    rig.kinema_generated_keys = written_keys(rig, *owned)
     # What was generated, so Optimize Motion can tell when the keys no
     # longer follow the waypoints.
     rig.kinema_generated_job = job_signature(rig, blending=False)
@@ -2804,6 +2850,187 @@ def _union(a: tuple[int, int] | None, b: tuple[int, int]) -> tuple[int, int]:
     return (min(a[0], b[0]), max(a[1], b[1]))
 
 
+def _key_signature(
+    containers, paths=None, first=-float("inf"), last=float("inf"), skip_switches=()
+):
+    """Keys Generate would clear, independent of selection and curve order.
+
+    Auto and Vector handles follow neighbouring keys, even ones outside the job.
+    Only record handle positions the animator controls directly.
+    """
+    curves = []
+    manual = {"FREE", "ALIGNED"}
+    for container in containers:
+        for curve in container:
+            if paths is not None and curve.data_path not in paths:
+                continue
+            keys = []
+            for point in curve.keyframe_points:
+                if not first <= point.co[0] <= last:
+                    continue
+                if curve.data_path == builder.PROP_IK_ENABLED and point.co[0] in skip_switches:
+                    continue
+                left, right = point.handle_left_type, point.handle_right_type
+                keys.append((
+                    tuple(point.co), point.type, point.interpolation, point.easing,
+                    point.back, point.amplitude, point.period, left, right,
+                    tuple(point.handle_left) if left in manual else None,
+                    tuple(point.handle_right) if right in manual else None,
+                ))
+            # Clearing removes a curve with no keyframe points altogether,
+            # including all its samples and any modifier-only animation.
+            if not keys and curve.keyframe_points:
+                continue
+            samples = tuple(tuple(p.co) for p in curve.sampled_points)
+            modifiers = tuple(references._modifier(m) for m in curve.modifiers)
+            if keys or samples or modifiers:
+                group = curve.group
+                data = (
+                    curve.data_path, curve.array_index, keys, samples,
+                    curve.mute, curve.extrapolation, curve.auto_smoothing, modifiers,
+                    (group.name, group.mute) if group is not None else None,
+                )
+                curves.append(hashlib.sha1(repr(data).encode()).digest())
+    return hashlib.sha1(b"".join(sorted(curves))).hexdigest() if curves else ""
+
+
+def _tweaked_action(rig):
+    """The user's strip keeps its own time. Generate exits a job strip first."""
+    anim = rig.animation_data
+    return anim is not None and anim.use_tweak_mode and not strips.tweaking(rig)
+
+
+# Optimize adds switch keys just outside the job. Keep their fingerprints
+# separately so Generate never has to claim the other channels at those frames.
+PROP_SWITCHES = "kinema_generated_switches"
+
+
+def switch_edges(rig, first, last):
+    """Only existing switch keys outside Generate's range, in Action time."""
+    containers = list(own_fcurve_containers(rig))
+    owned = _generated_range(rig)
+    edges = {}
+    for frame in (first - 1, last + 1):
+        # Ownership is in scene frames, the curve itself is in Action time.
+        if owned and owned[0] <= frame <= owned[1]:
+            continue
+        time = action_frame(rig, frame)
+        signature = _key_signature(containers, {builder.PROP_IK_ENABLED}, time, time)
+        if signature:
+            edges[str(time)] = signature
+    return edges
+
+
+def written_keys(rig, first, last):
+    """Read the job and any hand keys strips.editing will merge into it."""
+    paths = _generated_paths(rig, ik_bone_name(rig))
+    containers = list(before_optimize.write_containers(rig))
+
+    def signature(low, high):
+        skip = set()
+        changed = False
+        for key, saved in rig.get(PROP_SWITCHES, {}).items():
+            frame = float(key)
+            if low <= frame <= high:
+                if _key_signature(containers, {builder.PROP_IK_ENABLED}, frame, frame) == saved:
+                    skip.add(frame)
+                else:
+                    changed = True
+        # A deleted switch leaves no key to hash. Flag the mismatch while
+        # retaining the rest of the fingerprint, even in mapped strip time.
+        return ("!" if changed else "") + _key_signature(containers, paths, low, high, skip)
+
+    result = signature(first, last)
+    if _tweaked_action(rig):
+        # A user's strip stays tweaked. Clearing uses the original range,
+        # but insertion and handle shaping use the strip's action time.
+        mapped = sorted(action_frame(rig, f) for f in (first, last))
+        if mapped != [first, last]:
+            result += signature(*mapped)
+    return result
+
+
+def _preview_spans(rig):
+    """The motion plan without changing the file.
+
+    No job_plan here. It can convert old jobs and sync markers, and cancelling
+    the confirmation must leave the file, the strips and playback as they were.
+    """
+    try:
+        if rig.kinema_job_version < JOB_VERSION and not rig.kinema_motions:
+            return spans(rig.kinema_waypoints)
+        return plan_motions(_as_played(rig)[0], rig.kinema_waypoints).spans
+    except WaypointError:
+        return []  # Generate itself reports the refusal.
+
+
+def _ik_key_times(rig, strip, frame):
+    """Scene bounds for an Action key on a tweaked strip."""
+    # Animated strip time can revisit a key even with a single repeat.
+    # There is no unique inverse, so warn over the whole strip.
+    if strip is not None and strip.use_animated_time:
+        return strip.frame_start, strip.frame_end
+    scene = rig.animation_data.nla_tweak_strip_time_to_scene(frame)
+    if strip is None or strip.repeat <= 1:
+        return scene, scene
+    # Blender maps to the first cycle (the last when reversed). Count only
+    # occurrences that fit, including a partial cycle at the far end.
+    length = (strip.action_frame_end - strip.action_frame_start) * strip.scale
+    if length <= 0 or not strip.action_frame_start <= frame <= strip.action_frame_end:
+        return scene, scene
+    room = scene - strip.frame_start if strip.use_reverse else strip.frame_end - scene
+    cycles = min(math.ceil(strip.repeat) - 1, max(0, math.floor(room / length + 1e-6)))
+    if strip.use_reverse:
+        return scene - cycles * length, scene
+    return scene, scene + cycles * length
+
+
+def replacement_range(rig, plan=None):
+    """Frames at risk on interactive Generate, or None for untouched output."""
+    if plan is None:
+        plan = _preview_spans(rig)
+    if not plan:
+        return None
+    end = plan[-1]
+    switch = end.move == MOVE_LINEAR
+    if not switch and is_still(end):
+        reference = references.reference_of(rig, end.end)
+        if reference is not None:
+            switch = before_optimize.playing_before(rig) or any(
+                references.may_move(obj, end.start_frame, end.end_frame)
+                for obj in (rig, reference)
+            )
+    owned = (plan[0].start_frame, end.end_frame + int(switch))
+    affected = _union(_generated_range(rig), owned)
+    # Interpolation is set across the entire IK bone, even outside the
+    # cleanup range. Its known result is LINEAR on every key. Extend only
+    # the warning, never the range handed to _clear_generated.
+    first, last = affected
+    changed = False
+    tweaked = _tweaked_action(rig)
+    strip = strips.tweaked_strip(rig) if tweaked else None
+    for curve in _ik_curves(before_optimize.write_containers(rig), ik_bone_name(rig)):
+        for point in curve.keyframe_points:
+            if point.interpolation != "LINEAR":
+                changed = True
+                frame = point.co[0]
+                low, high = _ik_key_times(rig, strip, frame) if tweaked else (frame, frame)
+                first = min(first, math.floor(low))
+                last = max(last, math.ceil(high))
+    if changed:
+        # Already asking about the entire job plus any affected IK keys.
+        return first, last
+    current = written_keys(rig, *affected)
+    if current != rig.kinema_generated_keys:
+        return affected
+    # Generating also discards the backup, which can contain hand edits
+    # made before Optimize, or while playing the earlier version.
+    copy = before_optimize.kept(rig)
+    if copy is not None and before_optimize.copy_changed(copy):
+        return affected
+    return None
+
+
 def _clear_generated(rig, ik_name: str | None, first: int, last: int) -> None:
     """Clear the keys a previous generation wrote, and only those.
 
@@ -2823,6 +3050,13 @@ def _clear_generated(rig, ik_name: str | None, first: int, last: int) -> None:
     ``first`` and ``last`` are both inclusive.
     """
     wanted = _generated_paths(rig, ik_name)
+    if PROP_SWITCHES in rig:
+        # A newly extended job takes over these frames. Elsewhere the
+        # Optimize keys survive regeneration, as do their fingerprints.
+        switches = rig[PROP_SWITCHES]
+        for key in list(switches):
+            if first <= float(key) <= last:
+                del switches[key]
     for container in own_fcurve_containers(rig):
         for curve in list(container):
             if curve.data_path not in wanted:
@@ -2838,6 +3072,16 @@ def _clear_generated(rig, ik_name: str | None, first: int, last: int) -> None:
                 curve.update()
 
 
+def _ik_curves(containers, ik_name):
+    """All channels whose interpolation Generate sets, on the rig's own slot."""
+    if ik_name:
+        prefix = f'pose.bones["{ik_name}"]'
+        for container in containers:
+            for curve in container:
+                if curve.data_path.startswith(prefix):
+                    yield curve
+
+
 def _set_linear_interpolation(rig, ik_name: str | None) -> None:
     """Make the IK goal's own curves LINEAR.
 
@@ -2848,16 +3092,10 @@ def _set_linear_interpolation(rig, ik_name: str | None) -> None:
     should come out linear, and easing it is then something the user chooses in
     the graph editor rather than something they have to undo.
     """
-    if not ik_name:
-        return
-    prefix = f'pose.bones["{ik_name}"]'
-    for container in own_fcurve_containers(rig):
-        for curve in container:
-            if not curve.data_path.startswith(prefix):
-                continue
-            for point in curve.keyframe_points:
-                point.interpolation = "LINEAR"
-            curve.update()
+    for curve in _ik_curves(own_fcurve_containers(rig), ik_name):
+        for point in curve.keyframe_points:
+            point.interpolation = "LINEAR"
+        curve.update()
 
 
 def _shape_joint_keys(rig, plan, placement=None) -> None:
@@ -3010,6 +3248,11 @@ def register_props() -> None:
         size=2,
         default=(0, -1),
     )
+    bpy.types.Object.kinema_generated_keys = StringProperty(
+        name="Generated Keys",
+        description="Fingerprint of the keys last written by Generate or Optimize Motion",
+        options={"HIDDEN"},
+    )
     # The waypoints that range was generated from, as job_signature() saw them.
     bpy.types.Object.kinema_generated_job = StringProperty(
         name="Generated Job",
@@ -3048,6 +3291,7 @@ def unregister_props() -> None:
     del bpy.types.Object.kinema_motion_check
     del bpy.types.Object.kinema_motion_check_job
     del bpy.types.Object.kinema_generated_range
+    del bpy.types.Object.kinema_generated_keys
     del bpy.types.Object.kinema_generated_job
     del bpy.types.Object.kinema_generated_stops
     del bpy.types.Object.kinema_job_action
