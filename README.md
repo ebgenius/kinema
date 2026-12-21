@@ -457,8 +457,12 @@ exception: it is read even while its strips don't play, since Generate writes to
 
 **Check Again** measures the animation as it plays, including edits made with **Key All**
 or in the Graph Editor. Motion Check marks its report out of date when the plan, curves,
-NLA playback or frame rate changes. Older files may need one fresh check. You can finish
-the shot by hand and skip Optimize. Checking preserves the edits and Generate Motion
+IK controls, NLA playback or frame rate changes. Until you check again, the move headings
+stay visible as **outdated**. The panel hides the previous findings, speeds and clearances
+so they cannot be mistaken for measurements of the new motion. Older files may need
+one fresh check.
+
+You can finish the shot by hand and skip Optimize. Checking preserves the edits and Generate Motion
 still asks before replacing them. If **Play Before Optimize** is on, Check Again switches
 back to the optimized job. On that job it also estimates how many frames a move still
 over a limit needs.

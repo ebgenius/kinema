@@ -801,23 +801,36 @@ def check_measured_this(rig, scene) -> bool:
 def closest_approach(rig, scene):
     """The stored check's closest approach to an obstacle over the job, if it is current.
 
-    None when no move was measured, or when the waypoints, the obstacles or the
-    capsules have changed since the check: then it describes something else.
+    None when no move was measured, while the Before Optimize take plays, or
+    when playback, waypoints, obstacles or capsules have changed since the check.
     None too while the capsules are stale: measured with capsules that no
     longer fit the robot, it isn't the robot's clearance.
     """
+    return closest_with_reason(rig, scene)[0]
+
+
+def closest_with_reason(rig, scene):
+    """Return the clearance and any warning for the Collision panel together."""
     from . import playback
     from .waypoints import job_signature
 
-    if rig.kinema_motion_check_job != job_signature(rig) or playback.outdated(rig, scene):
-        return None
-    if not check_measured_this(rig, scene) or capsules_stale(rig):
-        return None
-    return min(
+    if not rig.kinema_motion_check:
+        return None, ""
+    if not check_measured_this(rig, scene):
+        return None, "Changed since the last check: Check Again"
+    closest = min(
         (check for check in rig.kinema_motion_check if check.clearance_obstacle),
         key=lambda check: check.clearance,
         default=None,
     )
+    # Most jobs have no clearance to show. Avoid fingerprinting those again
+    # when Blender draws Collision independently of the Motions panel.
+    if closest is None or capsules_stale(rig):
+        return None, ""
+    if rig.kinema_motion_check_job != job_signature(rig):
+        return None, "The job changed. Use Check Again"
+    reason = playback.outdated(rig, scene)
+    return (None, reason) if reason else (closest, "")
 
 
 def capsules_stale(rig) -> bool:

@@ -1067,6 +1067,15 @@ class TestThePanel:
         scene = bpy.context.scene
         assert collision.closest_approach(arm6, scene).clearance_obstacle == "FarAway"
 
+        scene.render.fps += 1
+        try:
+            closest, reason = collision.closest_with_reason(arm6, scene)
+            assert closest is None
+            assert "Playback changed" in reason
+            assert collision.closest_approach(arm6, scene) is None
+        finally:
+            scene.render.fps -= 1
+
         _retime(arm6, arm6.kinema_waypoints[1], 41)
         assert collision.closest_approach(arm6, scene) is None
 

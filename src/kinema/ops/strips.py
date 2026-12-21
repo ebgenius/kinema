@@ -290,6 +290,22 @@ def tweaking(rig) -> bool:
     return anim.nla_tracks.active in _job_tracks(rig)
 
 
+def tweak_plays_job(rig) -> bool:
+    """Editing the lone strip on the top track leaves the same stack playing.
+
+    Other strips on its track or tracks above it may drop out in tweak mode.
+    """
+    anim = rig.animation_data
+    if not tweaking(rig):
+        return False
+    track = anim.nla_tracks.active
+    return (
+        track == anim.nla_tracks[-1] and len(track.strips) == 1
+        and _plays(anim, track) and not track.strips[0].mute
+        and anim.action_slot == track.strips[0].action_slot
+    )
+
+
 def tweaked_strip(rig):
     """The strip being tweaked, including a user's own strip."""
     anim = rig.animation_data

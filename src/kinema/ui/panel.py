@@ -1192,10 +1192,10 @@ class KINEMA_PT_collision(KinemaPanelBase, Panel):
         if active is not None and active in objects:
             layout.prop(active, "kinema_obstacle_shape", text=active.name)
 
-        closest = collision.closest_approach(rig, context.scene)
-        if len(rig.kinema_motion_check) and not collision.check_measured_this(rig, context.scene):
+        closest, warning = collision.closest_with_reason(rig, context.scene)
+        if warning:
             layout.separator()
-            layout.label(text="Changed since the last check: Check Again", icon="ERROR")
+            layout.label(text=warning, icon="ERROR")
         elif closest is not None:
             layout.separator()
             layout.label(

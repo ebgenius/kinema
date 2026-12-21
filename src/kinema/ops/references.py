@@ -491,7 +491,7 @@ def _drives(curve) -> bool:
     )
 
 
-def _strip(strip, transform_curves, played: bool) -> tuple:
+def _strip(strip, transform_curves, played: bool, curve_signature) -> tuple:
     """An NLA strip: its timing, the curves that animate its influence and time,
     and its action's transform curves, or the strips a meta strip holds.
     ``played`` is whether its track is.
@@ -504,7 +504,7 @@ def _strip(strip, transform_curves, played: bool) -> tuple:
     # An animated control's value as it stands changes as the timeline moves:
     # its curve is what says where the strip goes.
     settings = tuple(item for item in _settings(strip) if item[0] not in animated)
-    controls = tuple(_curve(curve) for curve in strip.fcurves)
+    controls = tuple(curve_signature(curve) for curve in strip.fcurves)
     action = strip.action
     curves = ()
     if action is not None:
@@ -515,7 +515,9 @@ def _strip(strip, transform_curves, played: bool) -> tuple:
         curves = transform_curves(_iter_fcurve_containers(action, handle), played)
     # Its own modifiers -- noise, a cycle -- shape the whole strip.
     modifiers = tuple(_modifier(m) for m in strip.modifiers)
-    inside = tuple(_strip(child, transform_curves, played) for child in strip.strips)
+    inside = tuple(
+        _strip(child, transform_curves, played, curve_signature) for child in strip.strips
+    )
     return (settings, controls, curves, modifiers, inside)
 
 
@@ -529,6 +531,7 @@ def _animation(obj, paths=TRANSFORM, *, curve_signature=_curve) -> tuple[tuple, 
     it stands. A muted strip still keys its channels: they go to their
     defaults on its track.
     """
+    from . import strips as job_strips
     from .ik import _active_containers
 
     anim = obj.animation_data
@@ -548,15 +551,25 @@ def _animation(obj, paths=TRANSFORM, *, curve_signature=_curve) -> tuple[tuple, 
 
     # The active action alone: a job laid out as strips (ops/strips.py) is
     # among the tracks below, which say whether it plays.
-    active = transform_curves(_active_containers(anim, anim.action))
+    settings = _settings(anim)
+    if anim.use_tweak_mode and job_strips.tweak_plays_job(obj):
+        # Blender exposes the strip Action a second time for editing. Read it
+        # only from the strip and restore the empty active slot in the hash.
+        values = dict(settings)
+        values["use_tweak_mode"] = False
+        values["action_slot_handle"] = values.get("action_slot_handle_tweak_storage", 0)
+        settings = tuple(values.items())
+        active = ()
+    else:
+        active = transform_curves(_active_containers(anim, anim.action))
     soloed = any(track.is_solo for track in anim.nla_tracks)
     tracks = []
     for track in anim.nla_tracks:
         # Blender's rule: with a track soloed, that track plays, muted or not.
         played = anim.use_nla and (track.is_solo if soloed else not track.mute)
-        strips = tuple(_strip(strip, transform_curves, played) for strip in track.strips)
+        strips = tuple(_strip(s, transform_curves, played, curve_signature) for s in track.strips)
         tracks.append((_settings(track), strips))
-    return (_settings(anim), active, tuple(tracks)), keyed
+    return (settings, active, tuple(tracks)), keyed
 
 
 def _still(struct, channels, keyed, path=None) -> tuple:
@@ -565,8 +578,9 @@ def _still(struct, channels, keyed, path=None) -> tuple:
     return tuple(
         (name, index, round(float(value), 6))
         for name in channels
+        for data_path in (path(name) if path else name,)
         for index, value in enumerate(getattr(struct, name))
-        if ((path(name) if path else name), index) not in keyed
+        if (data_path, index) not in keyed
     )
 
 

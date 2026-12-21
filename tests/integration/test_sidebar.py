@@ -785,6 +785,8 @@ class TestMotionsBox:
         """Until a check is made there is nothing to show; once one is, its moves are
         listed under it, and the button checks again."""
         assert "show_motion_check" not in [a[1] for n, a, _ in self._drawn(panel) if n == "prop"]
+        # A hand-added row has no matching playback fingerprint. It must
+        # still show the move but can't claim the move was checked and OK.
         check = arm6.kinema_motion_check.add()
         check.name = "Move 1"
         calls = self._drawn(panel)

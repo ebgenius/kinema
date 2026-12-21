@@ -6,7 +6,7 @@ import math
 import pytest
 
 from ..conftest import requires_bpy
-from . import test_joint_keys, test_strips
+from . import test_joint_keys, test_nullspace, test_strips
 from .test_joint_keys import A, B, _curve
 
 api, arm6, prefs = test_joint_keys.api, test_joint_keys.arm6, test_strips.prefs
@@ -116,6 +116,137 @@ def test_other_slots_and_rigs(addon, arm6, api, checked):
     assert not checked()
 
 
+@pytest.mark.parametrize("edit", ["hold", "tip", "solver", "off", "target", "joint", "fk"])
+def test_unkeyed_inputs(addon, arm6, api, checked, edit):
+    import bpy
+
+    wp = importlib.import_module(f"{addon.__name__}.ops.waypoints")
+    assert "FINISHED" in bpy.ops.kinema.add_ik()
+    arm6.kinema_motions[0].move = "LINEAR"
+    assert api.generate(arm6).done
+    joint = wp.builder.joint_bones(arm6)[3]
+    target = arm6.pose.bones[wp.ik_bone_name(arm6)]
+    if edit in {"target", "joint", "fk"}:
+        # Leave one channel for the animator to set by hand.
+        if edit in {"joint", "fk"}:
+            if edit == "fk":
+                arm6.kinema_solver_mode = "OFF"
+            else:
+                joint.kinema_ik_hold = True
+            channel = joint.path_from_id("rotation_euler"), 1
+        else:
+            channel = target.path_from_id("location"), 0
+        anim = arm6.animation_data
+        bag = anim.action.layers[0].strips[0].channelbag(anim.action_slot)
+        curve = next(fc for fc in bag.fcurves if (fc.data_path, fc.array_index) == channel)
+        bag.fcurves.remove(curve)
+        assert "FINISHED" in bpy.ops.kinema.check_motion()
+    bpy.context.scene.frame_set(25)
+    assert not checked()
+    if edit == "hold":
+        joint.kinema_ik_hold = True
+    elif edit == "tip":
+        arm6.kinema_ik_tip = 0
+    elif edit in {"solver", "off"}:
+        arm6.kinema_solver_mode = "OFF" if edit == "off" else "PYROKI"
+    elif edit in {"joint", "fk"}:
+        joint.rotation_euler.y += 0.1
+    else:
+        target.location.x += 0.1
+    assert checked()
+
+
+@pytest.mark.parametrize("control", ["kinema_ik_hold", "kinema_ik_tip"])
+def test_keyed_controls_follow_their_curves(addon, arm6, api, checked, control):
+    import bpy
+
+    builder = importlib.import_module(f"{addon.__name__}.rig.builder")
+    assert "FINISHED" in bpy.ops.kinema.add_ik()
+    assert api.generate(arm6).done
+    hold = control == "kinema_ik_hold"
+    owner = builder.joint_bones(arm6)[3] if hold else arm6
+    owner.keyframe_insert(control, frame=1)
+    setattr(owner, control, True if hold else 0)
+    owner.keyframe_insert(control, frame=31)
+    assert checked()
+    assert "FINISHED" in bpy.ops.kinema.check_motion()
+    for frame in (1, 45, 10):
+        bpy.context.scene.frame_set(frame)
+        assert not checked()
+    setattr(owner, control, True if hold else 0)
+    owner.keyframe_insert(control, frame=12)
+    assert checked()
+
+
+def test_seven_axis_swivel_and_strength(addon, fixture_dir, clean_scene):
+    import bpy
+
+    builder = importlib.import_module(f"{addon.__name__}.rig.builder")
+    handlers = importlib.import_module(f"{addon.__name__}.handlers")
+    playback = importlib.import_module(f"{addon.__name__}.ops.playback")
+    rig = test_nullspace._rig_from(fixture_dir, builder, "arm7.urdf", mode="NUMPY")
+    test_nullspace._with_swivel(builder, handlers, rig)
+    handle = rig.pose.bones[rig[builder.PROP_SWIVEL_BONE]]
+    scene = bpy.context.scene
+    original = playback.signature(rig, scene)
+    handle.rotation_euler.y += 0.25
+    turned = playback.signature(rig, scene)
+    assert turned != original
+    rig.kinema_elbow_strength += 1.0
+    assert playback.signature(rig, scene) != turned
+
+
+@pytest.mark.parametrize("above", [False, True])
+def test_graph_editor_tweak(addon, arm6, api, prefs, checked, above):
+    import bpy
+
+    strips = importlib.import_module(f"{addon.__name__}.ops.strips")
+    prefs.job_as_strips = True
+    assert api.generate(arm6).done
+    anim = arm6.animation_data
+    if above:
+        track = anim.nla_tracks.new(prev=anim.nla_tracks[-1])
+        track.strips.new("Overdub", 1, arm6.kinema_job_action.copy())
+        assert "FINISHED" in bpy.ops.kinema.check_motion()
+    assert not checked()
+    try:
+        strip = strips.tweak(arm6, 30)
+        assert strip is not None
+        assert bool(checked()) == above
+        if not above:
+            _curve(addon, arm6).keyframe_points[0].co.y += 0.2
+            assert checked()
+            assert "FINISHED" in bpy.ops.kinema.check_motion()
+            assert strips.tweaking(arm6)
+            assert not checked()
+    finally:
+        strips.leave_tweak(arm6)
+    assert not checked()
+
+
+def test_strip_control_smoothing(addon, arm6, api, prefs, checked):
+    import bpy
+
+    prefs.job_as_strips = True
+    assert api.generate(arm6).done
+    strip = arm6.animation_data.nla_tracks[-1].strips[0]
+    strip.use_animated_influence = True
+    assert "FINISHED" in bpy.ops.kinema.check_motion()
+    assert not checked()
+    curve = strip.fcurves[0]
+    refs = importlib.import_module(f"{addon.__name__}.ops.references")
+    seen = []
+
+    def read(fc):
+        seen.append(fc.data_path)
+        return refs._curve(fc)
+
+    refs._animation(arm6, set(), curve_signature=read)
+    assert "influence" in seen
+    curve.auto_smoothing = "NONE" if curve.auto_smoothing != "NONE" else "CONT_ACCEL"
+    assert checked()
+
+
 @pytest.mark.parametrize("edit", ["mute", "retime", "curve", "hand"])
 def test_check_reads_nla_playback(arm6, api, prefs, checked, edit):
     import bpy
@@ -187,6 +318,22 @@ def test_dense_job_reuses_reads_until_edited(addon, arm6, api, checked, monkeypa
         bpy.context.scene.frame_set(frame)
         assert not checked()
     assert not reads
+    handlers = importlib.import_module(f"{addon.__name__}.handlers")
+    for callbacks in (bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
+        assert handlers.on_undone in callbacks
+        handlers.on_undone()
+        assert not checked()
+        assert reads
+        reads.clear()
+    # A script can change a key and start Optimize in the same call.
+    optimize = importlib.import_module(f"{addon.__name__}.ops.optimize")
+    saved = curve.keyframe_points[100].co.y
+    curve.keyframe_points[100].co.y += 0.1
+    assert optimize.prepare(bpy.context, arm6).flagged_before is None
+    curve.keyframe_points[100].co.y = saved
+    playback.forget()
+    assert not checked()
+    reads.clear()
     point = curve.keyframe_points[155]
     original_value = point.co.y
     point.co.y += 0.1
@@ -214,7 +361,9 @@ def test_legacy_and_changed_fps(arm6, api, checked):
     assert checked()
     render.fps -= 1
     assert not checked()
-    arm6.kinema_motion_check_playback = ""
+    # An older writer replaces the rows but knows nothing of a playback marker.
+    arm6.kinema_motion_check.clear()
+    arm6.kinema_motion_check.add()
     assert "Check Again" in checked()
     assert "FINISHED" in bpy.ops.kinema.check_motion()
     assert not checked()

@@ -266,6 +266,9 @@ def prepare(context, rig) -> Job:
         )
 
     flagged_before = None
+    # A script can edit dense keys and call Optimize before Blender sends
+    # the Action update that invalidates the sidebar's cached digests.
+    playback.forget()
     if (
         len(rig.kinema_motion_check) and rig.kinema_motion_check_job == signature
         and not playback.outdated(rig, context.scene)
