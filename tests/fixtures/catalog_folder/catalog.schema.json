@@ -24,6 +24,30 @@
       "if": { "properties": { "kind": { "const": "robot" } } },
       "then": { "required": ["category"] },
       "else": { "not": { "required": ["category"] } },
+      "allOf": [{
+        "if": { "properties": { "format": { "const": "xacro" } } },
+        "then": { "properties": { "entry": { "pattern": "\\.xacro$" } } }
+      }, {
+        "if": { "properties": { "format": { "const": "urdf" } } },
+        "then": { "properties": { "entry": { "pattern": "\\.urdf$" } } }
+      }, {
+        "if": { "properties": { "format": { "const": "mjcf" } } },
+        "then": { "properties": {
+          "entry": { "pattern": "\\.xml$" },
+          "args": { "maxProperties": 0 },
+          "mesh_base": { "type": "null" }
+        },
+        "not": { "anyOf": [{ "required": ["flange_link"] }, { "required": ["mount_link"] },
+                           { "required": ["tcp_link"] }] } }
+      }, {
+        "if": { "properties": { "kind": { "const": "robot" } } },
+        "else": { "not": { "required": ["flange_link"] } }
+      }, {
+        "if": { "properties": { "kind": { "enum": ["end_effector", "hand"] } } },
+        "else": { "not": { "anyOf": [{ "required": ["mount_link"] },
+                                     { "required": ["tcp_link"] }] } }
+      }],
+      "dependentRequired": { "tcp_link": ["mount_link"] },
       "properties": {
         "id": {
           "description": "Short name, unique across the catalog; what the launcher takes on its command line.",
@@ -60,12 +84,15 @@
           "type": "string", "minLength": 1
         },
         "entry": {
-          "description": "The file to open, relative to the repository root. Usually inside the submodule; a wrapper kept in this repository otherwise.",
-          "type": "string", "pattern": "\\.(xacro|urdf)$"
+          "description": "The file to open, relative to the repository root. Usually inside the submodule; a wrapper kept in this repository otherwise. Its suffix gives the format: .xacro, .urdf, or .xml for MJCF.",
+          "type": "string", "pattern": "\\.(xacro|urdf|xml)$"
         },
-        "format": { "enum": ["xacro", "urdf"] },
+        "format": {
+          "description": "How the entry is read: xacro and urdf are ROS descriptions, mjcf a MuJoCo model. A reader that does not know a format leaves the entry out.",
+          "enum": ["xacro", "urdf", "mjcf"]
+        },
         "args": {
-          "description": "xacro arguments, passed as name:=value.",
+          "description": "xacro arguments, passed as name:=value. Empty for a urdf or an mjcf entry.",
           "type": "object",
           "additionalProperties": { "type": "string", "pattern": "^[^ ]*$" },
           "propertyNames": { "pattern": "^[^ ]+$" }
@@ -73,6 +100,18 @@
         "mesh_base": {
           "description": "For a URDF that names its meshes by relative path: the directory, relative to the repository root, that they resolve against. null when meshes use package://.",
           "type": ["string", "null"]
+        },
+        "flange_link": {
+          "description": "A robot's: the link a tool mounts on, its origin on the mounting face and its z axis out of the flange (tool0's convention, REP-199). Absent where the catalog does not say yet.",
+          "type": "string", "minLength": 1
+        },
+        "mount_link": {
+          "description": "An end_effector's or a hand's: the link that sits on the robot's flange_link, origin to origin.",
+          "type": "string", "minLength": 1
+        },
+        "tcp_link": {
+          "description": "An end_effector's or a hand's: its tool centre point, a link below mount_link. Absent where the description has none.",
+          "type": "string", "minLength": 1
         }
       }
     }

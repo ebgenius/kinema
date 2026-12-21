@@ -1380,8 +1380,9 @@ how many `catalog.json` files.
   down, one per unpacked zip; several are merged.
 - **What is checked:** each entry, field by field, against what kinema_catalog's
   `catalog.schema.json` asks (schema version 2). An entry that fails is left out and the
-  rest are listed; the preferences show the first problems. A kind or a category Kinema
-  doesn't know yet is such a problem.
+  rest are listed. The preferences show problems such as an unknown kind, category or
+  format, a file extension that doesn't match the format, or a mount frame on the
+  wrong kind of entry. A tool that names a TCP link must also name its mount link.
 - **Nothing to list,** with no `catalog.json` or only another schema version: the search is
   greyed out, as with no folder, and the panel says so.
 - **Packages** are looked for in the whole of the catalog's `src/`, every submodule, since

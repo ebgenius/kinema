@@ -75,7 +75,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   humanoid), its format, its tags and its licence; an end effector or a hand has no
   category. A row is named with what it is and its format, *Universal Robots UR5e (arm ·
   xacro)*, so typing a category or a kind in the search narrows it (#173). It reads schema
-  version 2 (kinema_catalog #34). The pick is imported from the folder, with its entry's
+  version 2 (kinema_catalog #34), including MJCF models and URDF or xacro entries
+  that name a flange, tool mount or tool centre point (#232).
+  The pick is imported from the folder, with its entry's
   xacro arguments. Packages are looked for across the catalog's submodules, and a
   submodule not yet cloned says how to clone it. **Add to Asset Browser** registers the
   folder as an Asset Library. Entries are checked against kinema_catalog's schema; one
