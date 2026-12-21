@@ -1001,7 +1001,7 @@ def wants_ik(rig) -> bool:
 
 def check_outdated(rig, scene) -> str:
     """Why the stored Motion Check no longer describes the job, or "" while it does."""
-    from ..ops import collision
+    from ..ops import collision, playback
     from ..ops.waypoints import job_signature, uneven_root
 
     # A handful of waypoints hashed per redraw, and the objects any are on: about
@@ -1025,7 +1025,7 @@ def check_outdated(rig, scene) -> str:
     if collision.capsules_stale(rig):
         # Its clearances were measured with capsules that no longer fit the links.
         return "Meshes or capsule counts changed since the fit: Fit Again, then Check Again"
-    return ""
+    return playback.outdated(rig, scene)
 
 
 def _draw_motion_check(layout, context, rig) -> None:
@@ -1050,6 +1050,9 @@ def _draw_motion_check(layout, context, rig) -> None:
     for check, its in zip(checks, found, strict=True):
         kind = "Linear" if check.move == MOVE_LINEAR else "Joint"
         heading = f"{check.name}: {kind}, {check.start_frame}–{check.end_frame}"
+        if outdated:
+            column.label(text=f"{heading}, outdated", icon="TIME")
+            continue
         column.label(
             text=heading if its else f"{heading}, ok",
             icon="ERROR" if its else "CHECKMARK",

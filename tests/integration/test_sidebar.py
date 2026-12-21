@@ -794,7 +794,7 @@ class TestMotionsBox:
         }
         assert texts["kinema.check_motion"] == "Check Again"
         labels = [kwargs.get("text", "") for name, _, kwargs in calls if name == "label"]
-        assert any(label.startswith("Move 1: ") for label in labels)
+        assert any(label.startswith("Move 1: ") and "outdated" in label for label in labels)
 
 
 class TestEveryButtonHasAHome:

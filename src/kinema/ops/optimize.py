@@ -71,7 +71,7 @@ from ..rig.waypoints import MOVE_LINEAR, MotionsOverlap, WaypointError
 from ..solver import manager, trajectory
 from ..solver.base import SolverError
 from ..ui.panel import active_rig
-from . import before_optimize, references, strips
+from . import before_optimize, playback, references, strips
 from . import collision as collision_ops
 from . import trace as trace_ops
 from . import waypoints as wp
@@ -266,7 +266,10 @@ def prepare(context, rig) -> Job:
         )
 
     flagged_before = None
-    if len(rig.kinema_motion_check) and rig.kinema_motion_check_job == signature:
+    if (
+        len(rig.kinema_motion_check) and rig.kinema_motion_check_job == signature
+        and not playback.outdated(rig, context.scene)
+    ):
         flagged_before = sum(1 for check in rig.kinema_motion_check if motion_check.problems(check))
     # Last, once nothing can refuse it: a trace isn't kept unless the keys are written.
     before = trace_ops.measure(context, rig, first, last) if rig.kinema_optimize_traces else None

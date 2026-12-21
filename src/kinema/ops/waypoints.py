@@ -109,7 +109,7 @@ from ..rig.waypoints import (
 from ..solver import branches, manager, numpy_backend
 from ..solver.chain import chain_from_rig, mimic_rules
 from ..ui.panel import active_rig
-from . import before_optimize, references, strips, velocity
+from . import before_optimize, playback, references, strips, velocity
 from . import collision as collision_ops
 from .ik import action_frame, joint_channel, key_joint_value, own_fcurve_containers
 from .outcome import Outcome, reported
@@ -2473,6 +2473,11 @@ def store_check(rig, checks) -> int:
     """
     rig.kinema_motion_check.clear()
     rig.kinema_motion_check_job = job_signature(rig) if checks is not None else ""
+    # A script can check immediately after keying, before a depsgraph update.
+    playback.forget()
+    rig.kinema_motion_check_playback = (
+        playback.signature(rig, bpy.context.scene) if checks is not None else ""
+    )
     rig.kinema_motion_check_collision = (
         collision_ops.collision_state(rig, bpy.context.scene) if checks is not None else ""
     )
@@ -2508,7 +2513,7 @@ def job_signature(rig, blending: bool = True) -> str:
     blending, stored with a motion check and compared by the panel, so findings
     about a job that has since been edited are marked as such instead of being
     shown as current. The keys are not in it -- editing
-    a curve by hand is only caught by Check Again. A rig saved before motions,
+    a curve by hand is tracked separately by playback.signature. A rig saved before motions,
     not converted yet, is fingerprinted as that version did it:
     :func:`_signature_before_motions`.
     """
@@ -3227,6 +3232,11 @@ def register_props() -> None:
     # The last motion check, one row per move. Kept on the rig so it survives a
     # save, and replaced whole by the next Generate Motion or Check Motion.
     bpy.types.Object.kinema_motion_check = CollectionProperty(type=KinemaMoveCheck)
+    bpy.types.Object.kinema_motion_check_playback = StringProperty(
+        name="Checked Playback",
+        description="Fingerprint of the animation measured by the last Motion Check",
+        options={"HIDDEN"},
+    )
     # The job those rows describe, as job_signature() saw it then.
     bpy.types.Object.kinema_motion_check_job = StringProperty(
         name="Checked Job",
@@ -3290,6 +3300,7 @@ def unregister_props() -> None:
     del bpy.types.Object.kinema_unconverted
     del bpy.types.Object.kinema_motion_check
     del bpy.types.Object.kinema_motion_check_job
+    del bpy.types.Object.kinema_motion_check_playback
     del bpy.types.Object.kinema_generated_range
     del bpy.types.Object.kinema_generated_keys
     del bpy.types.Object.kinema_generated_job

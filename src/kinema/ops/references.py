@@ -519,7 +519,7 @@ def _strip(strip, transform_curves, played: bool) -> tuple:
     return (settings, controls, curves, modifiers, inside)
 
 
-def _animation(obj, paths=TRANSFORM) -> tuple[tuple, set]:
+def _animation(obj, paths=TRANSFORM, *, curve_signature=_curve) -> tuple[tuple, set]:
     """``obj``'s curves for ``paths``, in its active action and its NLA strips, and
     which channels they key: those whose value as it stands is not what
     places it.
@@ -543,7 +543,7 @@ def _animation(obj, paths=TRANSFORM) -> tuple[tuple, set]:
                 if curve.data_path in paths:
                     if played and _drives(curve):
                         keyed.add((curve.data_path, int(curve.array_index)))
-                    out.append(_curve(curve))
+                    out.append(curve_signature(curve))
         return tuple(sorted(out, key=lambda c: (c[0], c[1])))
 
     # The active action alone: a job laid out as strips (ops/strips.py) is

@@ -806,9 +806,10 @@ def closest_approach(rig, scene):
     None too while the capsules are stale: measured with capsules that no
     longer fit the robot, it isn't the robot's clearance.
     """
+    from . import playback
     from .waypoints import job_signature
 
-    if rig.kinema_motion_check_job != job_signature(rig):
+    if rig.kinema_motion_check_job != job_signature(rig) or playback.outdated(rig, scene):
         return None
     if not check_measured_this(rig, scene) or capsules_stale(rig):
         return None
