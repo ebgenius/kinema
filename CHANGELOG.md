@@ -388,6 +388,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Motion Check** flags outdated results after joint or IK curve edits, NLA
+  playback changes and frame rate changes (#225). **Check Again** measures the
+  edited animation and keeps Generate Motion's hand-edit warning intact.
+
 - **Optimize Motion keeps moving through the exit of a long blend** (#222).
   A forward step near the edge could count as going backwards, making the tool
   rush through the edge and nearly stop on the following linear move.

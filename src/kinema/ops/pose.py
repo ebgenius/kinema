@@ -132,6 +132,9 @@ class KINEMA_OT_key_joints(KinemaRigOperator):
             )
             if pose_bone.keyframe_insert(data_path=path, index=index, frame=frame):
                 keyed += 1
+        from . import playback
+
+        playback.forget()
         self.report({"INFO"}, f"Keyed {keyed} joint{'s' if keyed != 1 else ''} at frame {frame}")
         return {"FINISHED"}
 

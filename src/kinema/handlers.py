@@ -282,12 +282,13 @@ def on_pose_settled(scene: bpy.types.Scene, depsgraph=None) -> None:
 
 @persistent
 def on_geometry_changed(scene: bpy.types.Scene, depsgraph=None) -> None:
-    """Tell the collision fingerprints when a mesh may have been reshaped."""
+    """Invalidate cached mesh and Action fingerprints after edits."""
     if depsgraph is None:
         return
-    from .ops import collision
+    from .ops import collision, playback
 
     collision.note_updates(depsgraph)
+    playback.note_updates(depsgraph)
 
 
 @persistent
@@ -301,15 +302,25 @@ def on_scene_moved(*_args) -> None:
 @persistent
 def on_undone(*_args) -> None:
     """An undo or a redo: any mesh may be back to a shape it had, unreported."""
-    from .ops import collision
+    from .ops import collision, playback
 
     collision.note_undo()
+    playback.forget()
 
 
 @persistent
 def on_load_post(_dummy=None) -> None:
     """A freshly opened file shares nothing with the previous one."""
-    from .ops import collision, deferral, external_axes, optimize, tcp, velocity, waypoints
+    from .ops import (
+        collision,
+        deferral,
+        external_axes,
+        optimize,
+        playback,
+        tcp,
+        velocity,
+        waypoints,
+    )
     from .ui import collision_overlay, panel
 
     _last_target.clear()
@@ -324,6 +335,7 @@ def on_load_post(_dummy=None) -> None:
     tcp.forget()
     deferral.forget()
     optimize.forget()
+    playback.forget()
     collision.forget()
     collision_overlay.forget()
     panel.forget()
@@ -425,6 +437,9 @@ def register_handlers() -> None:
 
 
 def unregister_handlers() -> None:
+    from .ops import playback
+
+    playback.forget()
     for collection, function in _HANDLERS:
         if function in collection:
             collection.remove(function)

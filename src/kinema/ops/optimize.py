@@ -71,7 +71,7 @@ from ..rig.waypoints import MOVE_LINEAR, MotionsOverlap, WaypointError
 from ..solver import manager, trajectory
 from ..solver.base import SolverError
 from ..ui.panel import active_rig
-from . import before_optimize, references, strips
+from . import before_optimize, playback, references, strips
 from . import collision as collision_ops
 from . import trace as trace_ops
 from . import waypoints as wp
@@ -266,7 +266,13 @@ def prepare(context, rig) -> Job:
         )
 
     flagged_before = None
-    if len(rig.kinema_motion_check) and rig.kinema_motion_check_job == signature:
+    # A script can edit dense keys and call Optimize before Blender sends
+    # the Action update that invalidates the sidebar's cached digests.
+    playback.forget()
+    if (
+        len(rig.kinema_motion_check) and rig.kinema_motion_check_job == signature
+        and not playback.outdated(rig, context.scene)
+    ):
         flagged_before = sum(1 for check in rig.kinema_motion_check if motion_check.problems(check))
     # Last, once nothing can refuse it: a trace isn't kept unless the keys are written.
     before = trace_ops.measure(context, rig, first, last) if rig.kinema_optimize_traces else None
@@ -792,10 +798,9 @@ def finish(context, job: Job) -> tuple[bool, str, str]:
     rig.kinema_generated_keys = wp.written_keys(rig, *rig.kinema_generated_range)
 
     plan = wp.job_plan(rig).spans
-    samples = wp.play_job(context, rig, plan)
-    checks = wp.check_job(context, rig, plan, samples=samples)
+    checks, samples, solved = wp.measure_job(context, rig, plan)
     wp.estimate_frames_needed(context, rig, checks, samples)
-    flagged = wp.store_check(rig, checks)
+    flagged = wp.store_check(rig, checks, solved)
     traced = None
     if job.before is not None:
         after = trace_ops.measure(context, rig, job.first, job.last)

@@ -484,8 +484,8 @@ def revert(context, rig) -> Outcome:
 
     message = f"Reverted Optimize Motion over frames {first}-{last}"
     if plan:
-        checks = wp.check_job(context, rig, plan)
-        flagged = wp.store_check(rig, checks)
+        checks, _, solved = wp.measure_job(context, rig, plan)
+        flagged = wp.store_check(rig, checks, solved)
         if checks is None:
             message += "; not checked: this rig has no tool bone to measure the job by"
         elif flagged:
@@ -494,7 +494,7 @@ def revert(context, rig) -> Outcome:
             message += "; within every limit"
     else:
         # What the Motion Check showed was about the optimized job.
-        wp.store_check(rig, None)
+        wp.store_check(rig, None, ())
         message += f"; not checked: {unplanned or 'the job has no motions'}"
     if muted:
         message += f". {strips.muted_text(muted)}"

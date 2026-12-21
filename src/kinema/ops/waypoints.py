@@ -109,7 +109,7 @@ from ..rig.waypoints import (
 from ..solver import branches, manager, numpy_backend
 from ..solver.chain import chain_from_rig, mimic_rules
 from ..ui.panel import active_rig
-from . import before_optimize, references, strips, velocity
+from . import before_optimize, playback, references, strips, velocity
 from . import collision as collision_ops
 from .ik import action_frame, joint_channel, key_joint_value, own_fcurve_containers
 from .outcome import Outcome, reported
@@ -1484,7 +1484,7 @@ def generate_job(context, rig) -> Outcome:
     rig.kinema_generated_stops = stop_signature(rig)
     rig.kinema_optimized_job = ""
     context.scene.frame_set(original)
-    checks = check_job(context, rig, plan, placement=placement)
+    checks, _, solved = measure_job(context, rig, plan, placement=placement)
     # Kept on the move's row too, so it is still there once the report has
     # gone: anyone who meant the taught turn has to re-teach that waypoint.
     notes = {
@@ -1493,7 +1493,7 @@ def generate_job(context, rig) -> Outcome:
     }
     for check in checks or ():
         check.turn_note = notes.get(check.end_frame, "")
-    flagged = store_check(rig, checks)
+    flagged = store_check(rig, checks, solved)
 
     message = (
         f"Generated {len(plan)} move{'s' if len(plan) != 1 else ''} "
@@ -2172,6 +2172,10 @@ def _walk_fractions(start: Matrix, end: Matrix, frames: int = 1) -> list[float]:
 class KinemaMoveCheck(PropertyGroup):
     """One move's findings from the last motion check. See rig/motion_check.py."""
 
+    # On the first row so even an older writer clearing and replacing the
+    # report discards its playback fingerprint along with the findings.
+    playback: StringProperty(name="Checked Playback", options={"HIDDEN"})
+    solved: StringProperty(name="Joints Solved by IK", default="[]", options={"HIDDEN"})
     name: StringProperty(name="Waypoint")
     move: StringProperty(name="Move")
     start_frame: IntProperty(name="Start")
@@ -2224,17 +2228,24 @@ class KinemaMoveCheck(PropertyGroup):
     stop_turn_speed: FloatProperty(name="Turning Speed at Its Stop", default=-1.0)
 
 
-def check_job(
-    context, rig, plan, samples=None, placement=None
-) -> list[motion_check.MoveCheck] | None:
-    """Play the job once, the way playback does, and measure every move.
+def measure_job(
+    context, rig, plan, placement=None
+) -> tuple[list[motion_check.MoveCheck] | None, list[motion_check.Sample] | None, set[str]]:
+    """Play once and return the findings, samples and joints driven by live IK.
 
-    ``samples`` is the job already played by :func:`play_job`, to measure that
-    instead of playing it again; ``placement``, where its waypoints are, as
-    :func:`place_job` read it.
+    The samples also give the frame estimates. The joints come from the same
+    pass so their animated controls are read as Blender actually played them.
     """
-    if samples is None:
-        samples = play_job(context, rig, plan)
+    solved: set[str] = set()
+    samples = play_job(context, rig, plan, solved=solved)
+    checks = check_job(context, rig, plan, samples, placement=placement)
+    return checks, samples, solved
+
+
+def check_job(
+    context, rig, plan, samples, placement=None
+) -> list[motion_check.MoveCheck] | None:
+    """Measure each move from the samples collected by :func:`play_job`."""
     if samples is None:
         # Taught with a TCP that has since been deleted: there is nothing to
         # measure a line against. None, not an empty list, so that no caller
@@ -2346,7 +2357,7 @@ def scene_fps(scene) -> float:
     return scene.render.fps / scene.render.fps_base
 
 
-def play_job(context, rig, plan) -> list[motion_check.Sample] | None:
+def play_job(context, rig, plan, *, solved=None) -> list[motion_check.Sample] | None:
     """Every frame of the job as playback shows it, and one either side.
 
     Each frame is set with the handlers live, so live IK solves it with the
@@ -2377,6 +2388,8 @@ def play_job(context, rig, plan) -> list[motion_check.Sample] | None:
         for frame in range(first - 1, last + 2):
             scene.frame_set(frame)
             context.view_layer.update()
+            if solved is not None:
+                playback.note_solved(rig, solved)
             segments, radii, obstacles, placement = None, None, (), None
             if measured:
                 a, b, radii = collision_ops.capsule_ends(rig, capsules)
@@ -2396,7 +2409,9 @@ def play_job(context, rig, plan) -> list[motion_check.Sample] | None:
             )
             window.progress_update(frame)
         if measured:
-            samples = _measured_between(context, rig, capsules, samples, first, last, window)
+            samples = _measured_between(
+                context, rig, capsules, samples, first, last, window, solved=solved
+            )
     finally:
         window.progress_end()
         scene.frame_set(original)
@@ -2404,7 +2419,7 @@ def play_job(context, rig, plan) -> list[motion_check.Sample] | None:
 
 
 def _measured_between(
-    context, rig, capsules, samples, first: int, last: int, window=None
+    context, rig, capsules, samples, first: int, last: int, window=None, *, solved=None
 ) -> list:
     """``samples`` with the robot against the obstacles measured between frames too.
 
@@ -2430,6 +2445,8 @@ def _measured_between(
             for part in range(1, parts):
                 scene.frame_set(now.frame, subframe=part / parts)
                 context.view_layer.update()
+                if solved is not None:
+                    playback.note_solved(rig, solved)
                 if window is not None:
                     window.progress_update(now.frame + part / parts)
                 a, b, radii = collision_ops.capsule_ends(rig, capsules)
@@ -2463,7 +2480,7 @@ def estimate_frames_needed(context, rig, checks, samples) -> None:
         )
 
 
-def store_check(rig, checks) -> int:
+def store_check(rig, checks, solved) -> int:
     """Keep the findings on the rig. Returns how many moves have a problem.
 
     ``checks`` is None for a job that could not be measured, which leaves no
@@ -2480,6 +2497,8 @@ def store_check(rig, checks) -> int:
         item = rig.kinema_motion_check.add()
         for field in motion_check.MoveCheck.__dataclass_fields__:
             setattr(item, field, getattr(check, field))
+    if rig.kinema_motion_check:
+        playback.store(rig.kinema_motion_check[0], rig, bpy.context.scene, solved)
     return sum(1 for check in checks or () if motion_check.problems(check))
 
 
@@ -2508,7 +2527,7 @@ def job_signature(rig, blending: bool = True) -> str:
     blending, stored with a motion check and compared by the panel, so findings
     about a job that has since been edited are marked as such instead of being
     shown as current. The keys are not in it -- editing
-    a curve by hand is only caught by Check Again. A rig saved before motions,
+    a curve by hand is tracked separately by playback.signature. A rig saved before motions,
     not converted yet, is fingerprinted as that version did it:
     :func:`_signature_before_motions`.
     """
@@ -2608,14 +2627,13 @@ def check_motion(context, rig) -> Outcome:
     if job is None:
         return failed
     plan = job.spans
-    samples = play_job(context, rig, plan)
-    checks = check_job(context, rig, plan, samples=samples)
+    checks, samples, solved = measure_job(context, rig, plan)
     if checks is not None:
         # Written before anything reads the job's fingerprint: the estimates
         # of frames needed, and the check stored with it.
         strips.retime(rig, job.retimes)
     estimate_frames_needed(context, rig, checks, samples)
-    flagged = store_check(rig, checks)
+    flagged = store_check(rig, checks, solved)
     if checks is None:
         message = "Nothing checked: this rig has no tool bone to measure the job by"
         if job.retimes:
