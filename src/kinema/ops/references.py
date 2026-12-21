@@ -639,6 +639,31 @@ def fingerprint(obj, depth: int = 0) -> tuple:
     return (obj.name, animation, still, placed, constraints, fingerprint(parent, depth + 1))
 
 
+def may_move(obj, first, last):
+    """Could a final hold need an IK switch? Never step the scene to preview it.
+
+    Check simple transform curves directly. When placement depends on other
+    evaluated data, allow the extra frame in the warning only.
+    """
+    from .ik import _active_containers
+
+    while obj is not None:
+        if obj.constraints or obj.rigid_body or obj.parent_type in PART_PARENTS:
+            return True
+        anim = obj.animation_data
+        if anim is not None:
+            if anim.drivers or (anim.nla_tracks and _animation(obj)[1]):
+                return True
+            for bag in _active_containers(anim, anim.action):
+                for curve in bag:
+                    if curve.data_path in TRANSFORM and _drives(curve):
+                        start = curve.evaluate(first)
+                        if any(curve.evaluate(f) != start for f in range(first + 1, last + 1)):
+                            return True
+        obj = obj.parent
+    return False
+
+
 class Placement:
     """Where a job's waypoints are, frame by frame, in rig space.
 

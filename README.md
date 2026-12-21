@@ -252,8 +252,10 @@ to Linear. If you're editing an NLA strip with Animated Strip Time, the same
 IK key can play at several frames, so the warning covers the whole strip
 when its interpolation changes.
 With **Play Before Optimize** on, Generate checks Root scale and solves the poses
-on the optimized job after confirmation. The warning allows for a possible extra
-switch frame after a referenced hold while the earlier take is playing.
+on the optimized job after confirmation. For waypoints on a reference object,
+Generate also waits until confirmation to sample the scene and solve their poses.
+The warning includes a possible extra switch frame when a final hold depends
+on the earlier take or on motion that requires evaluating the scene.
 Files saved without a record of the last write can prompt on the first regeneration.
 Scripts using `kinema.api.generate` or calling the operator
 directly with `EXEC_DEFAULT` still replace keys without a dialog.

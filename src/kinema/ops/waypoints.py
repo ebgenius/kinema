@@ -1126,14 +1126,13 @@ class Keyed:
     changed: dict
 
 
-def keyed_job(context, rig, plan, *, placement=None) -> tuple[Keyed | None, Outcome | None]:
+def keyed_job(context, rig, plan) -> tuple[Keyed | None, Outcome | None]:
     """What Generate Motion keys ``plan`` from, and None; or None, and why it
     refuses the job. Writes nothing: Resolve Overlaps asks the same before it
     moves anything, so it never moves a job Generate would refuse."""
     # Where every waypoint is on every frame of the job, for those taught
     # relative to an object that moves: see ops/references.py.
-    if placement is None:
-        placement = place_job(context, rig, plan)
+    placement = place_job(context, rig, plan)
 
     needs_ik = any(keyed_as(span, placement) == MOVE_LINEAR for span in plan)
     ik_name = ik_bone_name(rig)
@@ -1372,9 +1371,13 @@ class KINEMA_OT_generate_motion(KinemaWaypointOperator):
                 replace(s, start=previews[s.start.as_pointer()], end=previews[s.end.as_pointer()])
                 for s in plan
             ]
-        if not playing_copy:
-            placement = _preview_placement(context, rig, plan)
-            _, failed = keyed_job(context, rig, plan, placement=placement)
+        # Placement samples the scene for relative poses. Defer that solve
+        # until confirmed, so Cancel cannot run frame-change handlers.
+        if not playing_copy and not any(
+            references.reference_of(rig, w) is not None
+            for span in plan for w in (span.start, span.end)
+        ):
+            _, failed = keyed_job(context, rig, plan)
             if failed:
                 return reported(self, failed)
         first, last = affected
@@ -2908,9 +2911,10 @@ def switch_edges(rig, first, last):
     owned = _generated_range(rig)
     edges = {}
     for frame in (first - 1, last + 1):
-        time = action_frame(rig, frame)
-        if owned and (owned[0] <= frame <= owned[1] or owned[0] <= time <= owned[1]):
+        # Ownership is in scene frames, the curve itself is in Action time.
+        if owned and owned[0] <= frame <= owned[1]:
             continue
+        time = action_frame(rig, frame)
         signature = _key_signature(containers, {builder.PROP_IK_ENABLED}, time, time)
         if signature:
             edges[str(time)] = signature
@@ -2960,47 +2964,6 @@ def _preview_spans(rig):
         return []  # Generate itself reports the refusal.
 
 
-def _preview_placement(context, rig, plan):
-    """Preserve pending pose edits across the frame changes in Placement.
-
-    Returning to the original frame evaluates the keys again. Keep the actual
-    channels, including inactive rotations and full turns lost by matrix_basis.
-    """
-    refs = {
-        references.reference_of(rig, w) for span in plan for w in (span.start, span.end)
-    } - {None}
-    if not refs:
-        return place_job(context, rig, plan)
-    # Even reading just the final hold evaluates every marker. Use the real
-    # objects here, since the plan may contain stand-ins for pending sync.
-    markers = {w.marker for w in rig.kinema_waypoints if w.marker is not None}
-    seen = set()
-    saved = []
-    for obj in refs | markers | {rig}:
-        while obj is not None and obj not in seen:
-            seen.add(obj)
-            if obj.is_editable:
-                saved.extend(
-                    (obj, name, tuple(getattr(obj, name))) for name in references.TRANSFORM
-                )
-                if obj.pose:
-                    saved.extend(
-                        (bone, name, tuple(getattr(bone, name)))
-                        for bone in obj.pose.bones for name in references.BONE_TRANSFORM
-                    )
-            obj = obj.parent
-    live = rig.kinema_ik_enabled
-    with _handlers_suspended():
-        try:
-            return place_job(context, rig, plan)
-        finally:
-            for owner, name, value in saved:
-                if tuple(getattr(owner, name)) != value:
-                    setattr(owner, name, value)
-            if rig.kinema_ik_enabled != live:
-                rig.kinema_ik_enabled = live
-
-
 def _ik_key_times(rig, strip, frame):
     """Scene bounds for an Action key on a tweaked strip."""
     # Animated strip time can revisit a key even with a single repeat.
@@ -3030,12 +2993,13 @@ def replacement_range(rig, plan=None):
         return None
     end = plan[-1]
     switch = end.move == MOVE_LINEAR
-    if not switch and is_still(end) and references.reference_of(rig, end.end) is not None:
-        # A retained take can move with the reference while the job stays
-        # put. Allow for the switch without changing playback to find out.
-        switch = before_optimize.playing_before(rig) or needs_tracking(
-            end, _preview_placement(bpy.context, rig, [end])
-        )
+    if not switch and is_still(end):
+        reference = references.reference_of(rig, end.end)
+        if reference is not None:
+            switch = before_optimize.playing_before(rig) or any(
+                references.may_move(obj, end.start_frame, end.end_frame)
+                for obj in (rig, reference)
+            )
     owned = (plan[0].start_frame, end.end_frame + int(switch))
     affected = _union(_generated_range(rig), owned)
     # Interpolation is set across the entire IK bone, even outside the

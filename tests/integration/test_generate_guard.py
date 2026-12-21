@@ -242,6 +242,28 @@ def test_hand_action_over_job(arm6, api, wp, prefs):
     assert wp.replacement_range(arm6) is None
 
 
+@pytest.mark.parametrize("channel", ["scale", "IK"])
+def test_hand_channel_absent_from_strip_job(arm6, api, wp, prefs, channel):
+    import bpy
+
+    prefs.job_as_strips = True
+    assert "FINISHED" in bpy.ops.kinema.add_ik()
+    assert api.generate(arm6).done
+    if channel == "IK":
+        bone, prop = arm6.pose.bones[wp.ik_bone_name(arm6)], "location"
+    else:
+        bone, prop = wp.builder.joint_bones(arm6)[0], "scale"
+    assert bone.keyframe_insert(prop, index=0, frame=31)
+    assert arm6.animation_data.action != arm6.kinema_job_action
+    assert wp.replacement_range(arm6) == ((1, 61) if channel == "IK" else None)
+    assert api.generate(arm6).done
+    if channel == "scale":
+        assert any(
+            c.data_path == bone.path_from_id(prop) and c.keyframe_points[0].co.x == 31
+            for bag in wp.own_fcurve_containers(arm6) for c in bag
+        )
+
+
 def test_other_slot_of_the_same_action(arm6, api, wp):
     assert api.generate(arm6).done
     action = arm6.animation_data.action
@@ -306,6 +328,37 @@ def test_key_in_offset_strip(arm6, wp, api, repeat, animated, end):
             assert wp.replacement_range(arm6) == (101, 129)
         finally:
             before.drop(arm6)
+    finally:
+        anim.use_tweak_mode = False
+
+
+def test_optimized_edge_in_offset_strip(arm6, wp, api):
+    import bpy
+
+    for frame in (1, 150):
+        arm6.keyframe_insert("scale", index=0, frame=frame)
+    anim = arm6.animation_data
+    track = anim.nla_tracks.new()
+    strip = track.strips.new("offset", 11, anim.action)
+    anim.action = None
+    anim.nla_tracks.active = track
+    track.select = strip.select = True
+    anim.use_tweak_mode = True
+    try:
+        motion = arm6.kinema_motions[0]
+        motion.frame_end, motion.frame_start = 71, 11
+        assert api.generate(arm6).done
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        assert wp.replacement_range(arm6) is None
+        motion.frame_end = 91
+        assert wp.replacement_range(arm6) is None
+        switch = next(
+            c for bag in wp.own_fcurve_containers(arm6) for c in bag
+            if c.data_path == "kinema_ik_enabled"
+        )
+        point = next(p for p in switch.keyframe_points if p.co.x == 62)
+        point.co.y = 1 - point.co.y
+        assert wp.replacement_range(arm6) == (11, 91)
     finally:
         anim.use_tweak_mode = False
 
@@ -464,6 +517,32 @@ def test_preview_preserves_reference_chain_and_markers(arm6, wp, edit, monkeypat
     assert target.location.x == pytest.approx(initial + 0.001)
     bpy.context.scene.frame_set(31)
     assert target.location.x == pytest.approx(initial)
+
+
+def test_preview_does_not_run_frame_handlers(arm6, wp, monkeypatch):
+    import bpy
+
+    empty = test_references._empty("Workpiece")
+    waypoint = arm6.kinema_waypoints[0]
+    waypoint.reference = empty
+    arm6.kinema_motions[0].end = waypoint.uid
+    wp.builder.joint_bones(arm6)[0].keyframe_insert("rotation_euler", index=1, frame=31)
+    monkeypatch.setattr(wp, "active_rig", lambda context: arm6)
+    context = SimpleNamespace(
+        scene=bpy.context.scene,
+        window_manager=SimpleNamespace(invoke_confirm=lambda *a, **kw: {"CANCELLED"}),
+    )
+    frames = []
+
+    def observe(scene, *_):
+        frames.append(scene.frame_current)
+
+    bpy.app.handlers.frame_change_post.append(observe)
+    try:
+        assert wp.KINEMA_OT_generate_motion.invoke(None, context, None) == {"CANCELLED"}
+        assert not frames
+    finally:
+        bpy.app.handlers.frame_change_post.remove(observe)
 
 
 @pytest.mark.parametrize("case", ["cancel", "refused", "playing"])
