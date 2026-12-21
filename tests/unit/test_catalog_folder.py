@@ -77,13 +77,15 @@ def _without_category(**fields):
     return record
 
 
+MJCF = _with(id="ur5e_mjcf", format="mjcf", entry="ur5e.xml", args={})
+
 #: Records, each valid or invalid by the schema, to hold the checks to.
 RECORDS = {
     "as it is": UR5E,
     "with a licence note": _with(licence_note="the package.xml says otherwise"),
     "meshes by relative path": _with(mesh_base="src/ur/meshes"),
     "with tags": _with(tags=["gripper", "dual_arm"]),
-    "an empty entry name is a suffix only": _with(entry=".urdf"),
+    "an empty entry name is a suffix only": _with(entry=".xacro"),
     "no args": _with(args={}),
     **{f"no {name}": _without(name) for name in ENTRY_SCHEMA["required"]},
     "an unknown field": _with(colour="blue"),
@@ -99,8 +101,32 @@ RECORDS = {
     "a hand without a category": _without_category(kind="hand"),
     "an end effector with a category": _with(kind="end_effector"),
     "a base with a category": _with(kind="base", category="mobile"),
-    "an unknown format": _with(format="mjcf"),
-    "an entry that isn't URDF or xacro": _with(entry="model.sdf"),
+    "an unknown format": _with(format="sdf"),
+    "a non-string format": _with(format=[]),
+    "an unknown suffix": _with(entry="model.sdf"),
+    "xacro with a urdf suffix": _with(entry="model.urdf"),
+    "urdf with a xacro suffix": _with(format="urdf"),
+    "a robot with a flange": _with(flange_link="tool0"),
+    "an empty flange": _with(flange_link=""),
+    "a non-string flange": _with(flange_link=1),
+    "a hand with a flange": _without_category(kind="hand", flange_link="tool0"),
+    "a robot with a mount": _with(mount_link="base"),
+    "a base with a mount": _without_category(kind="base", mount_link="base"),
+    "a hand with a mount": _without_category(kind="hand", mount_link="palm"),
+    "an empty mount": _without_category(kind="hand", mount_link=""),
+    "a non-string mount": _without_category(kind="hand", mount_link=None),
+    "a tool with a TCP": _without_category(kind="end_effector", mount_link="base", tcp_link="tip"),
+    "a TCP without a mount": _without_category(kind="hand", tcp_link="tip"),
+    "an empty TCP": _without_category(kind="hand", mount_link="base", tcp_link=""),
+    "a non-string TCP": _without_category(kind="hand", mount_link="base", tcp_link=False),
+    "an MJCF robot": MJCF,
+    "MJCF with a urdf suffix": MJCF | {"entry": "model.urdf"},
+    "MJCF with args": MJCF | {"args": {"name": "ur5e"}},
+    "MJCF with a mesh base": MJCF | {"mesh_base": ""},
+    "MJCF with a flange": MJCF | {"flange_link": "tool0"},
+    "MJCF with a mount": _without_category(
+        kind="hand", format="mjcf", entry="hand.xml", args={}, mount_link="base"
+    ),
     "an empty name": _with(name=""),
     "an empty maker": _with(maker=""),
     "an empty licence": _with(licence=""),
@@ -250,6 +276,26 @@ class TestAnEntry:
 # a folder
 # --------------------------------------------------------------------------
 class TestAFolder:
+    def test_mount_frames_are_kept_and_only_the_invalid_entry_is_left_out(self, tmp_path):
+        records = [
+            _with(flange_link="tool0"),
+            _without_category(
+                id="tool", kind="end_effector", format="urdf", entry="tool.urdf",
+                args={}, mount_link="base", tcp_link="tip",
+            ),
+            MJCF,
+            _without_category(id="bad", kind="hand", tcp_link="tip"),
+        ]
+        (tmp_path / "catalog.json").write_text(_index(records), encoding="utf-8")
+        found = folder.load(tmp_path)
+        assert {entry.id for entry in found.entries} == {"ur5e", "tool", "ur5e_mjcf"}
+        assert found.get("ur5e").flange_link == "tool0"
+        assert found.get("tool").mount_link == "base"
+        assert found.get("tool").tcp_link == "tip"
+        assert found.get("ur5e_mjcf").flange_link is None
+        assert len(found.problems) == 1
+        assert "entry bad: 'tcp_link' requires 'mount_link'" in found.problems[0]
+
     def test_a_clone_has_its_index_at_the_top(self):
         found = folder.load(FIXTURES / "clone")
         assert found.valid

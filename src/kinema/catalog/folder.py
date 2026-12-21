@@ -52,14 +52,26 @@ REQUIRED = (
     "id", "name", "kind", "family", "maker", "tags", "licence",
     "submodule", "entry", "format", "args", "mesh_base",
 )
-OPTIONAL = ("category", "licence_note")
 KINDS = ("robot", "end_effector", "hand", "base", "scene")
 #: The kinds that stand on their own, and so have a category.
 ROBOT_KINDS = ("robot",)
+TOOL_KINDS = ("end_effector", "hand")
+#: The URDF links an entry can name, by kind.
+_MOUNT_FRAMES = {
+    "flange_link": ROBOT_KINDS,
+    "mount_link": TOOL_KINDS,
+    "tcp_link": TOOL_KINDS,
+}
+OPTIONAL = ("category", "licence_note", *_MOUNT_FRAMES)
 #: A robot's, and only a robot's. ``mobile`` is wheeled or tracked; ``humanoid``
 #: covers bipeds and wheeled humanoids alike.
 CATEGORIES = ("arm", "dual_arm", "mobile", "mobile_manipulator", "quadruped", "humanoid")
-FORMATS = ("xacro", "urdf")
+_ENTRY = {
+    "xacro": re.compile(r"\.xacro$"),
+    "urdf": re.compile(r"\.urdf$"),
+    "mjcf": re.compile(r"\.xml$"),
+}
+FORMATS = tuple(_ENTRY)
 
 #: What a kind reads as in a list.
 KIND_LABELS = {
@@ -75,7 +87,6 @@ KIND_LABELS = {
 UNREAD = "can't be read"
 
 _NAME = re.compile(r"^[a-z][a-z0-9_]*$")
-_ENTRY = re.compile(r"\.(xacro|urdf)$")
 _NO_SPACE = re.compile(r"^[^ ]*$")
 _NAME_NO_SPACE = re.compile(r"^[^ ]+$")
 
@@ -104,6 +115,9 @@ class FolderEntry:
     #: The Catalog Folder it was found in: ``root``, or the directory above it.
     folder: Path
     licence_note: str = ""
+    flange_link: str | None = None
+    mount_link: str | None = None
+    tcp_link: str | None = None
 
     @property
     def key(self) -> str:
@@ -175,7 +189,7 @@ def entry_problems(record) -> list[str]:
         f"unknown field '{name}'" for name in record if name not in REQUIRED + OPTIONAL
     ]
 
-    def text(name, pattern=None, choices=None, empty=False) -> None:
+    def text(name, pattern=None, choices=None) -> None:
         if name not in record:
             return
         value = record[name]
@@ -185,7 +199,7 @@ def entry_problems(record) -> list[str]:
             problems.append(f"'{name}' is '{value}', not one of {', '.join(choices)}")
         elif pattern is not None and not pattern.search(value):
             problems.append(f"'{name}' is '{value}', which isn't allowed")
-        elif not empty and not value:
+        elif not value:
             problems.append(f"'{name}' is empty")
 
     text("id", _NAME)
@@ -207,8 +221,19 @@ def entry_problems(record) -> list[str]:
     text("licence")
     text("licence_note")
     text("submodule")
-    text("entry", _ENTRY, empty=True)
     text("format", choices=FORMATS)
+    fmt = record.get("format")
+    text("entry", _ENTRY[fmt] if fmt in FORMATS else None)
+    for name, kinds in _MOUNT_FRAMES.items():
+        if name not in record:
+            continue
+        text(name)
+        if fmt == "mjcf":
+            problems.append(f"'{name}' is not allowed on an MJCF entry")
+        elif kind in KINDS and kind not in kinds:
+            problems.append(f"'{name}' is not allowed on a {kind!r}")
+    if "tcp_link" in record and "mount_link" not in record:
+        problems.append("'tcp_link' requires 'mount_link'")
     if "tags" in record:
         tags = record["tags"]
         if not isinstance(tags, list) or not all(isinstance(t, str) and t for t in tags):
@@ -220,10 +245,14 @@ def entry_problems(record) -> list[str]:
             for name, value in args.items()
         ):
             problems.append("'args' is not names to values without spaces")
+        elif fmt == "mjcf" and args:
+            problems.append("'args' must be empty for MJCF")
     if "mesh_base" in record and not (
         record["mesh_base"] is None or isinstance(record["mesh_base"], str)
     ):
         problems.append("'mesh_base' is neither a path nor null")
+    elif fmt == "mjcf" and record.get("mesh_base") is not None:
+        problems.append("'mesh_base' must be null for MJCF")
     return problems
 
 
@@ -238,6 +267,9 @@ def _entry(record: dict, root: Path, folder: Path) -> FolderEntry:
         tags=tuple(record["tags"]),
         licence=record["licence"],
         licence_note=record.get("licence_note", ""),
+        flange_link=record.get("flange_link"),
+        mount_link=record.get("mount_link"),
+        tcp_link=record.get("tcp_link"),
         submodule=record["submodule"],
         entry=record["entry"],
         format=record["format"],
