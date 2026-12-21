@@ -72,6 +72,7 @@ _ENTRY = {
     "mjcf": re.compile(r"\.xml$"),
 }
 FORMATS = tuple(_ENTRY)
+_ANY_ENTRY = re.compile(r"\.(xacro|urdf|xml)$")
 
 #: What a kind reads as in a list.
 KIND_LABELS = {
@@ -223,7 +224,9 @@ def entry_problems(record) -> list[str]:
     text("submodule")
     text("format", choices=FORMATS)
     fmt = record.get("format")
-    text("entry", _ENTRY[fmt] if fmt in FORMATS else None)
+    text("entry", _ENTRY[fmt] if fmt in FORMATS else _ANY_ENTRY)
+    # Only the category rule treats a missing kind as a robot.
+    kind = record.get("kind")
     for name, kinds in _MOUNT_FRAMES.items():
         if name not in record:
             continue

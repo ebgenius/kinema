@@ -106,6 +106,8 @@ RECORDS = {
     "an unknown suffix": _with(entry="model.sdf"),
     "xacro with a urdf suffix": _with(entry="model.urdf"),
     "urdf with a xacro suffix": _with(format="urdf"),
+    "urdf with args": _with(format="urdf", entry="robot.urdf", args={"name": "ur5e"}),
+    "MJCF with a final newline": MJCF | {"entry": "model.xml\n"},
     "a robot with a flange": _with(flange_link="tool0"),
     "an empty flange": _with(flange_link=""),
     "a non-string flange": _with(flange_link=1),
@@ -195,6 +197,18 @@ def test_an_index_is_read_exactly_when_the_schema_accepts_it(name, tmp_path):
     entries, problems = folder.read_index(index)
     assert bool(entries) == jsonschema.Draft202012Validator(SCHEMA).is_valid(INDEXES[name])
     assert bool(problems) != bool(entries), problems
+
+
+@pytest.mark.parametrize("fields", [{}, {"format": "urfd"}, {"format": []}])
+def test_bad_suffix_reported_even_without_a_known_format(fields):
+    problems = folder.entry_problems(_without("format") | fields | {"entry": "model.sdf"})
+    assert any("'format'" in p for p in problems)
+    assert "'entry' is 'model.sdf', which isn't allowed" in problems
+
+
+def test_missing_kind_does_not_make_a_tool_a_robot():
+    record = _without("kind") | {"mount_link": "base", "tcp_link": "tip"}
+    assert folder.entry_problems(record) == ["no 'kind'"]
 
 
 def test_a_problem_names_the_field():
