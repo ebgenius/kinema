@@ -103,6 +103,23 @@ def test_delete_all_keys(arm6, wp, api):
     assert wp.replacement_range(arm6) == (1, 61)
 
 
+def test_modifier_survives_when_keys_are_outside_job(arm6, wp, addon, api):
+    motion = arm6.kinema_motions[0]
+    motion.frame_start, motion.frame_end = 10, 20
+    bone = wp.builder.joint_bones(arm6)[0]
+    for frame in (1, 61):
+        bone.keyframe_insert("rotation_euler", index=1, frame=frame)
+    curve = _curve(addon, arm6)
+    modifier = curve.modifiers.new("CYCLES")
+    modifier.cycles_after = 2
+    assert wp.replacement_range(arm6) is None
+    assert api.generate(arm6).done
+    curve = _curve(addon, arm6)
+    assert [p.co.x for p in curve.keyframe_points] == [1, 10, 20, 61]
+    assert curve.modifiers[0].type == "CYCLES"
+    assert curve.modifiers[0].cycles_after == 2
+
+
 def test_sampled_curve_on_first_generation(arm6, wp, addon):
     bone = wp.builder.joint_bones(arm6)[0]
     for frame in (1, 61):
@@ -238,8 +255,15 @@ def test_other_slot_of_the_same_action(arm6, api, wp):
     assert other.evaluate(31) == pytest.approx(0.3)
 
 
-@pytest.mark.parametrize("repeat, end", [(0, 129), (1, 150), (2, 299), (2.25, 299), (2.5, 448)])
-def test_key_in_offset_strip(arm6, wp, api, repeat, end):
+@pytest.mark.parametrize(
+    "repeat, animated, end",
+    [
+        (0, False, 129), (1, False, 150), (2, False, 299),
+        (2.25, False, 299), (2.5, False, 448),
+        (1, True, 250), (2, True, 399),
+    ],
+)
+def test_key_in_offset_strip(arm6, wp, api, repeat, animated, end):
     import bpy
 
     if repeat:
@@ -254,6 +278,12 @@ def test_key_in_offset_strip(arm6, wp, api, repeat, end):
     track = anim.nla_tracks.new()
     strip = track.strips.new("mine", 101, anim.action)
     strip.repeat = repeat or 1
+    if animated:
+        # The same Action key plays twice even with repeat set to one.
+        strip.use_animated_time = True
+        for frame, at in [(101, 40), (160, 50), (235, 40)]:
+            strip.strip_time = at
+            assert strip.keyframe_insert("strip_time", frame=frame)
     anim.action = None
     anim.nla_tracks.active = track
     track.select = strip.select = True
@@ -264,6 +294,7 @@ def test_key_in_offset_strip(arm6, wp, api, repeat, end):
         assert wp.replacement_range(arm6) == (101, end)
         assert anim.use_tweak_mode
         assert api.generate(arm6).done
+        assert tuple(arm6.kinema_generated_range) == (101, 129)
         assert wp.replacement_range(arm6) is None
         before = wp.before_optimize
         before.keep(arm6, 101, 129, [])
@@ -515,7 +546,7 @@ def test_final_hold_while_copy_moves_with_reference(arm6, wp, api):
 
 
 @pytest.mark.parametrize("channel", ["location", "scale"])
-def test_ik_interpolation_outside_job(arm6, wp, api, channel):
+def test_ik_interpolation_outside_job(arm6, wp, api, channel, monkeypatch):
     import bpy
 
     assert "FINISHED" in bpy.ops.kinema.add_ik()
@@ -536,6 +567,19 @@ def test_ik_interpolation_outside_job(arm6, wp, api, channel):
     curve.keyframe_points[0].interpolation = "CONSTANT"
     wp.builder.joint_bones(arm6)[0].keyframe_insert("rotation_euler", index=1, frame=31)
     assert wp.replacement_range(arm6) == (1, 100)
+    joint_edit = wp.written_keys(arm6, 1, 61)
+
+    def cancel(operator, event, **options):
+        assert "1–100" in options["message"]
+        return {"CANCELLED"}
+
+    monkeypatch.setattr(wp, "active_rig", lambda context: arm6)
+    context = SimpleNamespace(
+        scene=bpy.context.scene, window_manager=SimpleNamespace(invoke_confirm=cancel)
+    )
+    assert wp.KINEMA_OT_generate_motion.invoke(None, context, None) == {"CANCELLED"}
+    assert wp.written_keys(arm6, 1, 61) == joint_edit
+    assert curve.keyframe_points[0].interpolation == "CONSTANT"
     curve.keyframe_points[0].interpolation = "LINEAR"
     assert wp.replacement_range(arm6) == (1, 61)
 

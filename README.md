@@ -248,7 +248,9 @@ copy. Generate clears joint and IK motion keys across the combined range of the
 previous and current jobs, including the switch-off frame after a final linear
 move or a hold on a moving reference. IK target keys outside that combined range
 stay in place, but the warning includes them if their interpolation will change
-to Linear.
+to Linear. If you're editing an NLA strip with Animated Strip Time, the same
+IK key can play at several frames, so the warning covers the whole strip
+when its interpolation changes.
 With **Play Before Optimize** on, Generate checks Root scale and solves the poses
 on the optimized job after confirmation. The warning allows for a possible extra
 switch frame after a referenced hold while the earlier take is playing.

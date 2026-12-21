@@ -3002,9 +3002,13 @@ def _preview_placement(context, rig, plan):
 
 
 def _ik_key_times(rig, strip, frame):
-    """First and last occurrence of an Action key on a tweaked strip."""
+    """Scene bounds for an Action key on a tweaked strip."""
+    # Animated strip time can revisit a key even with a single repeat.
+    # There is no unique inverse, so warn over the whole strip.
+    if strip is not None and strip.use_animated_time:
+        return strip.frame_start, strip.frame_end
     scene = rig.animation_data.nla_tweak_strip_time_to_scene(frame)
-    if strip is None or strip.repeat <= 1 or strip.use_animated_time:
+    if strip is None or strip.repeat <= 1:
         return scene, scene
     # Blender maps to the first cycle (the last when reversed). Count only
     # occurrences that fit, including a partial cycle at the far end.
@@ -3050,6 +3054,7 @@ def replacement_range(rig, plan=None):
                 first = min(first, math.floor(low))
                 last = max(last, math.ceil(high))
     if changed:
+        # Already asking about the entire job plus any affected IK keys.
         return first, last
     current = written_keys(rig, *affected)
     if current != rig.kinema_generated_keys:
