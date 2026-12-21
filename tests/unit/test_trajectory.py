@@ -236,18 +236,84 @@ class TestBlends:
         assert trajectory.blend_progress(0.5, 0.1, (1.0, 1.0), (0.0, 0.0)) == 0.0
 
     def test_progress_through_the_pose_fade_never_goes_back(self):
-        """On a metre-long line, moving from 180 to 190 mm used to take
-        progress from 200 back to 195 mm. The same happens entering the far blend."""
+        """On a metre-long line blending 200 mm at either end, where the line's
+        hold fades in over the 20 mm inside each sphere's edge: 185 and 190 mm
+        along both count as the start sphere's edge, 200, and 810 and 815 as
+        the far one's, 800. Going back across an edge is
+        :meth:`test_going_back_across_a_spheres_edge_costs_what_lies_outside_it`."""
         radius = 0.2
-        positions = [0.18, 0.19, 0.21, 0.79, 0.81, 0.82]
+        positions = [0.185, 0.19, 0.21, 0.79, 0.81, 0.815]
         progress = []
         for x in positions:
             holds = (self._hold(x, radius), self._hold(1.0 - x, radius))
             correction = trajectory.blend_progress(x, 1.0, holds, (radius, radius))
             progress.append(float(x + correction))
 
-        # In reverse, crossing either edge still counts the 10 mm outside it.
+        assert all(0.0 < self._hold(d, radius) < 1.0 for d in (0.185, 0.19)), (
+            "precondition: inside the fade"
+        )
         assert progress == pytest.approx([0.2, 0.2, 0.21, 0.79, 0.8, 0.8])
+
+    def _going_back(self, monkeypatch, before, now):
+        """The step cost's two going-back residuals, as a share of the line,
+        for a tool moving from ``before`` to ``now`` metres along a metre-long
+        line that blends 200 mm at either end."""
+        jaxlie = pytest.importorskip("jaxlie")
+        jnp = self.jnp
+
+        class Cost:
+            @staticmethod
+            def factory(function):
+                return function
+
+        monkeypatch.setattr(trajectory, "_costs", {})
+        _, stepped, _ = trajectory._line_costs(type("Jaxls", (), {"Cost": Cost})(), jaxlie)
+
+        class Robot:
+            """One joint: the tool ``q`` metres along x, unturned."""
+
+            @staticmethod
+            def forward_kinematics(q):
+                return jnp.concatenate([jnp.asarray([1.0, 0.0, 0.0, 0.0]), q, jnp.zeros(2)])[None]
+
+        start = jnp.asarray([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        end = jnp.asarray([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+        centres = jnp.asarray([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+        radii = jnp.asarray([0.2, 0.2])
+        residuals = stepped(
+            {"now": jnp.asarray([now]), "before": jnp.asarray([before])}, Robot(),
+            "now", "before", start, end, start, end, start, 0, 0.0, 0.0, jnp.eye(3),
+            1.0 / 24.0, 10.0, 0.1, 1.0, 0.0, jnp.zeros(2), jnp.zeros(2),
+            centres, radii, centres, radii,
+        )
+        back, back_edge = (float(r) for r in residuals[:2])
+        return back, back_edge
+
+    @pytest.mark.parametrize(("before", "now"), [
+        (0.18, 0.19), (0.19, 0.21), (0.17, 0.12), (0.5, 0.55), (0.79, 0.81), (0.85, 0.9),
+    ], ids=["through the fade", "out of the sphere", "about inside it", "between them",
+            "into the far one", "inside the far one"])
+    def test_going_forward_or_about_inside_a_sphere_costs_nothing(
+        self, monkeypatch, before, now
+    ):
+        assert self._going_back(monkeypatch, before, now) == (0.0, 0.0)
+
+    @pytest.mark.parametrize(("before", "now", "edge"), [
+        (0.25, 0.19, False), (0.81, 0.75, False), (0.5, 0.45, True),
+    ], ids=["back into the start's sphere", "back out of the far one", "between them"])
+    def test_going_back_across_a_spheres_edge_costs_what_lies_outside_it(
+        self, monkeypatch, before, now, edge
+    ):
+        """From 250 mm back to 190, inside the start's sphere where its pull
+        fades, counts the 50 mm down to its edge at 200; back out of the far
+        one, from its edge at 800 to 750, 50 mm; between them, as far as the
+        tool went. Outside both spheres it is the plain residual, otherwise
+        the edge one."""
+        back, back_edge = self._going_back(monkeypatch, before, now)
+        expected = float(_rounded(0.05, trajectory.ORDER_BAND))
+        assert (back, back_edge) == (
+            (pytest.approx(expected), 0.0) if edge else (0.0, pytest.approx(expected))
+        )
 
     def test_each_blend_keeps_its_own_speed_inside_its_own_sphere(self):
         """Inside the sphere at the move's start only: that blend's 0.4 m/s is

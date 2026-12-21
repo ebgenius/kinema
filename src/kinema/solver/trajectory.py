@@ -1074,11 +1074,14 @@ def blend_progress(place, length, holds, radii):
     along it has got than ``place`` says, in metres: inside the sphere it blends
     out of at its start, as far as that sphere's edge, ``radii[0]`` along, and
     inside the one it blends into at its end, that one's, ``radii[1]`` short of
-    the end. Count the whole sphere, including the band where the pose
-    weight fades. Interpolating progress with that weight makes a forward
-    step from 180 to 190 mm in a 200 mm blend count as 5 mm backwards.
+    the end. ``holds`` says how far outside each sphere the tool is, as
+    :func:`sphere_hold` does: anywhere under 1 is inside, the band where the
+    line's hold fades in included, as the Motion Check counts a blend. Weighted
+    by the hold instead, a step forward through that band would count as one
+    back.
 
-    Added to ``place * length``, and zero outside both spheres."""
+    Added to ``place * length``, and nothing, value or slope, outside both
+    spheres."""
     from jax import numpy as jnp
 
     gone = place * length
