@@ -240,6 +240,29 @@ Optimize Motion. **Key All** and curve edits change playback. Waypoints keep the
 poses. Each motion's Start and End frames set its timing. For a retime to survive
 regeneration, change those frames in the Motions list or retime the motion's NLA strip.
 
+**Teach Waypoint** beside **Key All** in **Joints (FK)** records the current pose.
+You can key all joints at the same time and add a Joint motion from the previous
+recording to this frame. At a frame that identifies one motion endpoint, choose
+**Update** to change that waypoint everywhere it is used. **Key All** only keys
+the joints. Live IK can override those keys during playback. Turn it off for FK
+playback or key the IK target too.
+
+**Waypoints from Selected Keys** lets you block first and decide later. Select
+joint keys in the Dope Sheet or Graph Editor, then preview the scene frames in
+**Joints (FK)**. Selecting one joint at a frame captures the whole pose. Kinema
+evaluates the robot's FK curves in its active Action slot, including interpolated
+values. Joints without active curves keep their current values. Captures use the
+current tool and robot base and ignore Live IK and NLA mixing. To sample a moved
+or scaled strip, enter NLA Tweak Mode on a single forward clip without repeats
+or animated time. Move fractional scene times to whole frames first.
+
+Each distinct selected frame gives you one waypoint, even when a pose repeats.
+More than 20 frames need a second confirmation. Choose Joint motions to keep the
+scene intervals and run **Check Motion** on your original playback without
+generating or optimizing. Leave motions off to save just the poses, for example
+when the intervals overlap an existing job. The source Action keeps its handles
+and the path between poses. Generating later can replace both, even after Update.
+
 **Generate Motion** asks before replacing edited joint or IK animation, including
 deleted keys, samples and curve modifiers. It also checks the entire copy from before
 Optimize, even edits to other channels or outside the job. **Cancel** keeps your edits

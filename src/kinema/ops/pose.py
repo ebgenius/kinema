@@ -112,6 +112,17 @@ class KINEMA_OT_reset_pose(KinemaRigOperator):
         return {"FINISHED"}
 
 
+def live_ik_warning(rig):
+    """Key All writes FK channels only, even when the target drives playback."""
+    target = rig.get(builder.PROP_IK_BONE)
+    if (
+        target and target in rig.pose.bones and rig.kinema_ik_enabled
+        and rig.kinema_solver_mode != manager.MODE_OFF
+    ):
+        return "Live IK can override FK keys. Key the IK target or turn Live IK off"
+    return ""
+
+
 class KINEMA_OT_key_joints(KinemaRigOperator):
     bl_idname = "kinema.key_joints"
     bl_label = "Key All Joints"
@@ -135,7 +146,12 @@ class KINEMA_OT_key_joints(KinemaRigOperator):
         from . import playback
 
         playback.forget()
-        self.report({"INFO"}, f"Keyed {keyed} joint{'s' if keyed != 1 else ''} at frame {frame}")
+        message = f"Keyed {keyed} joint{'s' if keyed != 1 else ''} at frame {frame}"
+        warning = live_ik_warning(rig)
+        if warning:
+            self.report({"WARNING"}, f"{message}. {warning}")
+        else:
+            self.report({"INFO"}, message)
         return {"FINISHED"}
 
 

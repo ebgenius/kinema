@@ -843,8 +843,10 @@ def new_waypoint(rig, name: str = "", reference=None, values=None):
     rig.kinema_active_waypoint = len(rig.kinema_waypoints) - 1
     from . import ik as ik_ops
 
-    # Taught in the configuration the arm is in: a switch before it is behind it.
-    ik_ops.forget_switch(rig.name)
+    # Only recording the live pose acknowledges an Auto Configuration switch.
+    # Importing FK samples can leave the arm in a different configuration.
+    if values is None:
+        ik_ops.forget_switch(rig.name)
     return waypoint, None
 
 
@@ -1384,6 +1386,7 @@ class KINEMA_OT_generate_motion(KinemaWaypointOperator):
         message = f"Replace animation in frames {first}–{last}?"
         if before_optimize.kept(rig) is not None:
             message += " This discards the entire copy from before Optimize."
+        message += " Cancel to teach edited poses first in Joints (FK)."
         return context.window_manager.invoke_confirm(
             self, event, title="Hand edits may be lost",
             message=message, confirm_text="Replace Keys",
@@ -2611,7 +2614,8 @@ class KINEMA_OT_check_motion(KinemaWaypointOperator):
     bl_label = "Check Motion"
     bl_description = (
         "Play the job through once, solving as playback does, and report each "
-        "move: distance from its line, joint limits, speeds and jumps"
+        "move's line error, joint limits, speeds and jumps. For hand keys, "
+        "connect poses in Waypoints from Selected Keys first. No generation needed"
     )
 
     def execute(self, context: bpy.types.Context) -> set[str]:
