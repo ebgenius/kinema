@@ -36,21 +36,29 @@ def apply_joint_values(rig, values) -> None:
 
 
 def bone_matrices(rig, values) -> dict:
-    """Every pose bone's matrix, in armature space, with the joints at ``values``
-    (one per joint bone) and the rest as they are posed now -- without moving the
-    rig.
+    """Every pose bone's matrix with the joints at ``values`` and their mimics
+    following them. Other bones retain their current pose without moving the rig.
 
     Each joint bone turns about, or slides along, its own Y, as its channel does.
-    Constraints aren't applied: these are the values given, as a solve gives them.
+    The actuated values are taken as given, as a solve gives them.
     """
     import numpy as np
 
-    from ..solver.chain import rotation_about_y, translation_along_y
+    from ..solver.chain import mimic_rules, rotation_about_y, translation_along_y
 
     joints = {
         bone.name: float(value)
         for bone, value in zip(builder.joint_bones(rig), values, strict=False)
     }
+    steps_to = mimic_rules(rig)
+    for bone in rig.data.bones:
+        if builder.PROP_MIMIC_JOINT in bone:
+            leader, steps = steps_to(bone)
+            if leader in joints:
+                value = joints[leader]
+                for step in steps:
+                    value = step(value)
+                joints[bone.name] = value
     found = {}
     # Pose bones come parents first: each parent is found before its children.
     for pose_bone in rig.pose.bones:

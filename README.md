@@ -251,15 +251,19 @@ playback or key the IK target too.
 joint keys in the Dope Sheet or Graph Editor, then preview the scene frames in
 **Joints (FK)**. Selecting one joint at a frame captures the whole pose. Kinema
 evaluates the robot's FK curves in its active Action slot, including interpolated
-values. Joints without active curves keep their current values. Captures use the
-current tool and robot base and ignore Live IK and NLA mixing. To sample a moved
+values. Joints without active curves keep their current values. Enforced joint
+limits apply to both, and mimic joints follow the sampled pose. The preview
+flags poses adjusted by limits. If a partially enabled limit changes a pose,
+set its influence to zero or one before importing. Captures use the current
+tool and robot base and ignore Live IK and NLA mixing. To sample a moved
 or scaled strip, enter NLA Tweak Mode on a single forward clip without repeats
 or animated time. Move fractional scene times to whole frames first.
 
 Each distinct selected frame gives you one waypoint, even when a pose repeats.
 More than 20 frames need a second confirmation. Choose Joint motions to keep the
-scene intervals and run **Check Motion** on your original playback without
-generating or optimizing. Leave motions off to save just the poses, for example
+scene intervals. You can run **Check Motion** without generating or optimizing.
+If **Play Before Optimize** is on, Check Motion turns it off first and measures
+the optimized job. Leave motions off to save just the poses, for example
 when the intervals overlap an existing job. The source Action keeps its handles
 and the path between poses. Generating later can replace both, even after Update.
 

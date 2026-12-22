@@ -278,3 +278,171 @@ def test_prismatic_joint(teach, addon, fixture_dir, clean_scene):
     assert "FINISHED" in bpy.ops.kinema.waypoints_from_selected_keys()
     assert rig.kinema_waypoints[0].q[index] == pytest.approx(0.125)
     assert rig.kinema_waypoints[0].q[other] == pytest.approx(0.3)
+
+
+def test_linked_even_when_editable(teach):
+    with pytest.raises(ValueError, match="local"):
+        teach._joints(SimpleNamespace(library=object(), is_editable=True))
+
+
+def test_linked_library_refuses_both_operators(teach, arm6, tmp_path):
+    import bpy
+
+    _block(teach, arm6)
+    library = tmp_path / "keyed.blend"
+    bpy.data.libraries.write(str(library), {arm6})
+    with bpy.data.libraries.load(str(library), link=True) as (_, linked):
+        linked.objects = [arm6.name]
+    rig = linked.objects[0]
+    try:
+        bpy.context.scene.collection.objects.link(rig)
+        bpy.context.view_layer.objects.active = rig
+        with pytest.raises(RuntimeError, match="local"):
+            bpy.ops.kinema.teach_waypoint()
+        with pytest.raises(RuntimeError, match="local"):
+            bpy.ops.kinema.waypoints_from_selected_keys(connect=True)
+        assert not rig.kinema_waypoints and not rig.kinema_motions
+    finally:
+        bpy.context.view_layer.objects.active = arm6
+        bpy.data.libraries.remove(rig.library)
+
+
+@pytest.mark.parametrize("start, conflict", [(1, False), (21, True), (40, True)])
+def test_only_a_forward_move_can_end_at_connection(teach, start, conflict):
+    motion = SimpleNamespace(frame_start=start, frame_end=21, end="home", name="first")
+    assert bool(teach._conflict([motion], 21, 30, "home")) == conflict
+
+
+def _legacy(api, rig):
+    api.add_waypoint(rig, "a", A)
+    api.add_waypoint(rig, "b", B)
+    for p, frame in zip(rig.kinema_waypoints, (1, 21), strict=True):
+        p.frame, p.move, p.uid = frame, "JOINT", ""
+    rig.kinema_last_recorded = ""
+    rig.kinema_job_version = 0
+
+
+def test_preview_legacy_job_before_conversion(teach, arm6, api):
+    import bpy
+
+    for frame, values in ((5, A), (15, B)):
+        bpy.context.scene.frame_set(frame)
+        teach.pose.apply_joint_values(arm6, values)
+        bpy.ops.kinema.key_joints()
+    _legacy(api, arm6)
+    before = _snapshot(teach, arm6)
+    assert "overlap" in teach._selection(arm6).conflict
+    with pytest.raises(RuntimeError, match="overlap"):
+        bpy.ops.kinema.waypoints_from_selected_keys(connect=True)
+    assert not arm6.kinema_motions and not arm6.kinema_job_version
+    assert not any(p.uid for p in arm6.kinema_waypoints)
+    assert _snapshot(teach, arm6) == before
+    bpy.context.scene.frame_set(21)
+    assert "FINISHED" in bpy.ops.kinema.teach_waypoint(update=True)
+    assert len(arm6.kinema_motions) == 1
+    assert arm6.kinema_motions[0].end == arm6.kinema_waypoints[1].uid
+
+
+def test_connect_from_last_legacy_pose(teach, arm6, api):
+    import bpy
+
+    _legacy(api, arm6)
+    bpy.context.scene.frame_set(50)
+    assert "FINISHED" in bpy.ops.kinema.teach_waypoint(connect=True)
+    assert [(m.frame_start, m.frame_end) for m in arm6.kinema_motions] == [(1, 21), (21, 50)]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_failure_during_motion_creation_rolls_back(teach, arm6, api, monkeypatch, legacy):
+    import bpy
+
+    for frame, values in ((31, A), (51, B), (71, A)):
+        bpy.context.scene.frame_set(frame)
+        teach.pose.apply_joint_values(arm6, values)
+        bpy.ops.kinema.key_joints()
+    _legacy(api, arm6)
+    if not legacy:
+        teach.wp.convert_saved_before_motions(arm6)
+    arm6.kinema_active_waypoint = 0
+
+    def snapshot():
+        return (
+            _snapshot(teach, arm6), arm6.kinema_job_version, arm6.kinema_last_recorded,
+            arm6.kinema_last_recorded_frame, arm6.kinema_active_waypoint, arm6.kinema_active_motion,
+            [(p.name, p.uid) for p in arm6.kinema_waypoints],
+            [(m.start, m.end) for m in arm6.kinema_motions], set(bpy.data.objects.keys()),
+        )
+
+    before = snapshot()
+    original = teach.wp.new_motion
+
+    def fail(*args, **kwargs):
+        motion = original(*args, **kwargs)
+        if motion.frame_end == 71:
+            raise RuntimeError("refused motion")
+        return motion
+
+    monkeypatch.setattr(teach.wp, "new_motion", fail)
+    with pytest.raises(RuntimeError, match="refused motion"):
+        bpy.ops.kinema.waypoints_from_selected_keys(connect=True)
+    assert snapshot() == before
+
+
+def test_mimic_follows_the_sampled_shoulder(teach, fixture_dir, clean_scene):
+    import bpy
+
+    bpy.ops.kinema.build_robot(filepath=str(fixture_dir / "palletizer_mimic.urdf"))
+    rig = bpy.context.active_object
+    scene = bpy.context.scene
+    scene.frame_set(1)
+    bpy.ops.kinema.key_joints()
+    scene.frame_set(21)
+    teach.pose.apply_joint_values(rig, [0.2, 0.6, 0.1, 0.3])
+    bpy.ops.kinema.key_joints()
+    scene.frame_set(21)
+    expected = teach.wp._flatten(teach.wp._tool_matrix(rig))
+    scene.frame_set(1)
+    before = _snapshot(teach, rig)
+    assert "FINISHED" in bpy.ops.kinema.waypoints_from_selected_keys()
+    assert _snapshot(teach, rig) == before
+    point = rig.kinema_waypoints[1]
+    assert tuple(point.pose) == pytest.approx(expected, abs=1e-5)
+    assert teach.wp._flatten(point.marker.matrix_basis) == pytest.approx(expected, abs=1e-5)
+
+
+@pytest.mark.parametrize("enforce", [True, False])
+def test_selected_and_unkeyed_limits(teach, fixture_dir, clean_scene, enforce):
+    import bpy
+
+    bpy.ops.kinema.build_robot(
+        filepath=str(fixture_dir / "palletizer_mimic.urdf"), enforce_limits=enforce
+    )
+    rig = bpy.context.active_object
+    bones = teach.builder.joint_bones(rig)
+    teach.pose.apply_joint_values(rig, [0, 0.5, 0.8, 3.2])
+    bones[3].keyframe_insert("rotation_euler", index=1, frame=1)
+    bpy.context.scene.frame_set(1)
+    before = _snapshot(teach, rig)
+    expected = teach.wp._flatten(teach.wp._tool_matrix(rig))
+    assert "FINISHED" in bpy.ops.kinema.waypoints_from_selected_keys()
+    assert _snapshot(teach, rig) == before
+    point = rig.kinema_waypoints[0]
+    assert _q(point)[2:] == pytest.approx((0.5, -3.0) if enforce else (0.8, 3.2))
+    assert tuple(point.pose) == pytest.approx(expected, abs=1e-5)
+    assert teach._selection(rig).limited == int(enforce)
+
+
+def test_partially_enabled_stop_requires_a_choice(teach, arm6):
+    import bpy
+
+    bone = teach.builder.joint_bones(arm6)[1]
+    stop = bone.constraints[teach.builder.LIMIT_CONSTRAINT]
+    stop.influence = 0.5
+    bone.rotation_euler.y = 2.8
+    bone.keyframe_insert("rotation_euler", index=1, frame=1)
+    with pytest.raises(RuntimeError, match="influence"):
+        bpy.ops.kinema.waypoints_from_selected_keys()
+    assert not arm6.kinema_waypoints
+    stop.mute = True
+    assert "FINISHED" in bpy.ops.kinema.waypoints_from_selected_keys()
+    assert _q(arm6.kinema_waypoints[0])[1] == pytest.approx(2.8)
