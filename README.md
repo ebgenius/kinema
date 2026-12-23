@@ -280,11 +280,41 @@ the optimized job. Leave motions off to save just the poses, for example
 when the intervals overlap an existing job. The source Action keeps its handles
 and the path between poses. Generating later can replace both, even after Update.
 
+**Keeping hand animation.** In **Motions**, the playback label shows which
+Action **Key All** will edit. On the first Generate, Kinema keeps the active
+Action as *Authored* and builds the job in a copy. Assigning a different Action
+or slot later also keeps it as *Authored* on Generate. With a job on NLA strips,
+the hand keys merge into the job slot and the original slot stays available.
+Keys outside the job and unrelated channels still play.
+While tweaking your own NLA strip, Blender keeps that strip as the edit destination.
+
+- Use **Edit Copy** to try an alternative on the current Action. Edit the
+  joint curves or the IK target of a linear move freely. Optimization is optional.
+  The copy contains the Action's keys, handles and modifiers. It excludes NLA
+  effects such as a prior bake. Apply moved strip timing with Generate first.
+- Click a take to play and edit it. Kinema mutes its job and bake tracks while
+  the take plays. Other tracks keep playing. Choose **Return to Job** to
+  restore the previous Action, slot and track mutes before generating, checking,
+  optimizing, reverting or baking. The waypoint plan is shared across takes.
+  A shared Action remains shared when you edit it. Use **Edit Copy** for changes
+  local to this robot.
+- Generate keeps a copy of edited job curves as *Before Generate*. Optimize
+  keeps the previous Action available through **Play Before Optimize**. When
+  that comparison ends, a copy with edits becomes a *Before Optimize* take.
+  Revert keeps an edited result as *Before Revert*. To keep an untouched
+  optimized result, use **Edit Copy** before reverting. Baking into an active
+  Action saves *Before Bake*. An NLA bake already has its own strip.
+- Each take references a Blender Action saved with the robot. Full copies cost
+  space proportional to the animation across all slots. In Blender 5.2.4,
+  six joints keyed on 121 frames added about 55 KiB per copy in an uncompressed
+  test file. While back on the job, **×** unlinks a take. Blender may discard
+  the Action on reload if nothing else uses it.
+
 **Generate Motion** asks before replacing edited joint or IK animation, including
 deleted keys, samples and curve modifiers. It also checks the entire copy from before
 Optimize, even edits to other channels or outside the job. **Cancel** keeps your edits
-and that copy. **Replace Keys** rebuilds the job from the motion plan and discards the
-copy. Generate clears joint and IK motion keys across the combined range of the
+and that copy. **Replace Keys** rebuilds the working job from the motion plan.
+Generate clears joint and IK motion keys across the combined range of the
 previous and current jobs, including the switch-off frame after a final linear
 move or a hold on a moving reference. IK target keys outside that combined range
 stay in place, but the warning includes them if their interpolation will change
@@ -319,9 +349,14 @@ its own frames, so the robot plays exactly as it would from that action alone.
   motion was retimed in both places, the Motions list's frames win, and the report says so.
 - A strip for a pause or a bridging joint move follows the motions around it, so moving it
   retimes nothing, and the next Generate puts it back.
-- Nothing is left in the robot's active action. Keys you set by hand afterwards land in a
-  new active action, on top of the job, and the next Generate moves them into the job's
-  action.
+- **Key All** writes directly to the playing job's slot and leaves the active
+  Action empty. One pose survives scrubbing and two poses no longer cover the
+  whole job. If an active Action, bake or higher NLA strip drives the same
+  joints, resolve the overlap first. Unsolo any soloed track. For direct
+  keying, use Replace at full influence outside any strip fade.
+  Blender's native key commands can still
+  create an overlapping Action.
+  Generate retains that Action and merges its keys into the working job.
 - **The job's keys in the editors.** Blender's Action Editor and Graph Editor list the active
   action's keys, not a strip's, so after Generate they show nothing. **Graph Editor** opens
   the job in Blender's NLA tweak mode, on the last motion's strip, alone on the top Kinema
@@ -591,13 +626,13 @@ is never retimed.
 
 **Optimize keeps the job as it was.** Before it writes, it copies the job's action to one
 named for the robot, such as *arm6 Job (before Optimize)*, with a fake user, so saving the
-file keeps it. Only the latest is kept: the next Optimize replaces it, and a Generate
-Motion that isn't refused drops it, since a job generated again is a new job. Renaming the
-robot keeps it. Two buttons under Optimize Motion use it:
+file keeps it. Only the latest comparison supports Revert. The next Optimize or
+successful Generate ends that comparison and retains edited versions in Motions.
+Renaming the robot keeps it. Two buttons under Optimize Motion use it:
 - **Revert Optimize** puts back what Optimize wrote: the free joints' keys over the job's
   frames, and live IK's switch over them and a frame either side. Every other key stays as
   it is, edited since or not, such as a gripper's or a key past the job's end. Then it
-  checks the job again and removes the copy. A job that no longer plans, such as one with
+  checks the job again and ends the comparison. A job that no longer plans, such as one with
   a waypoint gone or motions overlapping, is still reverted, with a warning that it wasn't
   checked and why, and the Motion Check's rows, which described the optimized job, are
   cleared. It writes only into the action and slot
@@ -608,8 +643,8 @@ robot keeps it. Two buttons under Optimize Motion use it:
   eye, clearances included, and pressed again plays the optimized job exactly as before.
   It changes which keys play and nothing else: with the job in the robot's active action,
   the copy becomes the active action, so keys made by hand meanwhile go into it.
-  **Optimize Motion** replaces that copy without the Generate Motion warning.
-  Save a separate copy of the Action first if you want to keep those edits.
+  **Key All** asks you to switch back first. Native edits to that copy are
+  retained as a take when the comparison ends.
   With the job on NLA strips, the copy plays on a *Kinema Before Optimize* track above them, with
   the job's own tracks muted meanwhile, which needs the robot's NLA on and no track
   soloed. Where nothing keys live IK's switch, it is

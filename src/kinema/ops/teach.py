@@ -161,6 +161,13 @@ class KINEMA_OT_teach_waypoint(wp.KinemaWaypointOperator):
 
     def execute(self, context):
         rig = active_rig(context)
+        if self.key:
+            from . import takes
+
+            reason = takes.key_refusal(rig, context.scene.frame_current)
+            if reason:
+                self.report({"WARNING"}, reason)
+                return {"CANCELLED"}
         try:
             point, endpoint, previous, _, conflict = _current(context, self.name)
         except ValueError as exc:
