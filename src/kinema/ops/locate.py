@@ -108,7 +108,7 @@ def relink(rig, path: str) -> tuple[bool, str]:
     description_path.remember(rig, bpy.data.filepath)
     # The solver and Optimize's kernels were built, or refused, from the file
     # that was missing: the next solve builds from this one.
-    manager.invalidate(rig.name)
+    manager.invalidate(rig)
     message = f"Located the description of '{rig.get(builder.PROP_ROBOT_NAME, rig.name)}'"
     if comparison.limits:
         shown = comparison.limits[:3]

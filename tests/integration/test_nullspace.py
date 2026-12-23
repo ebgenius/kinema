@@ -724,10 +724,12 @@ class TestTheSwivel:
         """
         rig = arm7_numpy
         _with_swivel(builder, handlers, rig)
-        assert rig.name in handlers._last_target, "nothing was cached to forget"
+        assert rig.session_uid in handlers._last_target, "nothing was cached to forget"
 
         rig.kinema_elbow_strength = 8.0
-        assert rig.name not in handlers._last_target, "the slider left the old problem cached"
+        assert rig.session_uid not in handlers._last_target, (
+            "the slider left the old problem cached"
+        )
 
     def test_a_strength_change_without_the_callback_still_re_solves(
         self, arm7_numpy, builder, handlers, monkeypatch
@@ -747,13 +749,15 @@ class TestTheSwivel:
         """
         rig = arm7_numpy
         _with_swivel(builder, handlers, rig)
-        assert rig.name in handlers._last_target
+        assert rig.session_uid in handlers._last_target
 
         monkeypatch.setattr(handlers, "reset", lambda *args, **kwargs: None)
         rig.kinema_elbow_strength = 8.0
         monkeypatch.undo()
         assert rig.kinema_elbow_strength == pytest.approx(8.0)
-        assert rig.name in handlers._last_target, "the cache was forgotten, so this proves nothing"
+        assert rig.session_uid in handlers._last_target, (
+            "the cache was forgotten, so this proves nothing"
+        )
 
         assert handlers.solve_rig(rig), "the comparison ignored the new strength"
 

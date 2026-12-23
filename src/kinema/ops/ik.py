@@ -111,8 +111,8 @@ def add_ik_target(context, rig) -> Outcome:
     # The chain, not the compiled solver: the model has not changed, so one
     # compiled before -- say before Remove IK Target -- is still right, and the
     # warm-up below then costs nothing.
-    manager.forget_chain(rig.name)
-    handlers.reset(rig.name)
+    manager.forget_chain(rig)
+    handlers.reset(rig)
     handlers.register_handlers()
 
     # Pay JAX's one-off JIT compilation here, behind a wait cursor, rather
@@ -181,8 +181,8 @@ class KINEMA_OT_remove_ik(KinemaRigOperator):
             del rig[builder.PROP_IK_BONE]
         rig.kinema_ik_enabled = False
         # Kept compiled: adding the target back is the likeliest next step.
-        manager.forget_chain(rig.name)
-        handlers.reset(rig.name)
+        manager.forget_chain(rig)
+        handlers.reset(rig)
         self.report({"INFO"}, "IK target removed")
         return {"FINISHED"}
 
@@ -209,7 +209,7 @@ class KINEMA_OT_snap_ik(KinemaRigOperator):
         context.view_layer.update()
         rig.pose.bones[ik_name].matrix = rig.pose.bones[tip_name].matrix.copy()
         context.view_layer.update()
-        handlers.reset(rig.name)
+        handlers.reset(rig)
         self.report({"INFO"}, f"IK target snapped to '{tip_name}'")
         return {"FINISHED"}
 
@@ -255,42 +255,42 @@ AUTO_SEEDS = 12
 AUTO_MOVE = 0.01
 AUTO_TURN = np.radians(5.0)
 AUTO_INTERVAL = 0.5
-#: rig name -> (the goal last searched for and found nothing at, when).
-_auto_searched: dict[str, tuple[np.ndarray, float]] = {}
+#: rig identity -> (the goal last searched for and found nothing at, when).
+_auto_searched: dict[int | str, tuple[np.ndarray, float]] = {}
 #: Rigs Auto Configuration has switched to another configuration since a
 #: waypoint was last recorded on them: a linear move from that waypoint can't
 #: cross the switch, so the quick bar says so until the next is recorded.
-_auto_switched: set[str] = set()
-#: rig name -> the timer running a search the interval put off, once it is up.
-_auto_retry: dict[str, object] = {}
+_auto_switched: set[int | str] = set()
+#: rig identity -> the timer running a search the interval put off, once it is up.
+_auto_retry: dict[int | str, object] = {}
 
 
-def forget_auto_search(rig_name: str | None = None) -> None:
+def forget_auto_search(rig=None) -> None:
     """Search again on the next miss: tracking was regained, or a file opened."""
-    if rig_name is None:
+    if rig is None:
         _auto_searched.clear()
         _auto_switched.clear()
         # Their timers went with the file: Blender drops a timer that isn't persistent.
         _auto_retry.clear()
     else:
-        _auto_searched.pop(rig_name, None)
+        _auto_searched.pop(manager.rig_identity(rig), None)
 
 
 def auto_found_nothing(rig) -> bool:
     """Whether Auto Configuration's last search, for where the target is or near it,
     found no configuration that reaches it: the target is out of reach."""
-    return rig.name in _auto_searched
+    return manager.rig_identity(rig) in _auto_searched
 
 
 def switched_since_recorded(rig) -> bool:
     """Whether Auto Configuration has switched ``rig``'s configuration since a
     waypoint was last recorded on it."""
-    return rig.name in _auto_switched
+    return manager.rig_identity(rig) in _auto_switched
 
 
-def forget_switch(rig_name: str) -> None:
+def forget_switch(rig) -> None:
     """A waypoint was recorded: taught in the configuration the arm is in now."""
-    _auto_switched.discard(rig_name)
+    _auto_switched.discard(manager.rig_identity(rig))
 
 
 def _moved_on(last: np.ndarray, goal: np.ndarray) -> bool:
@@ -299,26 +299,25 @@ def _moved_on(last: np.ndarray, goal: np.ndarray) -> bool:
     return _turn_between(last, goal) > AUTO_TURN
 
 
-def _search_later(rig_name: str, delay: float) -> None:
-    """Solve ``rig_name`` live once more after ``delay`` seconds, which searches if
+def _search_later(identity: int | str, delay: float) -> None:
+    """Solve the rig of ``identity`` live once more after ``delay`` seconds, which searches if
     it still misses. One timer per rig: a drag asks on every update."""
-    if rig_name in _auto_retry:
+    if identity in _auto_retry:
         return
 
     def retry():
-        _auto_retry.pop(rig_name, None)
-        rig = bpy.data.objects.get(rig_name)
+        _auto_retry.pop(identity, None)
+        rig = manager.find_rig(identity)
         if (
             not _playing_or_rendering()
             and rig is not None
-            and builder.is_kinema_rig(rig)
             and getattr(rig, "kinema_ik_enabled", False)
             and getattr(rig, "kinema_auto_configuration", False)
         ):
             handlers.solve_rig(rig, force=True, live=True)
         return None
 
-    _auto_retry[rig_name] = retry
+    _auto_retry[identity] = retry
     bpy.app.timers.register(retry, first_interval=max(0.0, delay))
 
 
@@ -339,7 +338,7 @@ def _would_compile(rig, solver) -> bool:
     mode = getattr(rig, "kinema_solver_mode", manager.MODE_PYROKI)
     if mode not in (manager.MODE_PYROKI, manager.MODE_OFF):
         return False
-    return manager.deferred(rig.name) and solver.pyroki(rig, build=False) is None
+    return manager.deferred(rig) and solver.pyroki(rig, build=False) is None
 
 
 def reconfigure(rig, solver) -> bool:
@@ -358,7 +357,7 @@ def reconfigure(rig, solver) -> bool:
     if _would_compile(rig, solver):
         return False
     goal = _np4(rig.pose.bones[solver.ik_bone].matrix)
-    last = _auto_searched.get(rig.name)
+    last = _auto_searched.get(manager.rig_identity(rig))
     now = time.perf_counter()
     if last is not None and not _moved_on(last[0], goal):
         return False
@@ -366,13 +365,13 @@ def reconfigure(rig, solver) -> bool:
         # Moved on, but too soon after the last search. Searched once the interval
         # is up, so a target let go of here is still searched for: nothing else
         # would solve again until it moved.
-        _search_later(rig.name, AUTO_INTERVAL - (now - last[1]))
+        _search_later(manager.rig_identity(rig), AUTO_INTERVAL - (now - last[1]))
         return False
     found = manager.find_solutions(rig, solver, seeds=AUTO_SEEDS)
     if not found:
-        _auto_searched[rig.name] = (goal, now)
+        _auto_searched[manager.rig_identity(rig)] = (goal, now)
         return False
-    forget_auto_search(rig.name)
+    forget_auto_search(rig)
     current = chain.read_configuration(rig, solver.chain)
     held = manager.held_mask(rig, solver.chain)
     index = branches.nearest([s.q for s in found], current, held)
@@ -381,7 +380,7 @@ def reconfigure(rig, solver) -> bool:
     # among them, and the quick bar says which this is.
     _store_solutions(rig, solver, found)
     rig.kinema_active_solution = index
-    _auto_switched.add(rig.name)
+    _auto_switched.add(manager.rig_identity(rig))
     return True
 
 
@@ -441,7 +440,7 @@ class KINEMA_OT_set_ik_tip(KinemaRigOperator):
         ik_name = rig.get(builder.PROP_IK_BONE)
         if self.snap and landing is not None and ik_name and ik_name in rig.pose.bones:
             rig.pose.bones[ik_name].matrix = landing
-        handlers.reset(rig.name)
+        handlers.reset(rig)
         context.view_layer.update()
 
         self.report({"INFO"}, f"IK now targets '{tip_name}'")
@@ -607,7 +606,7 @@ class KINEMA_OT_apply_solution(KinemaRigOperator):
         # The goal has not moved, and PyRoki's rest cost biases toward the seed,
         # so the next live solve stays on the configuration just chosen rather
         # than sliding back to the one it came from.
-        handlers.reset(rig.name)
+        handlers.reset(rig)
         context.view_layer.update()
         self.report({"INFO"}, f"Solution {index + 1} of {len(stored)}")
         return {"FINISHED"}
@@ -775,8 +774,8 @@ class KINEMA_OT_add_swivel(KinemaRigOperator):
         rig[builder.PROP_SWIVEL_WRIST] = wrist
         # Control bones, not joints: the model is unchanged, so the compiled
         # solver stays and only the elbow kernel below is new.
-        manager.forget_chain(rig.name)
-        handlers.reset(rig.name)
+        manager.forget_chain(rig)
+        handlers.reset(rig)
         context.view_layer.update()
 
         # An elbow goal is a different problem for JAX, so it compiles again --
@@ -826,8 +825,8 @@ class KINEMA_OT_remove_swivel(KinemaRigOperator):
             if key in rig:
                 del rig[key]
         # The compiled solver, elbow kernel and all, is still right without it.
-        manager.forget_chain(rig.name)
-        handlers.reset(rig.name)
+        manager.forget_chain(rig)
+        handlers.reset(rig)
         self.report({"INFO"}, "Swivel removed")
         return {"FINISHED"}
 
@@ -1090,7 +1089,7 @@ class KINEMA_OT_bake_ik(KinemaRigOperator):
                 _key_switch_off(rig, self.frame_start, self.frame_end)
                 rig.kinema_ik_enabled = False
             bake.keep = True
-        handlers.reset(rig.name)
+        handlers.reset(rig)
 
         message = f"Baked {len(frames)} frames"
         if failed:
@@ -1545,7 +1544,7 @@ class KINEMA_OT_dismiss_config_change(KinemaRigOperator):
     bl_options = {"INTERNAL"}
 
     def execute(self, context: bpy.types.Context) -> set[str]:
-        forget_switch(active_rig(context).name)
+        forget_switch(active_rig(context))
         return {"FINISHED"}
 
 

@@ -87,13 +87,13 @@ from .velocity import acceleration_limit_of, limit_of
 #: Seconds between looks at whether a dispatched solve has finished.
 POLL = 0.05
 
-#: Rigs being optimised, by name. The panel shows them as busy, and they can't
+#: Rigs being optimised, by identity. The panel shows them as busy, and they can't
 #: be optimised twice at once.
-_running: set[str] = set()
+_running: set[int | str] = set()
 
 
 def optimizing(rig) -> bool:
-    return rig is not None and rig.name in _running
+    return rig is not None and manager.rig_identity(rig) in _running
 
 
 class Refused(Exception):
@@ -113,8 +113,8 @@ class Overlapping(Refused):
 class Job:
     """One Optimize Motion, from reading the job to writing the result."""
 
-    rig_name: str
-    identity: object
+    #: The rig's, which a rename while it solves leaves alone.
+    identity: int | str
     #: The waypoints as they were read, to check they haven't changed since.
     signature: str
     #: The robot as it was read, likewise: see :func:`model_signature`.
@@ -248,7 +248,7 @@ def prepare(context, rig) -> Job:
                 trajectory.padded(count, trajectory.OBSTACLE_BUCKETS),
             )
         optimizer = trajectory.optimizer(
-            manager.rig_identity(rig), rig.name, solver.link_target[0], last - first + 1, shape
+            manager.rig_identity(rig), solver.link_target[0], last - first + 1, shape
         )
     except SolverError as exc:
         raise Refused(str(exc)) from exc
@@ -277,7 +277,6 @@ def prepare(context, rig) -> Job:
     # Last, once nothing can refuse it: a trace isn't kept unless the keys are written.
     before = trace_ops.measure(context, rig, first, last) if rig.kinema_optimize_traces else None
     return Job(
-        rig_name=rig.name,
         identity=manager.rig_identity(rig),
         signature=signature,
         model=model_signature(rig, context.scene),
@@ -772,11 +771,9 @@ def finish(context, job: Job) -> tuple[bool, str, str]:
 
     Returns whether anything was written, and a report: its kind and message.
     """
-    rig = bpy.data.objects.get(job.rig_name)
+    rig = manager.find_rig(job.identity)
     if (
         rig is None
-        or not builder.is_kinema_rig(rig)
-        or manager.rig_identity(rig) != job.identity
         or wp.job_signature(rig) != job.signature
         or model_signature(rig, context.scene) != job.model
         # A strip moved in the NLA editor meanwhile: the job no longer plays as
@@ -945,7 +942,7 @@ class KINEMA_OT_optimize_motion(Operator):
         except Exception as exc:  # noqa: BLE001 - playing the job, as well as a refusal
             self.report({_kind(exc)}, _failure(exc))
             return {"CANCELLED"}
-        _running.add(self._job.rig_name)
+        _running.add(self._job.identity)
         window_manager = context.window_manager
         self._timer = window_manager.event_timer_add(POLL, window=context.window)
         window_manager.modal_handler_add(self)
@@ -1013,7 +1010,7 @@ class KINEMA_OT_optimize_motion(Operator):
         if getattr(self, "_timer", None) is not None:
             context.window_manager.event_timer_remove(self._timer)
             self._timer = None
-        _running.discard(self._job.rig_name)
+        _running.discard(self._job.identity)
         _status(context, None)
         _redraw(context)
 

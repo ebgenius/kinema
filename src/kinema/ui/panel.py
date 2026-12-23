@@ -1520,7 +1520,7 @@ class KINEMA_PT_ik(KinemaPanelBase, Panel):
             info.label(text=solver.pyroki_error[:46], icon="BLANK1")
         from ..solver import manager
 
-        if manager.deferred(rig.name):
+        if manager.deferred(rig):
             info.label(text="PyRoki waits until the edit is done", icon="SORTTIME")
             info.label(text="Solving on NumPy meanwhile", icon="BLANK1")
 
@@ -1540,7 +1540,7 @@ def _offset_zero(rig) -> str:
 def manager_state(rig):
     from ..solver import manager
 
-    return manager._cache.get(rig.name)
+    return manager._cache.get(manager.rig_identity(rig))
 
 
 def _chain_dof(rig) -> int:
@@ -1666,7 +1666,7 @@ def _on_ik_tip_changed(rig, context) -> None:
     """Forget the cached goal so the next update re-solves the new chain."""
     from .. import handlers
 
-    handlers.reset(rig.name)
+    handlers.reset(rig)
 
 
 def _on_elbow_strength_changed(rig, context) -> None:
@@ -1679,7 +1679,7 @@ def _on_elbow_strength_changed(rig, context) -> None:
     """
     from .. import handlers
 
-    handlers.reset(rig.name)
+    handlers.reset(rig)
     rig.update_tag()
 
 
@@ -1688,7 +1688,7 @@ def _on_ik_hold_changed(pose_bone, context) -> None:
     from .. import handlers
 
     rig = pose_bone.id_data
-    handlers.reset(rig.name)
+    handlers.reset(rig)
     rig.update_tag()
 
 

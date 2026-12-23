@@ -117,7 +117,10 @@ def _goal_on_tool(builder, rig) -> float:
 
 
 def _compiled(manager, rig):
-    return [entry[0] for entry in manager._pyroki_cache.values() if entry[2] == rig.name]
+    return [
+        entry[0] for key, entry in manager._pyroki_cache.items()
+        if key[0] == manager.rig_identity(rig)
+    ]
 
 
 def _no_builds(monkeypatch, manager):
@@ -160,7 +163,7 @@ class TestChangingTheTcp:
         parent = arm6.kinema_tcp_parent
         arm6.kinema_tcp_offset = tuple(np.add(arm6.kinema_tcp_offset, (0.0, 0.02, 0.05)))
         assert "FINISHED" in bpy.ops.kinema.set_tcp(bone=parent)
-        assert not manager.deferred(arm6.name), "nothing to wait for"
+        assert not manager.deferred(arm6), "nothing to wait for"
         bpy.context.view_layer.update()
         handlers.solve_rig(arm6, force=True)
         assert manager.get_solver(arm6).pyroki_error is None
@@ -186,7 +189,7 @@ class TestChangingTheTcp:
         joints = _joints(builder, arm6)
 
         assert "FINISHED" in bpy.ops.kinema.set_tcp(bone="joint5")
-        assert manager.deferred(arm6.name)
+        assert manager.deferred(arm6)
         assert _goal_on_tool(builder, arm6) < 1e-6
         np.testing.assert_allclose(_joints(builder, arm6), joints, atol=1e-6)
         assert not _compiled(manager, arm6), "live IK compiled nothing"
@@ -194,7 +197,7 @@ class TestChangingTheTcp:
         # Not live: a bake's solve, which must not quietly run on NumPy.
         handlers.solve_rig(arm6, force=True)
         assert _compiled(manager, arm6), "PyRoki was built for it"
-        assert not manager.deferred(arm6.name), "and there is nothing left to wait for"
+        assert not manager.deferred(arm6), "and there is nothing left to wait for"
         assert manager.get_solver(arm6).last_result.summary.startswith("PyRoki")
 
     def test_a_tcp_that_moves_the_chain_still_rebuilds_it(self, arm6, builder, manager):
@@ -241,8 +244,8 @@ class TestChangingTheTcp:
         self._without_a_link_frame(builder, arm6, "joint5")
         with pytest.raises(RuntimeError, match="records no link frame"):
             bpy.ops.kinema.set_tcp(bone="joint5")
-        assert not manager.deferred(arm6.name)
-        assert arm6.name not in deferral._waiting
+        assert not manager.deferred(arm6)
+        assert manager.rig_identity(arm6) not in deferral._waiting
 
     def test_a_cancel_keeps_a_wait_an_earlier_edit_started(
         self, arm6, builder, manager, addon
@@ -256,8 +259,8 @@ class TestChangingTheTcp:
         self._without_a_link_frame(builder, arm6, "joint5")
         with pytest.raises(RuntimeError, match="records no link frame"):
             bpy.ops.kinema.set_tcp(bone="joint5")
-        assert manager.deferred(arm6.name)
-        assert arm6.name in deferral._waiting
+        assert manager.deferred(arm6)
+        assert manager.rig_identity(arm6) in deferral._waiting
 
 
 class TestEditTcp:
@@ -367,11 +370,11 @@ class TestEditTcp:
         arm6.kinema_solver_mode = "NUMPY"
         bpy.ops.kinema.add_ik()
         joints = _joints(builder, arm6)
-        assert not manager.deferred(arm6.name)
+        assert not manager.deferred(arm6)
         assert "FINISHED" in bpy.ops.kinema.edit_tcp(
             parent=arm6.kinema_tcp_parent, source="OFFSET", offset=(0.0, 0.0, 0.2),
         )
-        assert manager.deferred(arm6.name)
+        assert manager.deferred(arm6)
         np.testing.assert_allclose(_joints(builder, arm6), joints, atol=1e-6)
         assert _goal_on_tool(builder, arm6) < 1e-6
 
