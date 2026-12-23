@@ -298,6 +298,16 @@ class TestInheritedDefaults:
         assert np.allclose(joints["alone"].axis, [1, 0, 0])
         assert joints["alone"].lower is None
 
+    def test_a_floating_base_can_inherit_its_type(self, tmp_path):
+        model = mjcf.model_from_mjcf(_write(tmp_path, """
+            <mujoco><default><default class="floating"><joint type="free"/></default></default>
+            <worldbody><body name="base" childclass="floating"><joint/><geom size="0.1"/>
+              <body name="leg"><joint name="hip" type="hinge"/><geom size="0.1"/></body>
+            </body></worldbody></mujoco>"""))
+        assert [joint.name for joint in model.actuated_joints] == ["hip"]
+        base = next(joint for joint in model.joints if joint.child_link == "base")
+        assert base.joint_type == "fixed"
+
     def test_main_names_the_root_class(self, joints):
         assert joints["roll"].joint_type == "revolute"
         assert np.allclose(joints["roll"].axis, [1, 0, 0])

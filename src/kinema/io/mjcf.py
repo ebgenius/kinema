@@ -166,9 +166,10 @@ def _attributes(element, defaults: Defaults, kind: str, classes: dict) -> dict:
     return _inherit(source.get(kind, {}), element.attrib)
 
 
-def _is_free(element: ElementTree.Element) -> bool:
-    """True for a floating-base joint, in either of MJCF's two spellings."""
-    return element.tag == "freejoint" or element.get("type", "hinge") == "free"
+def _is_free(tag: str, attributes: dict) -> bool:
+    """True for a floating-base joint, in either of MJCF's two spellings. Its type
+    can be inherited, so ``attributes`` are the joint's with its defaults."""
+    return tag == "freejoint" or attributes.get("type", "hinge") == "free"
 
 
 def _floats(text: str | None, count: int, default) -> np.ndarray:
@@ -309,6 +310,7 @@ def _visual_for(attributes, compiler, meshes, offset: np.ndarray) -> VisualSpec 
     size = _floats(attributes.get("size"), 3, (0.01, 0.01, 0.01))
     if attributes.get("fromto") and geom_type in ("box", "capsule", "cylinder"):
         # The two ends of its Z, in place of a pos, an orientation and a length.
+        # MuJoCo's +Z runs from the second to the first.
         ends = _floats(attributes["fromto"], 6, np.zeros(6))
         along = ends[:3] - ends[3:]
         frame = np.eye(4)
@@ -370,18 +372,18 @@ class _Builder:
         body_name = body.get("name") or self.unique("body")
         body_frame = _frame_of(body.attrib, self.compiler)
 
-        joint_elements = [
-            element
+        found = [
+            (element.tag, _attributes(element, defaults, "joint", self.classes))
             for element in body.findall("joint") + body.findall("freejoint")
-            if not _is_free(element)
         ]
+        joints = [attributes for tag, attributes in found if not _is_free(tag, attributes)]
         # A body with no joints is welded to its parent. So is a floating base:
         # a <freejoint> means the robot is not attached to the world, which
         # every legged MJCF model uses, and in Blender that is exactly what the
         # Root bone already is -- a freely movable control. Expanding it into
         # six IK joints instead would hand an animator a control they would only
         # ever want to move by hand.
-        if not joint_elements:
+        if not joints:
             self.links[body_name] = LinkSpec(name=body_name)
             self.joints.append(
                 JointSpec(
@@ -408,11 +410,10 @@ class _Builder:
         # whose joints have p = 0 and badly wrong on those that do not.
         current_parent = parent_link
         accumulated = body_frame
-        last = len(joint_elements) - 1
+        last = len(joints) - 1
         last_pivot = np.eye(4)
 
-        for index, element in enumerate(joint_elements):
-            joint_attributes = _attributes(element, defaults, "joint", self.classes)
+        for index, joint_attributes in enumerate(joints):
             joint_type = joint_attributes.get("type", "hinge")
             if joint_type not in _JOINT_TYPES:
                 # "ball" is the realistic remainder: a 3-DoF spherical joint
