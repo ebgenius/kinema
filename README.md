@@ -242,10 +242,11 @@ regeneration, change those frames in the Motions list or retime the motion's NLA
 
 **Teach Waypoint** beside **Key All** in **Joints (FK)** records the current pose.
 You can key all joints at the same time and add a Joint motion from the previous
-recording to this frame. At a frame that identifies one motion endpoint, choose
-**Update** to change that waypoint everywhere it is used. **Key All** only keys
-the joints. Live IK can override those keys during playback. Turn it off for FK
-playback or key the IK target too.
+recording to this frame. If you moved the previous motion's NLA strip, the new
+motion starts where that strip now ends. At a frame that identifies one motion
+endpoint, choose **Update** to change that waypoint everywhere it is used.
+**Key All** only keys the joints. Live IK can override those keys during
+playback. Turn it off for FK playback or key the IK target too.
 
 **Waypoints from Selected Keys** lets you block first and decide later. Select
 joint keys in the Dope Sheet or Graph Editor, then preview the scene frames in
@@ -260,10 +261,12 @@ values. Joints without active curves keep their current values. Enforced joint
 limits apply to both, and mimic joints follow the sampled pose. The preview
 flags poses adjusted by limits. If a partially enabled limit changes an actuated
 joint, set its influence to zero or one before importing. Mimic joints follow
-their current limit settings, including partial influence. Captures use the current
-tool and robot base and ignore Live IK and NLA mixing. To sample a moved
-or scaled strip, enter NLA Tweak Mode on a single forward clip without repeats
-or animated time. Move fractional scene times to whole frames first.
+their current limit settings, including partial influence. When a mimic reads a
+joint's turns directly, the waypoint keeps those turns so the follower reaches
+the same pose. Captures use the current tool and robot base and ignore Live IK
+and NLA mixing. To sample a moved or scaled strip, enter NLA Tweak Mode on a
+single forward clip without repeats or animated time. Move fractional scene
+times to whole frames first.
 
 Each distinct selected frame gives you one waypoint, even when a pose repeats.
 More than 20 frames need a second confirmation. Choose Joint motions to keep the

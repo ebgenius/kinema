@@ -856,6 +856,16 @@ class Retimed:
         return getattr(self._motion, name)
 
 
+def recorded_frame(rig, retimes) -> int:
+    """Where recording continues, including a strip move still pending in the NLA."""
+    frame = rig.kinema_last_recorded_frame
+    # A job can return to the same waypoint. Only follow the recorded arrival.
+    for motion, frames, _ in retimes:
+        if motion.end == rig.kinema_last_recorded and motion.frame_end == frame:
+            return frames[1]
+    return frame
+
+
 def retime(rig, retimes) -> None:
     """Write what :func:`catch_up` found into the Motions list.
 
@@ -877,6 +887,8 @@ def retime(rig, retimes) -> None:
             frames = (motion.frame_start, motion.frame_end)
             if (motion.name, frames) in laid or (as_generated and frames in shown):
                 motion.laid_frames = motion.synced_frames = frames
+    if retimes and rig.kinema_last_recorded:
+        rig.kinema_last_recorded_frame = recorded_frame(rig, retimes)
     for motion, frames, shown in retimes:
         motion.frame_start, motion.frame_end = frames
         motion.synced_frames = frames

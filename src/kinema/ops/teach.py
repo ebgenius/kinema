@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import math
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import bpy
 from bpy.props import BoolProperty, StringProperty
 
 from ..rig import builder
-from ..solver.chain import clamp_angle
+from ..solver.chain import clamp_angle, mimic_rules
 from ..ui.panel import active_rig
 from . import ik, pose, references, strips
 from . import waypoints as wp
@@ -48,11 +49,12 @@ def _timeline(rig):
         previous = max(rig.kinema_waypoints, key=lambda p: p.frame, default=None)
         return motions, previous, previous.frame if previous else 0
     by_uid = {p.uid: p for p in rig.kinema_waypoints if p.uid}
+    played, retimes = wp._as_played(rig)
     motions = [
         _Move(m.name, m.frame_start, m.frame_end, by_uid.get(m.start), by_uid.get(m.end))
-        for m in wp._as_played(rig)[0]
+        for m in played
     ]
-    return motions, by_uid.get(rig.kinema_last_recorded), rig.kinema_last_recorded_frame
+    return motions, by_uid.get(rig.kinema_last_recorded), strips.recorded_frame(rig, retimes)
 
 
 def _conflict(motions, first, last, previous=None):
@@ -258,21 +260,33 @@ class Selection:
     limited: int
 
 
-def _limited(bone, value):
+def _limited(bone, value, *, preserve_turn):
     """Apply the active Y limit without writing the sampled channel back."""
     low, high, influence = pose.joint_stop(bone)
     if not influence or not math.isfinite(value):
         return value
     if bone.bone.get(builder.PROP_JOINT_TYPE) != "prismatic":
         held = clamp_angle(value, low, high)
-        # Use the equivalent turn inside a bounded range, including at a stop.
-        if 0 < high - low < math.tau and not low <= held <= high:
+        # A channel-driven mimic can distinguish equivalent turns. Keep the
+        # winding clamp_angle chose, even when the nearest stop is a turn away.
+        if not preserve_turn and 0 < high - low < math.tau and not low <= held <= high:
             held -= math.tau * round((held - (low + high) / 2) / math.tau)
     else:
         held = min(max(value, low), high)
     if held != value and influence != 1:
         raise ValueError(f"Set the joint limit influence on '{bone.name}' to zero or one")
     return held
+
+
+def _mimic_held(values, rules):
+    """Whether any follower hits a limit along its chain from a sampled joint."""
+    for index, steps in rules:
+        value = values[index]
+        for step in steps:
+            if step.holds(value):
+                return True
+            value = step(value)
+    return False
 
 
 def _selection(rig, context=None):
@@ -293,6 +307,17 @@ def _selection(rig, context=None):
     if not sources:
         raise ValueError("Show joint curves for this robot and select keys to import")
     current = pose.joint_values(rig)
+    steps_to = mimic_rules(rig, pose_limits=pose.joint_stop)
+    indices = {b.name: i for i, b in enumerate(bones)}
+    rules = []
+    preserve = set()
+    for follower in builder.mimic_bones(rig):
+        leader, steps = steps_to(follower.bone)
+        if leader not in indices or not steps:
+            continue
+        rules.append((indices[leader], steps))
+        if not steps[0].wraps:
+            preserve.add(leader)
     # Evaluate in Action time. Only the motion intervals are in scene time.
     samples = []
     limited = 0
@@ -301,8 +326,11 @@ def _selection(rig, context=None):
             fc.evaluate(t) if fc is not None else value
             for fc, value in zip(curves, current, strict=True)
         )
-        values = tuple(_limited(b, v) for b, v in zip(bones, raw, strict=True))
-        limited += values != raw
+        values = tuple(
+            _limited(b, v, preserve_turn=b.name in preserve)
+            for b, v in zip(bones, raw, strict=True)
+        )
+        limited += values != raw or _mimic_held(values, rules)
         samples.append((frame, values))
     points = tuple(_captures(rig, samples))
     conflict = ""
@@ -345,23 +373,40 @@ def _import_selection(rig, selection, connect):
                 wp.new_motion(rig, points[i], points[i + 1], a.frame, b.frame, blend=0)
             rig.kinema_last_recorded = points[-1].uid
             rig.kinema_last_recorded_frame = selection.points[-1].frame
-    except Exception:
+    except Exception as failure:
+        errors = []
+
+        @contextmanager
+        def restore_one():
+            # One missing or unwritable item must not prevent restoring the others.
+            try:
+                yield
+            except Exception as exc:
+                errors.append(str(exc))
+
         # A writer may have appended its row before raising. Remove even motions
         # whose endpoints were never set, then let delete_waypoint unlink markers.
-        while len(motions) > motion_count:
-            motions.remove(len(motions) - 1)
-        while len(points) > first:
-            wp.delete_waypoint(rig, len(points) - 1)
+        for i in reversed(range(motion_count, len(motions))):
+            with restore_one():
+                motions.remove(i)
+        for i in reversed(range(first, len(points))):
+            with restore_one():
+                wp.delete_waypoint(rig, i)
         for i, (uid, name, label) in enumerate(legacy):
-            points[i].uid = uid
-            if points[i].name != name:
+            with restore_one():
+                points[i].uid = uid
+                if points[i].name == name:
+                    continue
                 # RNA assignment would uniquify a legacy duplicate again.
                 points[i]["name"] = name
-                if label is not None:
-                    marker = points[i].marker
+                marker = points[i].marker
+                if label is not None and marker is not None:
                     marker.name, marker[wp.PROP_WAYPOINT] = label
         for prop, value in saved.items():
-            setattr(rig, prop, value)
+            with restore_one():
+                setattr(rig, prop, value)
+        if errors:
+            raise RuntimeError(f"{failure}. Rollback also reported {errors[0]}") from failure
         raise
 
 

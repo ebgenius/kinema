@@ -1,6 +1,7 @@
 """Teaching FK poses now and from an Action without changing its playback (#226)."""
 
 import importlib
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -393,6 +394,39 @@ def test_failure_during_motion_creation_rolls_back(teach, arm6, api, monkeypatch
     assert snapshot() == before
 
 
+@pytest.mark.parametrize("failure", ["marker gone", "cleanup error"])
+def test_legacy_rollback_keeps_the_original_error(teach, arm6, api, monkeypatch, failure):
+    import bpy
+
+    _block(teach, arm6)
+    _legacy(api, arm6)
+    arm6.kinema_waypoints[1]["name"] = "a"
+    arm6.kinema_waypoints[0].frame = -20
+    arm6.kinema_waypoints[1].frame = -1
+
+    def fail(*args, **kwargs):
+        if failure == "marker gone":
+            bpy.data.objects.remove(arm6.kinema_waypoints[0].marker, do_unlink=True)
+        raise RuntimeError("motion failed")
+
+    original = teach.wp.delete_waypoint
+
+    def delete(rig, index):
+        original(rig, index)
+        if index == 2:
+            raise RuntimeError("cleanup failed")
+
+    monkeypatch.setattr(teach.wp, "new_motion", fail)
+    if failure == "cleanup error":
+        monkeypatch.setattr(teach.wp, "delete_waypoint", delete)
+    with pytest.raises(RuntimeError, match="motion failed") as err:
+        bpy.ops.kinema.waypoints_from_selected_keys(connect=True)
+    assert ("cleanup failed" in str(err.value)) == (failure == "cleanup error")
+    assert not arm6.kinema_job_version and not arm6.kinema_last_recorded
+    assert len(arm6.kinema_waypoints) == 2 and not arm6.kinema_motions
+    assert [(p.name, p.uid) for p in arm6.kinema_waypoints] == [("a", ""), ("a", "")]
+
+
 def test_mimic_follows_the_sampled_shoulder(teach, fixture_dir, clean_scene):
     import bpy
 
@@ -565,6 +599,10 @@ def test_mimic_uses_edited_stop(teach, fixture_dir, clean_scene, influence, mute
     bpy.ops.kinema.waypoints_from_selected_keys()
     assert _snapshot(teach, rig) == before
     assert tuple(rig.kinema_waypoints[1].pose) == pytest.approx(expected, abs=1e-5)
+    assert teach._selection(rig).limited == int(bool(influence) and not muted)
+    # Hold the actuated slide on the same frame as the mimic. Count that pose once.
+    _curves(teach, rig)[2].keyframe_points[-1].co.y = 0.8
+    assert teach._selection(rig).limited == 1
 
 
 def test_joint_selection_scopes_frames_without_an_editor(teach, arm6):
@@ -603,3 +641,66 @@ def test_different_editor_filters_require_an_explicit_source(teach, arm6):
             assert len(teach._selection(arm6, ctx).sources) == len(bones)
     finally:
         graph.type, sheet.type = "PROPERTIES", "OUTLINER"
+
+
+@pytest.mark.parametrize("angle, held", [(-3.0, -3.0), (-2.0, 4.0 - 2 * math.pi), (-0.4, 0.0)])
+def test_channel_driven_mimic_keeps_leader_winding(
+    teach, fixture_dir, clean_scene, tmp_path, angle, held
+):
+    import bpy
+
+    # As in palletizer_mimic, but a wide leader makes Blender read its channel
+    # and the half-speed follower distinguishes turns of that channel.
+    xml = (fixture_dir / "palletizer_mimic.urdf").read_text(encoding="utf-8")
+    xml = xml.replace('lower="-1.5" upper="1.5"', 'lower="0" upper="4"', 1)
+    xml = xml.replace('lower="-1.5" upper="1.5"', 'lower="-10" upper="10"')
+    xml = xml.replace('multiplier="-1.0"', 'multiplier="0.5"')
+    path = tmp_path / "wide.urdf"
+    path.write_text(xml, encoding="utf-8")
+    bpy.ops.kinema.build_robot(filepath=str(path), enforce_limits=True)
+    rig = bpy.context.active_object
+    scene = bpy.context.scene
+    scene.frame_set(21)
+    teach.pose.apply_joint_values(rig, [0.2, angle, 0.1, 0.3])
+    bpy.ops.kinema.key_joints()
+    scene.frame_set(21)
+    follower, = teach.builder.mimic_bones(rig)
+    assert follower.rotation_euler.y == pytest.approx(held * 0.5, abs=1e-5)
+    expected = teach.wp._flatten(teach.wp._tool_matrix(rig))
+    before = _snapshot(teach, rig)
+    assert "FINISHED" in bpy.ops.kinema.waypoints_from_selected_keys()
+    assert before == _snapshot(teach, rig)
+    point = rig.kinema_waypoints[0]
+    assert point.q[1] == pytest.approx(held, abs=1e-5)
+    assert tuple(point.pose) == pytest.approx(expected, abs=1e-5)
+    assert teach.wp._flatten(point.marker.matrix_basis) == pytest.approx(expected, abs=1e-5)
+    assert "FINISHED" in bpy.ops.kinema.goto_waypoint(index=0)
+    assert teach.wp._flatten(teach.wp._tool_matrix(rig)) == pytest.approx(expected, abs=1e-5)
+
+
+@pytest.mark.parametrize("update", [False, True])
+@pytest.mark.parametrize("singular", [False, True])
+def test_legacy_refusal_does_not_convert(teach, arm6, api, update, singular):
+    import bpy
+
+    _legacy(api, arm6)
+    bpy.context.scene.frame_set(21)
+    arm6.kinema_active_waypoint = 1
+    marker = arm6.kinema_waypoints[1].marker
+    if singular:
+        fixture = bpy.data.objects.new("fixture", None)
+        bpy.context.scene.collection.objects.link(fixture)
+        fixture.scale.x = 0
+        marker.parent = fixture
+        error = "scaled to nothing"
+    else:
+        marker.parent_type = "BONE"
+        marker.parent_bone = teach.builder.joint_bones(arm6)[2].name
+        error = "parented to the robot's bone"
+    with pytest.raises(RuntimeError, match=error):
+        bpy.ops.kinema.teach_waypoint(key=True, update=update)
+    assert not arm6.kinema_motions and not arm6.kinema_job_version
+    assert not arm6.kinema_last_recorded and arm6.kinema_last_recorded_frame == 0
+    assert [p.uid for p in arm6.kinema_waypoints] == ["", ""]
+    assert all(p.pose_space is None for p in arm6.kinema_waypoints)
+    assert not arm6.animation_data or not arm6.animation_data.action

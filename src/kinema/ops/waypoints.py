@@ -644,6 +644,25 @@ def _record(rig, waypoint, reference=None, values=None) -> str | None:
     return None
 
 
+def _record_refusal(rig, waypoint):
+    """Check the selected marker and its frame before converting a legacy job."""
+    if waypoint is None:
+        return None
+    refused = refusal(rig, waypoint)
+    if refused is not None:
+        return refused
+    # Sync returns a marker whose parent was cleared to the robot's base.
+    if waypoint.marker is not None and waypoint.marker.parent is None:
+        return None
+    reference = references.reference_of(rig, waypoint)
+    if reference is not None:
+        try:
+            references.in_rig(rig, reference).inverted()
+        except ValueError:
+            return f"'{reference.name}' is scaled to nothing, so nothing can be relative to it"
+    return None
+
+
 class KINEMA_OT_add_waypoint(KinemaWaypointOperator):
     bl_idname = "kinema.add_waypoint"
     bl_label = "Record Waypoint"
@@ -670,15 +689,18 @@ class KINEMA_OT_add_waypoint(KinemaWaypointOperator):
             self.report({"ERROR"}, "This rig has no joints to record")
             return {"CANCELLED"}
 
-        convert_saved_before_motions(rig)
         context.view_layer.update()
         # Taught relative to what the highlighted waypoint is: a job taught on
         # a workpiece stays on it, one point after another.
         highlighted = _waypoint_at(rig, -1)
-        refused = refusal(rig, highlighted) if highlighted is not None else None
+        refused = _record_refusal(rig, highlighted)
         if refused is not None:
             self.report({"ERROR"}, refused)
             return {"CANCELLED"}
+        convert_saved_before_motions(rig)
+        first = rig.kinema_last_recorded_frame
+        if self.motion and rig.kinema_last_recorded:
+            first = strips.recorded_frame(rig, strips.catch_up(rig)[1])
         if highlighted is not None and rig.library is None:
             # Its marker parented or cleared by hand since: what it is now.
             references.sync(rig, highlighted)
@@ -694,12 +716,10 @@ class KINEMA_OT_add_waypoint(KinemaWaypointOperator):
         message = f"Recorded '{waypoint.name}'"
         if reference is not None:
             message += f" relative to '{reference.name}'"
-        if self.motion and previous is not None and frame > rig.kinema_last_recorded_frame:
+        if self.motion and previous is not None and frame > first:
             # Joint by default: it is the move that always works. Linear is a
             # deliberate choice about a tool path, so it should be one.
-            motion = new_motion(
-                rig, previous, waypoint, rig.kinema_last_recorded_frame, frame
-            )
+            motion = new_motion(rig, previous, waypoint, first, frame)
             message += (
                 f", with a motion from '{previous.name}' over frames "
                 f"{motion.frame_start}-{frame}"
@@ -718,17 +738,17 @@ class KINEMA_OT_update_waypoint(KinemaWaypointOperator):
 
     def execute(self, context: bpy.types.Context) -> set[str]:
         rig = active_rig(context)
-        convert_saved_before_motions(rig)
         waypoint = _waypoint_at(rig, self.index)
         if waypoint is None:
             self.report({"ERROR"}, "No waypoint to update")
             return {"CANCELLED"}
 
         context.view_layer.update()
-        refused = refusal(rig, waypoint)
+        refused = _record_refusal(rig, waypoint)
         if refused is not None:
             self.report({"ERROR"}, refused)
             return {"CANCELLED"}
+        convert_saved_before_motions(rig)
         references.sync(rig, waypoint)
         reference = references.reference_of(rig, waypoint)
         error = _record(rig, waypoint, reference)
