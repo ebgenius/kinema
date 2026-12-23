@@ -210,3 +210,169 @@ class TestEffort:
 
     def test_no_range_is_no_effort(self, tmp_path):
         assert self._joint(tmp_path, "").effort is None
+
+
+#: Every way a value is inherited, as MuJoCo Menagerie's models write them.
+INHERITED = """
+<mujoco model="inherited">
+  <compiler angle="degree"/>
+  <default>
+    <joint axis="1 0 0"/>
+    <geom type="capsule" size="0.02 0.1"/>
+    <default class="arm">
+      <joint axis="0 1 0" range="-100 100"/>
+      <default class="elbow"><joint range="-30 150" pos="0.05 0 0"/></default>
+      <default class="hull"><geom type="box" size="0.01 0.02 0.03" group="3"/></default>
+    </default>
+    <default class="wrist"><joint axis="0 0 1" type="slide" range="-0.2 0.2"/></default>
+  </default>
+  <worldbody>
+    <body name="base" childclass="arm">
+      <joint name="shoulder"/>
+      <geom size="0.05"/>
+      <body name="upper" pos="0 0 0.3" euler="0 20 10">
+        <joint name="elbow" class="elbow"/>
+        <geom class="hull" pos="0 0 0.1" zaxis="1 1 0"/>
+        <body name="fore" pos="0.3 0 0" childclass="wrist">
+          <joint name="slide"/>
+          <geom fromto="0 0 0 0.1 0.2 -0.3" size="0.015"/>
+          <body name="hand" pos="0 0 0.1" xyaxes="0 1 0 -1 0.5 0">
+            <joint name="lift"/>
+            <joint name="roll" class="main"/>
+            <geom type="box" size="0.04" fromto="0 0 0 0.1 0.2 0.1"/>
+          </body>
+        </body>
+      </body>
+    </body>
+    <body name="other"><joint name="alone"/><geom size="0.03"/></body>
+  </worldbody>
+</mujoco>
+"""
+
+
+def _write(tmp_path, text):
+    path = tmp_path / "model.xml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _primitives(link):
+    """Each primitive as MuJoCo sizes it, with its placement."""
+    for visual in link.visuals + link.collisions:
+        kind, values = visual.primitive
+        if kind == "box":
+            size = [side / 2 for side in values["size"]]
+        else:
+            size = [values["radius"], values["length"] / 2]
+        yield size, visual.origin
+
+
+class TestInheritedDefaults:
+    """A ``<default>`` class reaches elements through ``class``, ``childclass`` and
+    the class it is nested in (#241)."""
+
+    @pytest.fixture
+    def model(self, tmp_path):
+        return mjcf.model_from_mjcf(_write(tmp_path, INHERITED))
+
+    @pytest.fixture
+    def joints(self, model):
+        return {joint.name: joint for joint in model.actuated_joints}
+
+    def test_a_childclass_reaches_the_joints_in_its_body(self, joints):
+        assert np.allclose(joints["shoulder"].axis, [0, 1, 0])
+        assert np.degrees(joints["shoulder"].upper) == pytest.approx(100)
+
+    def test_a_nested_class_is_found_and_inherits(self, joints):
+        assert np.allclose(joints["elbow"].axis, [0, 1, 0])
+        assert np.degrees([joints["elbow"].lower, joints["elbow"].upper]) == pytest.approx(
+            [-30, 150]
+        )
+
+    def test_the_nearest_childclass_wins_and_passes_down(self, joints):
+        for name in ("slide", "lift"):
+            assert joints[name].joint_type == "prismatic"
+            assert joints[name].upper == pytest.approx(0.2)
+
+    def test_a_childclass_stops_at_its_body(self, joints):
+        assert np.allclose(joints["alone"].axis, [1, 0, 0])
+        assert joints["alone"].lower is None
+
+    def test_main_names_the_root_class(self, joints):
+        assert joints["roll"].joint_type == "revolute"
+        assert np.allclose(joints["roll"].axis, [1, 0, 0])
+
+    def test_a_nested_class_can_mark_a_collision(self, model):
+        assert len(model.links["upper"].collisions) == 1
+        assert not model.links["upper"].visuals
+
+    def test_everything_agrees_with_mujoco_off_the_rest_pose(self, model, tmp_path):
+        mujoco = pytest.importorskip("mujoco")
+        truth = mujoco.MjModel.from_xml_path(str(_write(tmp_path, INHERITED)))
+        data = mujoco.MjData(truth)
+        data.qpos[:] = [0.4, -0.3, 0.1, -0.15, 0.7, 0.5]
+        mujoco.mj_kinematics(truth, data)
+
+        placed, by_parent = {model.root_link: np.eye(4)}, model.joints_by_parent()
+        waiting = [model.root_link]
+        while waiting:
+            for joint in by_parent.get(parent := waiting.pop(), ()):
+                move = np.eye(4)
+                if joint.is_actuated:
+                    index = truth.joint(joint.name).id
+                    value = data.qpos[index]
+                    if joint.joint_type == "prismatic":
+                        move[:3, 3] = joint.axis * value
+                    else:
+                        move[:3, :3] = mjcf._axis_angle_to_matrix(joint.axis, value)
+                    assert bool(truth.jnt_limited[index]) == (joint.lower is not None)
+                    if joint.lower is not None:
+                        assert np.allclose(truth.jnt_range[index], [joint.lower, joint.upper])
+                placed[joint.child_link] = placed[parent] @ joint.origin @ move
+                waiting.append(joint.child_link)
+
+        for index in range(1, truth.nbody):
+            body = truth.body(index)
+            assert np.allclose(placed[body.name][:3, 3], data.xpos[index])
+            assert np.allclose(placed[body.name][:3, :3], data.xmat[index].reshape(3, 3))
+            ((size, origin),) = _primitives(model.links[body.name])
+            geom = body.geomadr[0]
+            turn = np.zeros(9)
+            mujoco.mju_quat2Mat(turn, truth.geom_quat[geom])
+            assert np.allclose(size, truth.geom_size[geom][: len(size)])
+            assert np.allclose(origin[:3, 3], truth.geom_pos[geom])
+            assert np.allclose(origin[:3, :3], turn.reshape(3, 3), atol=1e-6)
+
+    @pytest.mark.parametrize(
+        ("inherited", "own"),
+        [
+            ('quat="1 0 0 1"', 'euler="30 0 0"'),
+            ('euler="30 0 0"', 'quat="1 0 0 1"'),
+            ('euler="30 0 0"', 'zaxis="1 0 0"'),
+            ('zaxis="1 0 0"', 'axisangle="0 1 1 40"'),
+            ("", 'size="0.5"'),
+        ],
+    )
+    def test_an_attribute_over_an_inherited_one_reads_as_mujoco(self, tmp_path, inherited, own):
+        mujoco = pytest.importorskip("mujoco")
+        path = _write(tmp_path, f"""
+            <mujoco><default><geom type="box" size="0.1 0.2 0.3" {inherited}/></default>
+            <worldbody><body name="a"><geom {own}/></body></worldbody></mujoco>""")
+        truth = mujoco.MjModel.from_xml_path(str(path))
+        ((size, origin),) = _primitives(mjcf.model_from_mjcf(path).links["a"])
+        turn = np.zeros(9)
+        mujoco.mju_quat2Mat(turn, truth.geom_quat[0])
+        assert np.allclose(size, truth.geom_size[0])
+        assert np.allclose(origin[:3, :3], turn.reshape(3, 3), atol=1e-6)
+
+    @pytest.mark.parametrize(
+        ("attributes", "scale"),
+        [("", 0.5), ('class="small"', 0.001), ('class="small" scale="2 2 2"', 2.0)],
+    )
+    def test_a_mesh_inherits_its_scale(self, tmp_path, attributes, scale):
+        model = mjcf.model_from_mjcf(_write(tmp_path, f"""
+            <mujoco><default><mesh scale="0.5 0.5 0.5"/><default class="set">
+              <default class="small"><mesh scale="0.001 0.001 0.001"/></default></default>
+            </default><asset><mesh name="m" file="m.stl" {attributes}/></asset>
+            <worldbody><body name="a"><geom type="mesh" mesh="m"/></body></worldbody></mujoco>"""))
+        assert np.allclose(model.links["a"].visuals[0].scale, scale)

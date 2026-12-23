@@ -395,6 +395,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **MJCF robots import with the joint axes, limits and mesh scales they inherit** (#241).
+  Values set through a body's `childclass`, a nested `<default>` class or a mesh's class
+  were ignored: a UR5e had four of its six axes wrong and no limits. Collision shapes
+  marked by such a class were shown as visuals. Capsules, cylinders and boxes given by
+  `fromto`, and `xyaxes` orientations, are read too. Import an affected robot again to
+  correct it.
+
 - **Motion Check** flags outdated results after joint or IK curve edits, NLA
   playback changes and frame rate changes (#225). **Check Again** measures the
   edited animation and keeps Generate Motion's hand-edit warning intact.
