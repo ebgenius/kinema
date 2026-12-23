@@ -553,6 +553,26 @@ def chain_from_rig(armature_object, tip_bone_name: str) -> Chain | None:
     return chain
 
 
+def same_chain(a: Chain, b: Chain) -> bool:
+    """Whether two chains describe the same mechanism, wherever each one's held
+    mimics stand (:func:`refresh_held_mimics`)."""
+    def mimic(m: MimicLink) -> tuple:
+        return m.after, m.is_revolute, m.leader, m.steps, m.bone
+
+    return (
+        a.bone_names == b.bone_names
+        and all(
+            np.array_equal(getattr(a, name), getattr(b, name))
+            for name in ("is_revolute", "rest_relative", "tool_offset", "lower", "upper", "limited")
+        )
+        and [mimic(m) for m in a.mimics] == [mimic(m) for m in b.mimics]
+        and all(
+            np.array_equal(m.rest_relative, n.rest_relative)
+            for m, n in zip(a.mimics, b.mimics, strict=True)
+        )
+    )
+
+
 def displayed_value(pose_bone, revolute: bool) -> float:
     """Where a joint bone stands as the rig shows it: its evaluated matrix against
     its rest under its evaluated parent, constraints and drivers and all."""

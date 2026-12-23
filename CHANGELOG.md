@@ -395,6 +395,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Live IK follows the robot after undo and redo** (#242). It kept solving for the
+  robot as it was before the undo: after undoing Set Tool the tool missed the target by
+  the offset, and after undoing Add External Axis the arm stopped following.
+
 - **MJCF robots import with the joint axes, limits and mesh scales they inherit** (#241).
   Values set through a body's `childclass`, a nested `<default>` class or a mesh's class
   were ignored: a UR5e had four of its six axes wrong and no limits. Collision shapes
