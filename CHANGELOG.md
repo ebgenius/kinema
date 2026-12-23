@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Teach Waypoint** in Joints (FK) records the current pose, with options to
+  key all joints or update a waypoint at an unambiguous motion endpoint.
+  **Waypoints from Selected Keys** captures authored joint poses and can connect
+  them at the original scene frames without changing playback. Key All warns
+  when Live IK can override joint keys (#226).
 - **Generate Motion** asks before replacing hand-keyed poses or edited joint and
   IK curves (#224). Cancel to keep animating by hand, or choose Replace Keys to
   rebuild from the motions. Unchanged jobs with a saved fingerprint need no prompt.

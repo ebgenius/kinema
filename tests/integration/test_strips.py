@@ -444,6 +444,40 @@ def _strip(strips, rig, name):
     return next(s for s in _job_strips(strips, rig) if s.name == name)
 
 
+@pytest.mark.parametrize("start, checked, teach", [
+    (31, False, True), (-9, False, True), (31, False, False), (31, True, True),
+])
+def test_record_from_the_played_endpoint(
+    addon, arm6, builder, strips, prefs, start, checked, teach
+):
+    import bpy
+
+    prefs.job_as_strips = True
+    _teach(builder, arm6, 1, Q0, "JOINT", "home")
+    _teach(builder, arm6, 21, REACH_A, "JOINT", "a")
+    assert "FINISHED" in bpy.ops.kinema.generate_motion()
+    _strip(strips, arm6, "a").frame_start_ui = start
+    end = start + 20
+    preview = importlib.import_module(f"{addon.__name__}.ops.teach")
+    bpy.context.scene.frame_set(61)
+    _, _, previous, first, conflict = preview._current(bpy.context, "b")
+    assert previous.name == "a" and first == end and not conflict
+    assert arm6.kinema_last_recorded_frame == _motion(arm6, "a").frame_end == 21
+    if checked:
+        assert "FINISHED" in bpy.ops.kinema.check_motion()
+        assert arm6.kinema_last_recorded_frame == end
+    if teach:
+        assert "FINISHED" in bpy.ops.kinema.teach_waypoint(name="b", connect=True)
+    else:
+        assert "FINISHED" in bpy.ops.kinema.add_waypoint(name="b")
+    motion = _motion(arm6, "b")
+    assert (motion.frame_start, motion.frame_end) == (end, 61)
+    assert motion.start == arm6.kinema_waypoints[1].uid
+    assert arm6.kinema_last_recorded_frame == 61
+    assert "FINISHED" in bpy.ops.kinema.generate_motion()
+    assert _motion(arm6, "a").frame_end == _motion(arm6, "b").frame_start == end
+
+
 class TestRetime:
     def test_a_moved_strip_retimes_its_motion(self, arm6, builder, strips, prefs):
         """A motion's strip moved later in the NLA editor plays the motion there at

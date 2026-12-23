@@ -121,14 +121,21 @@ class MimicStep:
     #: Whether its driver reads its leader's turn off a matrix, which wraps it to
     #: half a turn either way: a leader limited within that.
     wraps: bool = False
+    #: Sampled FK can include an animator's partially enabled stop.
+    influence: float = 1.0
 
     def __call__(self, value: float) -> float:
         if self.wraps:
             value = _wrap(value)
         value = self.multiplier * value + self.offset
         if self.is_revolute:
-            return clamp_angle(value, self.lower, self.upper)
-        return float(np.clip(value, self.lower, self.upper))
+            held = clamp_angle(value, self.lower, self.upper)
+        else:
+            held = float(np.clip(value, self.lower, self.upper))
+        if self.influence == 1.0:
+            return held
+        delta = _wrap(held - value) if self.is_revolute else held - value
+        return value + self.influence * delta
 
     def holds(self, value: float) -> bool:
         """Whether its limit holds it here, so it doesn't move with its leader."""
@@ -412,11 +419,14 @@ def _reads_a_wrapped_turn(armature_object, bone) -> bool:
     return variable.type == "TRANSFORMS" and variable.targets[0].transform_type.startswith("ROT")
 
 
-def mimic_rules(armature_object):
+def mimic_rules(armature_object, *, pose_limits=None):
     """``steps_to(bone)`` for ``armature_object``'s mimic bones, by data bone: the
     actuated joint's bone its chain of mimics starts from, or None, and the
     :class:`MimicStep` s from it down to the bone, as its drivers apply them --
     each held to its limits, and reading a wrapped turn where its driver does.
+
+    Hypothetical FK supplies the current constraint's limits and influence via
+    ``pose_limits``. The solver keeps its own hard limits.
 
     A mimic records the URDF joint it follows, a mimic or not; the chain is by
     bone. An external axis is never one, and could have taken a renamed joint's
@@ -437,7 +447,12 @@ def mimic_rules(armature_object):
         seen = set()
         while bone is not None and builder.PROP_MIMIC_JOINT in bone and bone.name not in seen:
             seen.add(bone.name)
-            lower, upper = _enforced(armature_object.pose.bones[bone.name])
+            follower = armature_object.pose.bones[bone.name]
+            if pose_limits is None:
+                lower, upper = _enforced(follower)
+                influence = 1.0
+            else:
+                lower, upper, influence = pose_limits(follower)
             steps.append(
                 MimicStep(
                     multiplier=float(bone.get(builder.PROP_MIMIC_MULTIPLIER, 1.0)),
@@ -446,6 +461,7 @@ def mimic_rules(armature_object):
                     lower=lower,
                     upper=upper,
                     wraps=_reads_a_wrapped_turn(armature_object, bone),
+                    influence=influence,
                 )
             )
             bone = bones.get(bone_of_joint.get(str(bone.get(builder.PROP_MIMIC_OF, ""))))

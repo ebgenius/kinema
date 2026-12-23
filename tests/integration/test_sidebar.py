@@ -318,7 +318,10 @@ class TestJointsHeader:
         panel.KINEMA_PT_joints.draw(types.SimpleNamespace(layout=_Layout(calls)), bpy.context)
         names = [name for name, _, _ in calls]
         operators = [i for i, name in enumerate(names) if name == "operator"]
-        assert [calls[i][1][0] for i in operators] == ["kinema.reset_pose", "kinema.key_joints"]
+        assert [calls[i][1][0] for i in operators] == [
+            "kinema.reset_pose", "kinema.key_joints", "kinema.teach_waypoint",
+            "kinema.waypoints_from_selected_keys",
+        ]
         sliders = [i for i, (name, args, _) in enumerate(calls) if name == "prop"]
         assert operators[0] < names.index("box") < sliders[0]
         assert sliders[-1] < operators[1]

@@ -373,7 +373,7 @@ class KINEMA_PT_joints(KinemaPanelBase, Panel):
             layout.label(text="This rig has no movable joints", icon="INFO")
             return
 
-        from ..ops import velocity
+        from ..ops import pose, velocity
 
         # Red on the slider of a joint moving faster, or speeding up harder,
         # than its limits allow here, so the warning sits on the control that
@@ -407,7 +407,12 @@ class KINEMA_PT_joints(KinemaPanelBase, Panel):
             sub = row.row(align=True)
             sub.enabled = limited
             sub.label(text="", icon=icon)
-        layout.operator("kinema.key_joints", text="Key All", icon="DECORATE_KEYFRAME")
+        row = layout.row(align=True)
+        row.operator("kinema.key_joints", text="Key All", icon="DECORATE_KEYFRAME")
+        row.operator("kinema.teach_waypoint", text="Teach Waypoint…", icon="KEYFRAME_HLT")
+        layout.operator("kinema.waypoints_from_selected_keys", icon="KEYFRAME")
+        if pose.live_ik_warning(rig):
+            layout.label(text="Live IK can override FK keys", icon="INFO")
 
 
 class KINEMA_PT_motion_limits(KinemaPanelBase, Panel):

@@ -240,6 +240,46 @@ Optimize Motion. **Key All** and curve edits change playback. Waypoints keep the
 poses. Each motion's Start and End frames set its timing. For a retime to survive
 regeneration, change those frames in the Motions list or retime the motion's NLA strip.
 
+**Teach Waypoint** beside **Key All** in **Joints (FK)** records the current pose.
+You can key all joints at the same time and add a Joint motion from the previous
+recording to this frame. If you moved the previous motion's NLA strip, the new
+motion starts where that strip now ends. **Update** is available when the motion
+endpoints at this frame identify one waypoint. It changes that waypoint wherever
+it is used. If different waypoints share the frame, record a new one or select
+the intended waypoint in **Waypoints** and update it there.
+**Key All** only keys the joints. Live IK can override those keys during
+playback. Turn it off for FK playback or key the IK target too.
+
+**Waypoints from Selected Keys** lets you block first and decide later. Select
+joint keys in the Dope Sheet or Graph Editor, then preview the scene frames in
+**Joints (FK)**. Only visible joint curves contribute selected frames. If editors
+show different curves, press **F3** in the intended editor and search for
+**Waypoints from Selected Keys**. With neither editor open in this window,
+Kinema uses the selected joint bones, or all joints if none are selected.
+
+Selecting one joint at a frame captures the whole pose. Kinema
+evaluates the robot's FK curves in its active Action slot, including interpolated
+values. Joints without active curves keep their current values. Enforced joint
+limits apply to both, and mimic joints follow the sampled pose. The preview
+flags poses adjusted by limits. If a partially enabled limit changes an actuated
+joint, set its influence to zero or one before importing. Mimic joints follow
+their current limit settings, including partial influence. When a mimic reads a
+joint's turns directly, the waypoint keeps those turns so the follower reaches
+the same pose. Captures use the current tool and robot base and ignore Live IK
+and NLA mixing. To sample a moved or scaled strip, enter NLA Tweak Mode on a
+single forward clip without repeats or animated time. Move fractional scene
+times to whole frames first.
+
+Each distinct selected frame gives you one waypoint, even when a pose repeats.
+More than 20 frames need a second confirmation. Choose Joint motions to keep the
+scene intervals and continue recording from the last connected pose. Saving
+poses alone leaves the previous recording in place. You can run **Check Motion**
+without generating or optimizing.
+If **Play Before Optimize** is on, Check Motion turns it off first and measures
+the optimized job. Leave motions off to save just the poses, for example
+when the intervals overlap an existing job. The source Action keeps its handles
+and the path between poses. Generating later can replace both, even after Update.
+
 **Generate Motion** asks before replacing edited joint or IK animation, including
 deleted keys, samples and curve modifiers. It also checks the entire copy from before
 Optimize, even edits to other channels or outside the job. **Cancel** keeps your edits

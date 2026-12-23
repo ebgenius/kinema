@@ -35,22 +35,46 @@ def apply_joint_values(rig, values) -> None:
             pose_bone.rotation_euler[1] = float(value)
 
 
+def joint_stop(bone):
+    """Bounds and influence of the local Y limit as configured in Blender."""
+    constraint = bone.constraints.get(builder.LIMIT_CONSTRAINT)
+    if not constraint or not constraint.enabled or constraint.mute or not constraint.influence:
+        return -math.inf, math.inf, 0.0
+    if constraint.type == "LIMIT_ROTATION":
+        if not constraint.use_limit_y:
+            return -math.inf, math.inf, 0.0
+        return constraint.min_y, constraint.max_y, constraint.influence
+    return (
+        constraint.min_y if constraint.use_min_y else -math.inf,
+        constraint.max_y if constraint.use_max_y else math.inf,
+        constraint.influence,
+    )
+
+
 def bone_matrices(rig, values) -> dict:
-    """Every pose bone's matrix, in armature space, with the joints at ``values``
-    (one per joint bone) and the rest as they are posed now -- without moving the
-    rig.
+    """Every pose bone's matrix with the joints at ``values`` and their mimics
+    following them. Other bones retain their current pose without moving the rig.
 
     Each joint bone turns about, or slides along, its own Y, as its channel does.
-    Constraints aren't applied: these are the values given, as a solve gives them.
+    The actuated values are taken as given, as a solve gives them.
     """
     import numpy as np
 
-    from ..solver.chain import rotation_about_y, translation_along_y
+    from ..solver.chain import mimic_rules, rotation_about_y, translation_along_y
 
     joints = {
         bone.name: float(value)
         for bone, value in zip(builder.joint_bones(rig), values, strict=False)
     }
+    steps_to = mimic_rules(rig, pose_limits=joint_stop)
+    for bone in rig.data.bones:
+        if builder.PROP_MIMIC_JOINT in bone:
+            leader, steps = steps_to(bone)
+            if leader in joints:
+                value = joints[leader]
+                for step in steps:
+                    value = step(value)
+                joints[bone.name] = value
     found = {}
     # Pose bones come parents first: each parent is found before its children.
     for pose_bone in rig.pose.bones:
@@ -112,6 +136,17 @@ class KINEMA_OT_reset_pose(KinemaRigOperator):
         return {"FINISHED"}
 
 
+def live_ik_warning(rig):
+    """Key All writes FK channels only, even when the target drives playback."""
+    target = rig.get(builder.PROP_IK_BONE)
+    if (
+        target and target in rig.pose.bones and rig.kinema_ik_enabled
+        and rig.kinema_solver_mode != manager.MODE_OFF
+    ):
+        return "Live IK can override FK keys. Key the IK target or turn Live IK off"
+    return ""
+
+
 class KINEMA_OT_key_joints(KinemaRigOperator):
     bl_idname = "kinema.key_joints"
     bl_label = "Key All Joints"
@@ -135,7 +170,12 @@ class KINEMA_OT_key_joints(KinemaRigOperator):
         from . import playback
 
         playback.forget()
-        self.report({"INFO"}, f"Keyed {keyed} joint{'s' if keyed != 1 else ''} at frame {frame}")
+        message = f"Keyed {keyed} joint{'s' if keyed != 1 else ''} at frame {frame}"
+        warning = live_ik_warning(rig)
+        if warning:
+            self.report({"WARNING"}, f"{message}. {warning}")
+        else:
+            self.report({"INFO"}, message)
         return {"FINISHED"}
 
 
