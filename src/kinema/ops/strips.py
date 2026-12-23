@@ -964,6 +964,9 @@ def baking(rig, first: int, last: int, context=None):
     # A copy has slots of its own: the one standing for the same rig.
     baked_slot = _same_slot(baked, slot)
     if hand is not None:
+        from . import takes
+
+        hand_settings = takes.capture(rig, hand)
         _merge(hand, hand_slot, baked, baked_slot)
     # The copy plays in the job's place: the job's track muted, the copy active
     # on top, at full strength. The NLA stays on, so any track of the user's
@@ -996,9 +999,7 @@ def baking(rig, first: int, last: int, context=None):
                 _enter(anim, *tweaked)
     if state.keep:
         if hand is not None:
-            from . import takes
-
-            takes.retain(rig, "Authored", hand, hand_slot)
+            takes.retain(rig, "Authored", hand, hand_slot, settings=hand_settings)
             _merge(hand, hand_slot, job, slot)
             _cover(rig, slot)
         _place_bake(rig, baked, baked_slot, float(first), float(last))

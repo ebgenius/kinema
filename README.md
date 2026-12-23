@@ -281,9 +281,10 @@ when the intervals overlap an existing job. The source Action keeps its handles
 and the path between poses. Generating later can replace both, even after Update.
 
 **Keeping hand animation.** In **Motions**, the playback label shows which
-Action **Key All** will edit. On the first Generate, Kinema keeps the original
-active Action as *Authored* and builds the job in a copy. Keys outside the job
-and unrelated channels still play. Shared Actions retain their original slots.
+Action **Key All** will edit. On the first Generate, or when you assign another
+active Action or slot, Kinema keeps it as *Authored* and builds the job in a
+copy. Keys outside the job and unrelated channels still play. Shared Actions
+retain their original slots.
 While tweaking your own NLA strip, Blender keeps that strip as the edit destination.
 
 - Use **Edit Copy** to try an alternative on the current Action. Edit the
@@ -299,7 +300,8 @@ While tweaking your own NLA strip, Blender keeps that strip as the edit destinat
 - Generate keeps a copy of edited job curves as *Before Generate*. Optimize
   keeps the previous Action available through **Play Before Optimize**. When
   that comparison ends, a copy with edits becomes a *Before Optimize* take.
-  Revert keeps the outgoing result as *Before Revert*. Baking into an active
+  Revert keeps an edited result as *Before Revert*. To keep an untouched
+  optimized result, use **Edit Copy** before reverting. Baking into an active
   Action saves *Before Bake*. An NLA bake already has its own strip.
 - Each take references a Blender Action saved with the robot. Full copies cost
   space proportional to the animation across all slots. In Blender 5.2.4,
@@ -348,8 +350,9 @@ its own frames, so the robot plays exactly as it would from that action alone.
   retimes nothing, and the next Generate puts it back.
 - **Key All** writes directly to the playing job's slot and leaves the active
   Action empty. One pose survives scrubbing and two poses no longer cover the
-  whole job. If another Action or bake covers the motion, resolve the overlap
-  first. Blender's native key commands can still create an overlapping Action.
+  whole job. If an active Action, bake or higher NLA strip drives the same
+  joints, resolve the overlap first. Blender's native key commands can still
+  create an overlapping Action.
   Generate retains that Action and merges its keys into the working job.
 - **The job's keys in the editors.** Blender's Action Editor and Graph Editor list the active
   action's keys, not a strip's, so after Generate they show nothing. **Graph Editor** opens

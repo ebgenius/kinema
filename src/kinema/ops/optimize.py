@@ -909,6 +909,11 @@ def write_keys(context, rig, frames, q, free, plan=None) -> int:
         if not ik_switch_is_animated(rig):
             # Nothing keys the switch, so it stays as set: off.
             rig.kinema_ik_enabled = False
+        comparison = before_optimize.kept(rig)
+        if comparison is not None:
+            comparison[before_optimize.PROP_OPTIMIZED] = before_optimize._snapshot(
+                rig.animation_data.action
+            )
         if plan:
             muted = strips.lay_out(rig, plan)
     context.scene.frame_set(original)

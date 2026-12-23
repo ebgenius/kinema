@@ -37,6 +37,8 @@ don't: they show what plays, the job before Optimize while it is on.
 
 from __future__ import annotations
 
+import json
+
 import bpy
 from bpy.props import PointerProperty
 from bpy.types import Operator
@@ -60,6 +62,8 @@ PROP_FRAMES = "kinema_kept_frames"
 PROP_KEYS = "kinema_kept_keys"
 #: All animation on the copy when it was made, unless already hand edited.
 PROP_SNAPSHOT = "kinema_kept_snapshot"
+PROP_SETTINGS = "kinema_kept_settings"
+PROP_OPTIMIZED = "kinema_kept_optimized_keys"
 #: On the copy: the channels Optimize keyed, ``"<data path>|<index>"`` a line.
 PROP_CHANNELS = "kinema_kept_channels"
 #: On the copy: live IK's switch as it was set, for a rig whose switch nothing keys.
@@ -94,6 +98,7 @@ def keep(rig, first: int, last: int, channels) -> None:
     """Keep the active action, the job about to be optimised, in place of the last
     copy. Called by Optimize Motion with the job active, before it writes
     ``channels`` -- ``(data path, index)`` -- over ``first``-``last``."""
+    from . import takes
     from . import waypoints as wp
 
     drop(rig)
@@ -120,6 +125,7 @@ def keep(rig, first: int, last: int, channels) -> None:
     copy[PROP_SNAPSHOT] = _snapshot(copy) if clean else "edited"
     copy[PROP_CHANNELS] = "\n".join(f"{path}|{index}" for path, index in channels)
     copy[PROP_IK] = bool(rig.kinema_ik_enabled)
+    copy[PROP_SETTINGS] = json.dumps(takes.capture(rig, action))
     # The copy's own slot, by handle: its identifier changes if it is renamed.
     written = getattr(anim, "action_slot", None)
     if written is not None:
@@ -144,7 +150,10 @@ def drop(rig) -> None:
         from . import takes
 
         if changed:
-            take = takes.retain(rig, "Before Optimize", copy, _slot(copy, copy.get(PROP_SLOT)))
+            take = takes.retain(
+                rig, "Before Optimize", copy, _slot(copy, copy.get(PROP_SLOT)),
+                settings=json.loads(copy.get(PROP_SETTINGS, "null")),
+            )
             take.ik = bool(copy.get(PROP_IK, take.ik))
             copy.name = f"{rig.name} Hand edits (before Optimize)"
         copy.use_fake_user = False
@@ -488,7 +497,8 @@ def revert(context, rig) -> Outcome:
             or destinations is None or source is None
         ):
             return Outcome(False, "ERROR", "The job's keys can't be matched with those kept")
-        takes.snapshot(rig, "Before Revert")
+        if copy.get(PROP_OPTIMIZED) != _snapshot(anim.action):
+            takes.snapshot(rig, "Before Revert")
         for path, index in _channels(copy):
             _put_back(destinations, source.find(path, index=index), path, index, first, last)
         # Optimize keys the switch over the job, and on the frame either side.

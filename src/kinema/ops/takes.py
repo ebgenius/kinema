@@ -46,6 +46,8 @@ class KinemaTakes(PropertyGroup):
     current: IntProperty(default=-1, options=set())
     previous: PointerProperty(type=KinemaTake)
     muted: StringProperty()
+    working: PointerProperty(type=bpy.types.Action)
+    working_slot: IntProperty(default=-1)
 
 
 def editing(rig):
@@ -56,24 +58,39 @@ def _target(rig):
     return rig.pose.bones.get(rig.get(builder.PROP_IK_BONE, ""))
 
 
-def _remember(take, rig, action, slot):
+def capture(rig, action):
+    """Read the source before copying it, changing the pose or clearing the Action."""
+    target = _target(rig)
+    names = (b.name for b in builder.joint_bones(rig))
+    values = dict(zip(names, pose.joint_values(rig), strict=True))
+    settings = dict(
+        ik=rig.kinema_ik_enabled,
+        joints=json.dumps(values),
+        target=json.dumps([list(row) for row in target.matrix_basis]) if target else "",
+    )
+    anim = rig.animation_data
+    # A strip job temporarily made active for writing doesn't play through
+    # the dormant Action settings. Its copy should play at full strength.
+    if anim.action == action and (action is None or action != rig.kinema_job_action):
+        settings.update(
+            blend=anim.action_blend_type,
+            influence=anim.action_influence,
+            extrapolation=anim.action_extrapolation,
+        )
+    return settings
+
+
+def _remember(take, rig, action, slot, settings=None):
     take.action = action
     take.slot = slot.handle if slot else -1
-    take.ik = rig.kinema_ik_enabled
-    take.joints = json.dumps(pose.joint_values(rig))
-    target = _target(rig)
-    take.target = json.dumps([list(row) for row in target.matrix_basis]) if target else ""
-    anim = rig.animation_data
-    if anim.action == action:
-        take.blend = anim.action_blend_type
-        take.influence = anim.action_influence
-        take.extrapolation = anim.action_extrapolation
+    for prop, value in (settings or capture(rig, action)).items():
+        setattr(take, prop, value)
 
 
-def retain(rig, label, action, slot):
+def retain(rig, label, action, slot, *, settings=None):
     take = rig.kinema_takes.items_saved.add()
     take.name = label
-    _remember(take, rig, action, slot)
+    _remember(take, rig, action, slot, settings)
     return take
 
 
@@ -89,11 +106,24 @@ def _clone(action, slot, label):
 
 def snapshot(rig, label):
     """Retain a complete copy, including all handles and the IK target."""
-    action = strips.job_action(rig)
+    anim = rig.animation_data
+    if anim is None:
+        return
+    if not rig.kinema_job_action or (anim.use_tweak_mode and not strips.tweaking(rig)):
+        action, slot = anim.action, anim.action_slot
+    else:
+        action, slot = rig.kinema_job_action, strips._slot(rig)
     if action is None:
         return
-    slot = strips._slot(rig) if rig.kinema_job_action else rig.animation_data.action_slot
-    retain(rig, label, *_clone(action, slot, label))
+    retain(rig, label, *_clone(action, slot, label), settings=capture(rig, action))
+
+
+def record_job(rig):
+    """Recognize the working Action even if the user later assigns another one."""
+    state = rig.kinema_takes
+    anim = rig.animation_data
+    state.working = anim.action if not anim.use_tweak_mode else None
+    state.working_slot = getattr(anim.action_slot, "handle", -1)
 
 
 def before_generate(rig, plan):
@@ -103,8 +133,9 @@ def before_generate(rig, plan):
     if anim is None:
         return
     action, slot = anim.action, anim.action_slot
-    if (action and not anim.use_tweak_mode and not rig.kinema_job_action
-            and not rig.kinema_generated_job):
+    state = rig.kinema_takes
+    same = action == state.working and getattr(slot, "handle", -1) == state.working_slot
+    if action and not anim.use_tweak_mode and not rig.kinema_job_action and not same:
         # Keep the original in place for every other user. Start with a
         # copy so unrelated channels and keys outside the job still play.
         retain(rig, "Authored", action, slot)
@@ -127,32 +158,31 @@ def _tracks(rig):
 
 def _switch(context, rig, index):
     state = rig.kinema_takes
-    anim = rig.animation_data
+    anim = rig.animation_data_create()
     if editing(rig) and not _mismatch(rig):
         _remember(state.items_saved[state.current], rig, anim.action, anim.action_slot)
     elif not editing(rig):
         _remember(state.previous, rig, anim.action, anim.action_slot)
         tracks = _tracks(rig)
-        state.muted = json.dumps([(track.name, track.mute) for track in tracks])
+        # Kinema gives all motion tracks the same name. Store flags in
+        # job order followed by bake order, independent of other tracks.
+        state.muted = json.dumps([track.mute for track in tracks])
         for track in tracks:
             track.mute = True
     if index < 0:
         take = state.previous
-        prior = json.loads(state.muted)
-        flags = dict(prior)
-        tracks = _tracks(rig)
-        for i, track in enumerate(tracks):
-            # Names survive reordering. Order survives a rename.
-            if track.name in flags:
-                track.mute = flags[track.name]
-            elif len(tracks) == len(prior):
-                track.mute = prior[i][1]
+        prior = json.loads(state.muted or "[]")
+        for track, flag in zip(_tracks(rig), prior, strict=False):
+            # Earlier files recorded a [name, mute] pair per track.
+            track.mute = flag[1] if isinstance(flag, list) else flag
         state.muted = ""
     else:
         take = state.items_saved[index]
     state.current = index
     slot = before_optimize._slot(take.action, take.slot)
-    strips._activate(rig, take.action, slot)
+    # Never substitute another slot for a deleted job slot on a shared Action.
+    action = take.action if take.slot == -1 or slot is not None else None
+    strips._activate(rig, action, slot)
     anim.action_blend_type = take.blend
     anim.action_influence = take.influence
     anim.action_extrapolation = take.extrapolation
@@ -161,7 +191,14 @@ def _switch(context, rig, index):
         if prior:
             before_optimize._relink(anim)
     with handlers.suspended():
-        pose.apply_joint_values(rig, json.loads(take.joints))
+        saved = json.loads(take.joints)
+        if isinstance(saved, dict):
+            values = pose.joint_values(rig)
+            for i, bone in enumerate(builder.joint_bones(rig)):
+                values[i] = saved.get(bone.name, values[i])
+            pose.apply_joint_values(rig, values)
+        elif len(saved) == len(builder.joint_bones(rig)):
+            pose.apply_joint_values(rig, saved)
         target = _target(rig)
         if target and take.target:
             target.matrix_basis = Matrix(json.loads(take.target))
@@ -175,7 +212,13 @@ def _mismatch(rig):
     state = rig.kinema_takes
     take = state.items_saved[state.current]
     anim = rig.animation_data
-    return anim.action != take.action or getattr(anim.action_slot, "handle", -1) != take.slot
+    if anim is None or anim.action != take.action:
+        return True
+    # Blender assigns an empty Action its first slot when the first key
+    # lands. _remember will store that handle on leaving the take.
+    if take.slot == -1 and anim.action_slot and len(anim.action.slots) == 1:
+        return False
+    return getattr(anim.action_slot, "handle", -1) != take.slot
 
 
 def _refusal(rig, index):
@@ -183,19 +226,21 @@ def _refusal(rig, index):
 
     anim = rig.animation_data
     state = rig.kinema_takes
-    if not rig.is_editable or anim is None:
+    if not rig.is_editable or (anim is None and (index != -1 or not editing(rig))):
         return "Choose an editable animated robot"
     if optimize.optimizing(rig):
         return "Wait for Optimize Motion to finish"
-    if anim.use_tweak_mode:
+    if anim and anim.use_tweak_mode:
         return "Finish editing the NLA strip first"
     if before_optimize.playing_before(rig):
         return "Switch back to the optimized job first"
     if index >= len(state.items_saved) or (index == -1 and not editing(rig)):
         return "No such take"
-    if editing(rig) and _mismatch(rig) and (index != -1 or anim.action is not None):
-        return "Restore the take's Action and slot in the Action Editor first"
-    if index != -1 and any(t.is_solo for t in anim.nla_tracks):
+    if editing(rig) and _mismatch(rig) and (index != -1 or (anim and anim.action)):
+        return "Restore the take's Action and slot, or unlink the Action and Return to Job"
+    if index == -1:
+        return ""
+    if any(t.is_solo for t in anim.nla_tracks):
         return "Unsolo the NLA track first"
     if index == -2:
         if not editing(rig) and strips.out_of_step(rig):
@@ -205,8 +250,8 @@ def _refusal(rig, index):
         if not (anim.action or rig.kinema_job_action):
             return "No Action to copy"
     else:
-        take = state.previous if index < 0 else state.items_saved[index]
-        if index >= 0 and not take.action:
+        take = state.items_saved[index]
+        if not take.action:
             return "The take's Action was removed"
         if take.slot != -1 and before_optimize._slot(take.action, take.slot) is None:
             return "The take's Action slot was removed"
@@ -233,7 +278,10 @@ class KINEMA_OT_switch_take(pose.KinemaRigOperator):
             action, slot = anim.action, anim.action_slot
             if action is None:
                 action, slot = rig.kinema_job_action, strips._slot(rig)
-            retain(rig, "Hand edit", *_clone(action, slot, "Hand edit"))
+            retain(
+                rig, "Hand edit", *_clone(action, slot, "Hand edit"),
+                settings=capture(rig, action),
+            )
             index = len(rig.kinema_takes.items_saved) - 1
         _switch(context, rig, index)
         return {"FINISHED"}
@@ -256,10 +304,48 @@ class KINEMA_OT_forget_take(pose.KinemaRigOperator):
         return {"FINISHED"}
 
 
+def _covering(track, frame):
+    """The playing strip at frame, including strips held beyond their keys."""
+    for strip in reversed(track.strips):
+        if strip.frame_start <= frame:
+            if frame <= strip.frame_end or strip.extrapolation != "NOTHING":
+                return strip if not strip.mute else None
+            return None
+    if track.strips and track.strips[0].extrapolation == "HOLD" and not track.strips[0].mute:
+        return track.strips[0]
+    return None
+
+
+def _masked_joint(rig, frame):
+    """Check user tracks above the job strip playing this frame, in stack order."""
+    from . import ik, references
+
+    anim = rig.animation_data
+    jobs = strips._job_tracks(rig)
+    channels = {ik.joint_channel(bone) for bone in builder.joint_bones(rig)}
+    for track in reversed(anim.nla_tracks):
+        if not strips._plays(anim, track):
+            continue
+        strip = _covering(track, frame)
+        if strip is None:
+            continue
+        if track in jobs:
+            return False
+        if strip.action is None:
+            # A transition or meta strip can hide joint keys as well.
+            return True
+        if any((fc.data_path, fc.array_index) in channels and references._drives(fc)
+               for bag in strips._curves(strip.action, strip.action_slot) for fc in bag):
+            return True
+    return False
+
+
 def key_refusal(rig, frame):
     anim = rig.animation_data
     if not rig.is_editable:
         return "Make the robot local to key joints"
+    if anim is None and (editing(rig) or rig.kinema_job_action):
+        return RETURN if editing(rig) else "Generate Motion again to restore the job strips"
     if before_optimize.playing_before(rig):
         return "Switch back to the optimized job before keying"
     if editing(rig):
@@ -289,6 +375,8 @@ def key_refusal(rig, frame):
     if not any(strips._plays(anim, t) and not s.mute and s.frame_start <= frame <= s.frame_end
                for t in strips._job_tracks(rig) for s in t.strips):
         return "No job strip plays here. Use Edit Copy to key independently"
+    if _masked_joint(rig, frame):
+        return "Another NLA strip drives a joint here. Mute it or use Edit Copy"
     return ""
 
 
@@ -296,7 +384,13 @@ def key_refusal(rig, frame):
 def key_destination(rig):
     """Key the slot shown in the strips without leaving an overriding Action."""
     anim = rig.animation_data
-    if not rig.kinema_job_action or editing(rig) or anim.use_tweak_mode:
+    if editing(rig):
+        yield
+        take = rig.kinema_takes.items_saved[rig.kinema_takes.current]
+        if take.slot == -1 and anim.action_slot:
+            take.slot = anim.action_slot.handle
+        return
+    if not rig.kinema_job_action or anim.use_tweak_mode:
         yield
         return
     nla = anim.use_nla
@@ -310,6 +404,8 @@ def key_destination(rig):
 
 
 def source(rig):
+    if rig.animation_data is None and (editing(rig) or rig.kinema_job_action):
+        return "Animation cleared"
     if editing(rig):
         if _mismatch(rig) or rig.animation_data.action is None:
             return "Take Action changed"

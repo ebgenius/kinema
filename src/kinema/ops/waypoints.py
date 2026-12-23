@@ -1511,6 +1511,7 @@ def generate_job(context, rig) -> Outcome:
         _shape_joint_keys(rig, plan, placement)
         muted = strips.lay_out(rig, plan)
     rig.kinema_generated_range = owned
+    takes.record_job(rig)
     rig.kinema_generated_keys = written_keys(rig, *owned)
     # What was generated, so Optimize Motion can tell when the keys no
     # longer follow the waypoints.
