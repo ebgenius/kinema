@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -415,3 +417,21 @@ class TestSameChain:
     ], ids=lambda c: next(iter(c)))
     def test_anything_else_is_another_mechanism(self, changes):
         assert not chain_mod.same_chain(self._chain(), self._chain(**changes))
+
+    @pytest.mark.parametrize("field, value", [
+        ("multiplier", 3.0), ("offset", 0.1), ("is_revolute", False), ("lower", -0.5),
+        ("upper", 0.5), ("wraps", True), ("influence", 0.5),
+    ])
+    def test_a_mimics_step_changed(self, field, value):
+        (mimic,) = self._chain().mimics
+        step = dataclasses.replace(mimic.steps[0], **{field: value})
+        changed = dataclasses.replace(mimic, steps=(step,))
+        assert not chain_mod.same_chain(self._chain(), self._chain(mimics=(changed,)))
+
+    @pytest.mark.parametrize("field, value", [
+        ("is_revolute", False), ("leader", 0), ("bone", "other"),
+    ])
+    def test_a_mimic_itself_changed(self, field, value):
+        (mimic,) = self._chain().mimics
+        changed = dataclasses.replace(mimic, **{field: value})
+        assert not chain_mod.same_chain(self._chain(), self._chain(mimics=(changed,)))
