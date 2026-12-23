@@ -301,11 +301,14 @@ def on_scene_moved(*_args) -> None:
 
 @persistent
 def on_undone(*_args) -> None:
-    """An undo or a redo: any mesh may be back to a shape it had, unreported."""
+    """An undo or a redo: a mesh may be back to a shape it had, or a robot to the
+    bones it had, with nothing else to say so."""
     from .ops import collision, playback
 
     collision.note_undo()
     playback.forget()
+    for name in manager.recheck([obj for obj in bpy.data.objects if builder.is_kinema_rig(obj)]):
+        reset(name)
 
 
 @persistent

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -380,3 +382,56 @@ class TestUnpinned:
         chain.lower[0], chain.upper[0] = lower, upper
         assert chain.limited[0]
         assert chain_mod.unpinned(chain, np.array([at, 0.0, 0.0])) is None
+
+
+class TestSameChain:
+    """What undo asks of a solver built before it: is the rig still that mechanism?"""
+
+    @staticmethod
+    def _chain(**changes):
+        chain = make_chain()
+        chain.mimics = (_mimic(0, -1, multiplier=2.0, fixed=0.1),)
+        for name, value in changes.items():
+            setattr(chain, name, value)
+        return chain
+
+    def test_built_twice_from_one_rig(self):
+        assert chain_mod.same_chain(self._chain(), self._chain())
+
+    def test_a_held_mimic_may_have_moved(self):
+        moved = (_mimic(0, -1, multiplier=2.0, fixed=0.7),)
+        assert chain_mod.same_chain(self._chain(), self._chain(mimics=moved))
+
+    @pytest.mark.parametrize("changes", [
+        {"bone_names": ["a", "b", "z"]},
+        {"is_revolute": np.array([True, True, False])},
+        {"rest_relative": np.stack([np.eye(4)] * 3)},
+        {"tool_offset": np.diag([1.0, -1.0, -1.0, 1.0])},
+        {"lower": np.full(3, -0.5)},
+        {"upper": np.full(3, 0.5)},
+        {"limited": np.array([True, True, False])},
+        {"mimics": ()},
+        {"mimics": (_mimic(0, -1, multiplier=3.0, fixed=0.1),)},
+        {"mimics": (_mimic(0, -1, multiplier=2.0, fixed=0.1, x=0.4),)},
+        {"mimics": (_mimic(1, -1, multiplier=2.0, fixed=0.1),)},
+    ], ids=lambda c: next(iter(c)))
+    def test_anything_else_is_another_mechanism(self, changes):
+        assert not chain_mod.same_chain(self._chain(), self._chain(**changes))
+
+    @pytest.mark.parametrize("field, value", [
+        ("multiplier", 3.0), ("offset", 0.1), ("is_revolute", False), ("lower", -0.5),
+        ("upper", 0.5), ("wraps", True), ("influence", 0.5),
+    ])
+    def test_a_mimics_step_changed(self, field, value):
+        (mimic,) = self._chain().mimics
+        step = dataclasses.replace(mimic.steps[0], **{field: value})
+        changed = dataclasses.replace(mimic, steps=(step,))
+        assert not chain_mod.same_chain(self._chain(), self._chain(mimics=(changed,)))
+
+    @pytest.mark.parametrize("field, value", [
+        ("is_revolute", False), ("leader", 0), ("bone", "other"),
+    ])
+    def test_a_mimic_itself_changed(self, field, value):
+        (mimic,) = self._chain().mimics
+        changed = dataclasses.replace(mimic, **{field: value})
+        assert not chain_mod.same_chain(self._chain(), self._chain(mimics=(changed,)))

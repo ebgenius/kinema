@@ -1276,7 +1276,7 @@ class TestCompiledSolverOwnership:
         try:
             for index in range(limit + 2):
                 manager._pyroki_cache_put(
-                    index, f"rig{index}", ("link", None), "solver", [0]
+                    index, f"rig{index}", ("link", None), "solver", [0], ()
                 )
             assert len(manager._pyroki_cache) == limit
             assert (0, "link") not in manager._pyroki_cache, "the oldest survived"

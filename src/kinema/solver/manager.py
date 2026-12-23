@@ -73,6 +73,8 @@ class RigSolver:
     #: ``_cache`` -- which is per rig name, indefinitely -- and the limit would
     #: bound nothing.
     _pyroki_failed: str | None = None
+    #: The model (:func:`_model_signature`) PyRoki couldn't be built for.
+    _failed_model: tuple | None = None
     #: chain index -> index into PyRoki's full actuated vector.
     _chain_to_full: np.ndarray | None = None
     last_result: SolveResult | None = None
@@ -111,10 +113,11 @@ class RigSolver:
             solver = self._build_pyroki(rig)
         except Exception as exc:  # noqa: BLE001 - always falls back to NumPy
             self._pyroki_failed = str(exc)
+            self._failed_model = _model_signature(rig)
             return None
         _pyroki_cache_put(
             self.identity, self.rig_name, self.link_target,
-            solver, self._chain_to_full,
+            solver, self._chain_to_full, _model_signature(rig),
         )
         # Built, so there is nothing left to put off.
         _deferred.discard(self.rig_name)
@@ -384,14 +387,15 @@ def rig_identity(rig) -> int | str:
 
 
 #: (rig identity, URDF link) -> a built PyRoki solver, its chain->full mapping,
-#: and the rig name, which is kept only so invalidate() can purge by name.
+#: the rig name, which is kept only so invalidate() can purge by name, and the
+#: model it was built from, for :func:`recheck`.
 #: Separate from ``_cache`` because moving the IK tip throws the RigSolver away
 #: but not the thing that was expensive to make: building a PyRoki solver
 #: reloads the description and pays a JAX compile, tens of seconds the first
 #: time. Keyed by link so switching the tip back and forth -- which a keyframed
 #: tip does on every scrub -- costs nothing after the first visit to each.
 _pyroki_cache: OrderedDict[
-    tuple[int | str, str], tuple[pyroki_backend.PyrokiSolver, np.ndarray, str]
+    tuple[int | str, str], tuple[pyroki_backend.PyrokiSolver, np.ndarray, str, tuple]
 ] = OrderedDict()
 
 #: How many compiled solvers to keep, least-recently-used evicted first.
@@ -421,11 +425,13 @@ def _pyroki_cache_get(identity, link_target) -> tuple | None:
     return entry
 
 
-def _pyroki_cache_put(identity, rig_name: str, link_target, solver, chain_to_full) -> None:
+def _pyroki_cache_put(
+    identity, rig_name: str, link_target, solver, chain_to_full, model: tuple
+) -> None:
     if link_target is None or solver is None or chain_to_full is None:
         return
     key = (identity, link_target[0])
-    _pyroki_cache[key] = (solver, chain_to_full, rig_name)
+    _pyroki_cache[key] = (solver, chain_to_full, rig_name, model)
     _pyroki_cache.move_to_end(key)
     while len(_pyroki_cache) > _PYROKI_CACHE_LIMIT:
         _pyroki_cache.popitem(last=False)
@@ -512,12 +518,85 @@ def refresh_limits(rig) -> None:
     """
     identity = rig_identity(rig)
     limits = None
-    for (owner, _link), (solver, _mapping, _name) in _pyroki_cache.items():
+    for (owner, _link), (solver, *_) in _pyroki_cache.items():
         if owner != identity:
             continue
         if limits is None:
             limits = bone_limits(rig)
         solver.robot = pyroki_backend.with_limits(solver.robot, limits)
+
+
+#: What a PyRoki model is made from, on the rig and on each bone that moves. Not
+#: the limits: those are handed to a built model, by :func:`refresh_limits`.
+_MODEL_RIG_PROPS = (builder.PROP_SOURCE_KIND, builder.PROP_SOURCE, builder.PROP_XACRO_ARGS)
+_MODEL_BONE_PROPS = (
+    builder.PROP_JOINT_NAME, builder.PROP_JOINT_TYPE, builder.PROP_CHILD_LINK,
+    builder.PROP_MIMIC_JOINT, builder.PROP_MIMIC_OF, builder.PROP_MIMIC_MULTIPLIER,
+    builder.PROP_MIMIC_OFFSET, builder.PROP_EXTERNAL, builder.PROP_LINK_CORRECTION,
+)
+
+
+def _model_signature(rig) -> tuple:
+    """What PyRoki's model of ``rig`` is made from, to compare with a later one."""
+    def plain(value):
+        return tuple(value) if hasattr(value, "__len__") and not isinstance(value, str) else value
+
+    bones = tuple(
+        (
+            bone.name,
+            bone.parent.name if bone.parent is not None else None,
+            tuple(x for row in bone.matrix_local for x in row),
+            tuple(plain(bone.get(prop)) for prop in _MODEL_BONE_PROPS),
+        )
+        for bone in rig.data.bones
+        if builder.PROP_JOINT_NAME in bone or builder.PROP_MIMIC_JOINT in bone
+    )
+    return tuple(rig.get(prop) for prop in _MODEL_RIG_PROPS), bones
+
+
+def recheck(rigs) -> list[str]:
+    """Drop what was built for ``rigs`` as they no longer are; the names of those rigs.
+
+    For undo and redo, which put a rig's bones back without running the operators
+    that call :func:`invalidate`. A rig still as it was keeps everything, so undoing
+    something else compiles nothing.
+    """
+    changed = []
+    for rig in rigs:
+        identity = rig_identity(rig)
+        cached = _cache.get(rig.name)
+        if cached is not None and cached.identity != identity:
+            cached = None
+        built = [key for key in _pyroki_cache if key[0] == identity]
+        if cached is None and not built:
+            continue
+
+        stale = cached is not None and not _still_fits(rig, cached)
+        if built or (cached is not None and cached._pyroki_failed):
+            model = _model_signature(rig)
+            for key in built:
+                if _pyroki_cache[key][3] != model:
+                    del _pyroki_cache[key]
+                    stale = True
+            if cached is not None and cached._pyroki_failed and cached._failed_model != model:
+                stale = True
+            refresh_limits(rig)
+        if stale:
+            _cache.pop(rig.name, None)
+            changed.append(rig.name)
+    return changed
+
+
+def _still_fits(rig, solver: RigSolver) -> bool:
+    """Whether ``solver`` is what would be built for ``rig`` now."""
+    now = build_solver(rig, solver.ik_bone, solver.tip_bone)
+    if now is None or not chain_mod.same_chain(now.chain, solver.chain):
+        return False
+    if now.link_target is None or solver.link_target is None:
+        return now.link_target is solver.link_target
+    return now.link_target[0] == solver.link_target[0] and np.array_equal(
+        now.link_target[1], solver.link_target[1]
+    )
 
 
 def _full_mask(held, chain_to_full, dof: int) -> np.ndarray | None:
@@ -701,7 +780,8 @@ def get_solver(rig, ik_bone: str | None = None) -> RigSolver | None:
         chain_mod.refresh_held_mimics(rig, cached.chain)
         return cached
     # Anything that changes the rig's bones -- rebuilding it, or moving the
-    # TCP -- calls invalidate(), so a stale entry here is not silently reused.
+    # TCP -- calls invalidate(), and undo calls recheck(), so a stale entry here
+    # is not silently reused.
 
     solver = build_solver(rig, ik_bone, tip)
     if solver is not None:
