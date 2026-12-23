@@ -399,6 +399,15 @@ def _rounded(values, places: int = 6) -> tuple:
     return tuple(round(float(v), places) for v in values)
 
 
+def called(obj, rig) -> str:
+    """What a fingerprint of ``rig``'s job calls an object: its name, but the same for
+    ``rig`` whatever it is named, since renaming the robot changes nothing about its
+    job. No object's name can hold the zero."""
+    if obj is None:
+        return ""
+    return "\0robot" if obj == rig else getattr(obj, "name", "")
+
+
 def _settings(struct) -> tuple:
     """A struct's own editable values: an NLA strip's timing, a curve modifier's
     kind of shaping. Selection and what is shown are left out, since clicking
@@ -584,11 +593,11 @@ def _still(struct, channels, keyed, path=None) -> tuple:
     )
 
 
-def _constraints(constraints) -> tuple:
-    return tuple((c.type, getattr(getattr(c, "target", None), "name", "")) for c in constraints)
+def _constraints(constraints, rig) -> tuple:
+    return tuple((c.type, called(getattr(c, "target", None), rig)) for c in constraints)
 
 
-def _bones(armature, name: str) -> tuple:
+def _bones(armature, name: str, rig) -> tuple:
     """What places what hangs from ``armature``'s bone ``name``: that bone's and its
     parents' keys, their channels nothing keys as they stand, their rest, and
     how each one inherits; and whether the armature is posed at all."""
@@ -608,23 +617,23 @@ def _bones(armature, name: str) -> tuple:
             _rounded(_flatten(bone.bone.matrix_local)),
             round(float(bone.bone.length), 6),
             tuple(getattr(bone.bone, flag) for flag in BONE_INHERITS),
-            _constraints(bone.constraints),
+            _constraints(bone.constraints, rig),
         )
         for bone in chain
     )
     return (name, armature.data.pose_position, animation, bones)
 
 
-def fingerprint(obj, depth: int = 0) -> tuple:
+def fingerprint(obj, rig, depth: int = 0) -> tuple:
     """What ``obj``'s place over a job comes from, as far as it can be read without
     playing the job: its transform curves -- keys, interpolation, modifiers --
     in its action and its NLA strips; the channels nothing keys, as they stand;
     and its parent's the same way.
 
-    For a job's fingerprint (``waypoints.job_signature``), so moving a
+    For the fingerprint of ``rig``'s job (``waypoints.job_signature``), so moving a
     workpiece, or re-keying it, marks a Motion Check of it as outdated. Read
     off the data, not the scene -- a keyed channel's value as it stands is left
-    out -- so scrubbing the timeline changes nothing, nor does a rename. Only the object's own
+    out -- so scrubbing the timeline changes nothing. Only the object's own
     transform is in it, so a robot's fingerprint is not its joints' keys; but
     an object parented to another armature's bone takes in that bone's, and
     its parent bones', the same way. What drives it from elsewhere -- a
@@ -646,11 +655,12 @@ def fingerprint(obj, depth: int = 0) -> tuple:
         # Where along the bone it hangs, head to tail, where Blender has that.
         factor = getattr(obj, "parent_bone_head_tail_factor", None)
         placed += (
-            _bones(parent, obj.parent_bone),
+            _bones(parent, obj.parent_bone, rig),
             None if factor is None else round(float(factor), 6),
         )
-    constraints = _constraints(obj.constraints)
-    return (animation, still, placed, constraints, fingerprint(parent, depth + 1))
+    constraints = _constraints(obj.constraints, rig)
+    above = fingerprint(parent, rig, depth + 1)
+    return (called(obj, rig), animation, still, placed, constraints, above)
 
 
 def may_move(obj, first, last):

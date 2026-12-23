@@ -38,6 +38,7 @@ from bpy.types import Operator, PropertyGroup
 from ..rig import builder
 from ..rig import collision as geometry
 from ..ui.panel import active_rig
+from .references import called
 
 #: The collection whose objects are obstacles.
 OBSTACLES = "Kinema Obstacles"
@@ -244,7 +245,7 @@ def source_signature(rig) -> str:
             # What would move it on the bone: a fit refuses it, so one added
             # since asks for Fit Again, which says why.
             digest.update(_keys(obj))
-            digest.update(_drivers_and_constraints(obj))
+            digest.update(_drivers_and_constraints(obj, rig))
             if obj.type == "MESH":
                 _hash_mesh(digest, obj)
             else:
@@ -255,7 +256,7 @@ def source_signature(rig) -> str:
                     digest.update(f"{part.name}|".encode())
                     digest.update(np.round(np.array(part.matrix_world), 6).tobytes())
                     digest.update(_keys(part))
-                    digest.update(_drivers_and_constraints(part))
+                    digest.update(_drivers_and_constraints(part, rig))
                     if part.type == "MESH":
                         # Shown only through the instance, so never visible
                         # itself: read as the instance shows it.
@@ -568,7 +569,7 @@ def collision_state(rig, scene) -> str:
         digest.update(np.round([*capsule.a, *capsule.b, capsule.radius], 6).tobytes())
     # The robot's own placement: moved, every capsule is somewhere else. Its
     # pose is the job's, in the waypoints' fingerprint.
-    _placement(digest, rig)
+    _placement(digest, rig, rig)
     # Where its bones rest: Set TCP moves the TCP's, and the tool's capsules
     # with it. Not their pose, which is the job's.
     for bone in rig.data.bones:
@@ -581,20 +582,19 @@ def collision_state(rig, scene) -> str:
         digest.update(np.round(np.concatenate(_local_bounds(obj)), 6).tobytes())
         if obj.type == "MESH":
             _hash_mesh(digest, obj)
-        _placement(digest, obj)
+        _placement(digest, obj, rig)
     return digest.hexdigest()
 
 
-def _placement(digest, obj) -> None:
-    """Where ``obj`` stands, and everything that puts it there, up its parents. Not
-    what any of them is called: a rename moves nothing."""
+def _placement(digest, obj, rig) -> None:
+    """Where ``obj`` stands, and everything that puts it there, up its parents."""
     link = obj
     while link is not None:
-        digest.update(f"{link.parent_type}|{link.parent_bone}|".encode())
+        digest.update(f"{called(link, rig)}|{link.parent_type}|{link.parent_bone}|".encode())
         digest.update(np.round(np.array(link.matrix_parent_inverse), 6).tobytes())
         digest.update(_keys(link))
         digest.update(_unkeyed_transform(link))
-        digest.update(_drivers_and_constraints(link))
+        digest.update(_drivers_and_constraints(link, rig))
         link = link.parent
 
 
@@ -684,7 +684,7 @@ def _unkeyed_transform(obj) -> bytes:
     return "|".join(values).encode()
 
 
-def _drivers_and_constraints(obj) -> bytes:
+def _drivers_and_constraints(obj, rig) -> bytes:
     """What drives an object or constrains it, by every setting it has.
 
     Every setting, not a chosen few: a Copy Location's offset, a driver's
@@ -697,8 +697,9 @@ def _drivers_and_constraints(obj) -> bytes:
     data = obj.animation_data
     for curve in (data.drivers if data is not None else ()):
         variables = [
-            f"{_settings(variable)}<{';'.join(_settings(target) for target in variable.targets)}>"
+            f"{_settings(variable)}<{targets}>"
             for variable in curve.driver.variables
+            for targets in [";".join(_settings(target, rig) for target in variable.targets)]
         ]
         modifiers = [f"{modifier.type}:{_settings(modifier)}" for modifier in curve.modifiers]
         keys = [tuple(round(value, 6) for value in point.co) for point in curve.keyframe_points]
@@ -707,7 +708,7 @@ def _drivers_and_constraints(obj) -> bytes:
             f"{variables}:{modifiers}:{keys}"
         )
     for constraint in obj.constraints:
-        parts.append(f"{constraint.type}:{_settings(constraint)}")
+        parts.append(f"{constraint.type}:{_settings(constraint, rig)}")
     return "|".join(parts).encode()
 
 
@@ -717,10 +718,11 @@ _INTERFACE_ONLY = frozenset(
 )
 
 
-def _settings(struct) -> str:
+def _settings(struct, rig=None) -> str:
     """Every writable setting of ``struct`` but its lists, as the same text in every session.
 
-    What it points to by name, not followed. Numbers rounded, so a value read
+    What it points to by name, not followed, and ``rig`` whatever its name
+    (``references.called``). Numbers rounded, so a value read
     back from a file is the value stored. Flag sets sorted: a set's order
     changes from one Python process to the next.
     """
@@ -730,7 +732,7 @@ def _settings(struct) -> str:
             continue
         value = getattr(struct, prop.identifier)
         if prop.type == "POINTER":
-            value = getattr(value, "name", "") if value is not None else ""
+            value = called(value, rig)
         elif prop.type == "FLOAT":
             value = np.round(np.array(value, dtype=float), 6).tolist()
         elif prop.type == "ENUM" and prop.is_enum_flag:

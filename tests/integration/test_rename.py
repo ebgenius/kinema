@@ -151,3 +151,96 @@ def test_auto_configuration_still_knows_the_rig(arm6, builder, modules, monkeypa
     bpy.app.timers.unregister(retry)
     retry()
     assert solved == [arm6]
+
+
+def _driven_by(obj, path, rig):
+    """Drive ``obj``'s ``path`` by the robot's own X."""
+    driver = obj.driver_add(path, 0).driver
+    variable = driver.variables.new()
+    variable.type = "TRANSFORMS"
+    variable.targets[0].id = rig
+
+
+@pytest.mark.parametrize(
+    ("what", "where"),
+    [
+        # What hangs from the robot is no obstacle to it.
+        ("workpiece", "the robot's child"),
+        ("workpiece", "constrained"),
+        ("workpiece", "on a constrained bone"),
+        ("obstacle", "standing"),
+        ("obstacle", "constrained"),
+        ("obstacle", "driven"),
+    ],
+)
+def test_a_rename_leaves_the_job_as_checked(arm6, builder, modules, what, where):
+    """The robot is in its job's fingerprints wherever something in it hangs from the
+    robot, or follows it: as the robot, not by name."""
+    import bpy
+
+    from .test_collision import _obstacle
+
+    thing = _obstacle("Thing", (0.4, 0.4, 0.2))
+    if where == "the robot's child":
+        thing.parent, thing.parent_type, thing.parent_bone = arm6, "BONE", "joint1"
+    elif where == "constrained":
+        thing.constraints.new("COPY_SCALE").target = arm6
+    elif where == "driven":
+        _driven_by(thing, "location", arm6)
+    elif where == "on a constrained bone":
+        bpy.ops.object.armature_add()
+        other = bpy.context.object
+        other.pose.bones["Bone"].constraints.new("COPY_SCALE").target = arm6
+        thing.parent, thing.parent_type, thing.parent_bone = other, "BONE", "Bone"
+
+    def taken():
+        if what == "workpiece":
+            return modules("ops.references").fingerprint(thing, arm6)
+        return modules("ops.collision").collision_state(arm6, bpy.context.scene)
+
+    bpy.context.view_layer.update()
+    before = taken()
+    arm6.name = "Renamed"
+    assert taken() == before
+    thing.name = "Another"
+    assert taken() != before, "precondition: other objects are told apart by name"
+
+
+def test_a_rename_leaves_the_capsules_fitted(arm6, modules):
+    collision = modules("ops.collision")
+    mesh = next(objects[0] for _, objects in sorted(collision.link_meshes(arm6).items()))
+    _driven_by(mesh, "location", arm6)
+    before = collision.source_signature(arm6)
+    arm6.name = "Renamed"
+    assert collision.source_signature(arm6) == before
+
+
+def test_a_rename_leaves_the_played_motion_as_checked(arm6, modules):
+    """A mimic joint follows its joint by a driver that names the robot."""
+    import bpy
+
+    playback = modules("ops.playback")
+    _driven_by(arm6.pose.bones["joint6"], "rotation_euler", arm6)
+    before = playback.signature(arm6, bpy.context.scene)
+    arm6.name = "Renamed"
+    assert playback.signature(arm6, bpy.context.scene) == before
+
+
+def test_an_obstacle_on_another_armature_is_somewhere_else(arm6, modules):
+    """Two armatures alike but for their pose: which of them an obstacle hangs from
+    says where it is."""
+    import bpy
+
+    from .test_collision import _obstacle
+
+    collision = modules("ops.collision")
+    thing = _obstacle("Thing", (0.4, 0.4, 0.2))
+    armatures = []
+    for x in (0.0, 0.5):
+        bpy.ops.object.armature_add()
+        armatures.append(bpy.context.object)
+        armatures[-1].pose.bones["Bone"].location.x = x
+    thing.parent, thing.parent_type, thing.parent_bone = armatures[0], "BONE", "Bone"
+    before = collision.collision_state(arm6, bpy.context.scene)
+    thing.parent = armatures[1]
+    assert collision.collision_state(arm6, bpy.context.scene) != before

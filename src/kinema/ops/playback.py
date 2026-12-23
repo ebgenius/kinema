@@ -72,7 +72,7 @@ def _drivers(rig, paths, keyed):
             keyed.add((curve.data_path, curve.array_index))
         driver = curve.driver
         variables = tuple(
-            (_settings(var), tuple(_settings(target) for target in var.targets))
+            (_settings(var), tuple(_settings(target, rig) for target in var.targets))
             for var in driver.variables
         )
         yield _curve_signature(curve), _settings(driver), variables

@@ -610,7 +610,7 @@ class TestWhileSolving:
     @pytest.mark.parametrize("setup", ["plain", "on a workpiece", "among obstacles"])
     def test_a_robot_renamed_meanwhile_gets_its_keys(self, arm6, builder, modules, setup):
         """On a workpiece where the robot stands is in the job's fingerprint, and among
-        obstacles in the model's. Its name is in neither."""
+        obstacles in the model's."""
         import bpy
 
         optimize = modules("ops.optimize")
