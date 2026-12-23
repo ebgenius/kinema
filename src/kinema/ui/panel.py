@@ -407,6 +407,9 @@ class KINEMA_PT_joints(KinemaPanelBase, Panel):
             sub = row.row(align=True)
             sub.enabled = limited
             sub.label(text="", icon=icon)
+        from ..ops import takes
+
+        layout.label(text=f"Key All · {takes.source(rig)}")
         row = layout.row(align=True)
         row.operator("kinema.key_joints", text="Key All", icon="DECORATE_KEYFRAME")
         row.operator("kinema.teach_waypoint", text="Teach Waypoint…", icon="KEYFRAME_HLT")
@@ -933,10 +936,13 @@ class KINEMA_PT_motions(KinemaPanelBase, Panel):
 
         # The job's buttons in the order they are pressed, in a box as the quick
         # bar's are: made, checked, optimized, then baked to keys.
+        from ..ops import takes
         from ..ops.optimize import optimizing
 
+        takes.draw(layout, rig)
         checks = rig.kinema_motion_check
         actions = layout.box().column(align=True)
+        actions.enabled = not takes.editing(rig)
         job = actions.column(align=True)
         job.enabled = len(rig.kinema_motions) > 0 or (
             rig.kinema_job_version < 1 and len(rig.kinema_waypoints) > 1

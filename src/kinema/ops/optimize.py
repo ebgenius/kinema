@@ -176,6 +176,12 @@ def prepare(context, rig) -> Job:
     and once more, with Trace Before and After on, to trace it. Writes nothing,
     though it turns Play Before Optimize off, to read the job as optimized.
     """
+    from . import takes
+
+    if not rig.is_editable:
+        raise Refused("Make the robot local to optimize motion")
+    if takes.editing(rig):
+        raise Refused(takes.RETURN)
     before_optimize.play_optimized(rig)
     uneven = wp.uneven_root(rig)
     if uneven:
@@ -825,6 +831,9 @@ def finish(context, job: Job) -> tuple[bool, str, str]:
         message += "; " + _closest(checks or (), job.problem.collision.keep_clear)
     if traced is not None:
         message += f"; traced before and after ({traced:.1f} s)"
+    comparison = before_optimize.kept(rig)
+    if comparison and comparison.get(before_optimize.PROP_SNAPSHOT) == "edited":
+        message += ". Hand edits are available in Play Before Optimize"
     if muted:
         message += f". {strips.muted_text(muted)}"
     return True, ("WARNING" if flagged else "INFO"), message
@@ -870,6 +879,10 @@ def write_keys(context, rig, frames, q, free, plan=None) -> int:
     from .. import handlers
 
     original = context.scene.frame_current
+    from . import takes
+
+    if takes.editing(rig):
+        raise Refused(takes.RETURN)
     before_optimize.play_optimized(rig)
     with handlers.suspended(), strips.editing(rig, context):
         # The job as it was, to revert to and to play: see ops/before_optimize.py.

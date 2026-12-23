@@ -131,13 +131,28 @@ def keep(rig, first: int, last: int, channels) -> None:
 
 
 def drop(rig) -> None:
-    """Remove the kept copy, if there is one: turned off first, if it plays."""
+    """End the comparison, retaining any edits or additional Action users."""
     copy = kept(rig)
     if copy is None:
         return
     play_optimized(rig)
     rig.kinema_before_optimize = None
-    bpy.data.actions.remove(copy)
+    changed = copy_changed(copy)
+    if changed or copy.users > int(copy.use_fake_user):
+        # Promote this very Action so another Generate or Optimize cannot
+        # erase the only copy of a hand edit.
+        from . import takes
+
+        if changed:
+            take = takes.retain(rig, "Before Optimize", copy, _slot(copy, copy.get(PROP_SLOT)))
+            take.ik = bool(copy.get(PROP_IK, take.ik))
+            copy.name = f"{rig.name} Hand edits (before Optimize)"
+        copy.use_fake_user = False
+        for key in list(copy.keys()):
+            if key.startswith("kinema_kept_"):
+                del copy[key]
+    else:
+        bpy.data.actions.remove(copy)
 
 
 def _slot(action, handle):
@@ -176,6 +191,12 @@ def _keys_switch(action, slot) -> bool:
 
 def play_before(rig) -> Outcome:
     """Play the copy in place of the optimised job."""
+    from . import takes
+
+    if not rig.is_editable:
+        return Outcome(False, "ERROR", "Make the robot local to switch playback")
+    if takes.editing(rig):
+        return Outcome(False, "WARNING", takes.RETURN)
     copy, anim = kept(rig), rig.animation_data
     if copy is None or anim is None:
         return Outcome(False, "ERROR", "There's no job kept from before Optimize to play")
@@ -422,9 +443,14 @@ def revert(context, rig) -> Outcome:
     """Put back what the last Optimize wrote, from the kept copy, and check the job:
     what Revert Optimize does."""
     from .. import handlers
+    from . import takes
     from . import waypoints as wp
     from .ik import ik_switch_is_animated
 
+    if not rig.is_editable:
+        return Outcome(False, "ERROR", "Make the robot local to revert optimization")
+    if takes.editing(rig):
+        return Outcome(False, "WARNING", takes.RETURN)
     copy = kept(rig)
     if copy is None:
         return Outcome(False, "ERROR", "There's no job kept from before Optimize to revert to")
@@ -462,6 +488,7 @@ def revert(context, rig) -> Outcome:
             or destinations is None or source is None
         ):
             return Outcome(False, "ERROR", "The job's keys can't be matched with those kept")
+        takes.snapshot(rig, "Before Revert")
         for path, index in _channels(copy):
             _put_back(destinations, source.find(path, index=index), path, index, first, last)
         # Optimize keys the switch over the job, and on the frame either side.

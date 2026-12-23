@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Animation takes** in Motions keep authored and edited Actions alongside
+  the working job. **Edit Copy** makes a separate take for curve editing.
+  **Return to Job** restores playback. **Key All** on a job laid out as NLA
+  strips keys the job directly so one or two poses work across frame changes.
 - **Teach Waypoint** in Joints (FK) records the current pose, with options to
   key all joints or update a waypoint at an unambiguous motion endpoint.
   **Waypoints from Selected Keys** captures authored joint poses and can connect

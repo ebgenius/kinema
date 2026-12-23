@@ -983,8 +983,14 @@ class KINEMA_OT_bake_ik(KinemaRigOperator):
 
     def execute(self, context: bpy.types.Context) -> set[str]:
         rig = active_rig(context)
-        from . import before_optimize
+        from . import before_optimize, takes
 
+        if not rig.is_editable:
+            self.report({"ERROR"}, "Make the robot local to bake motion")
+            return {"CANCELLED"}
+        if takes.editing(rig):
+            self.report({"WARNING"}, takes.RETURN)
+            return {"CANCELLED"}
         # The job as optimized, not the one kept from before.
         before_optimize.play_optimized(rig)
         ik_name = rig.get(builder.PROP_IK_BONE)
@@ -1053,6 +1059,8 @@ class KINEMA_OT_bake_ik(KinemaRigOperator):
                     if ik_switch_is_animated(rig)
                     else None
                 )
+                if not bake.into_strip:
+                    takes.snapshot(rig, "Before Bake")
                 if self.clear_existing:
                     self._clear_keys(rig, bones, self.frame_start, self.frame_end)
 
@@ -1463,8 +1471,10 @@ def _laid_out_job(rig, anim, action):
     job = getattr(rig, "kinema_job_action", None)
     if job is None or job == action or anim is None or anim.use_tweak_mode:
         return None
-    from . import strips
+    from . import strips, takes
 
+    if takes.editing(rig):
+        return None
     if (action is not None and strips.PROP_BAKED in action) or not strips.laid_out(rig):
         return None
     if getattr(job, "layers", None):

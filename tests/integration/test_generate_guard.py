@@ -233,7 +233,9 @@ def test_hand_action_over_job(arm6, api, wp, prefs):
     assert api.generate(arm6).done
     assert wp.replacement_range(arm6) is None
     bpy.context.scene.frame_set(31)
-    assert "FINISHED" in bpy.ops.kinema.key_joints()
+    # A legacy overlay or a key inserted directly through Blender.
+    bone = wp.builder.joint_bones(arm6)[0]
+    assert bone.keyframe_insert("rotation_euler", index=1, frame=31)
     hand = arm6.animation_data.action
     assert hand and hand != arm6.kinema_job_action
     assert wp.replacement_range(arm6) == (1, 61)
@@ -641,6 +643,12 @@ def test_ik_interpolation_outside_job(arm6, wp, api, channel, monkeypatch):
     assert wp.replacement_range(arm6) == (1, 120)
     assert api.generate(arm6).done
     assert tuple(arm6.kinema_generated_range) == (1, 61)
+    # The original stays authored. Only its working copy becomes linear.
+    assert all(p.interpolation == "BEZIER" for p in curve.keyframe_points)
+    curve = next(
+        c for bag in wp.own_fcurve_containers(arm6) for c in bag
+        if c.data_path == goal.path_from_id(channel)
+    )
     assert all(p.interpolation == "LINEAR" for p in curve.keyframe_points)
     assert wp.replacement_range(arm6) is None
     curve.keyframe_points[0].interpolation = "CONSTANT"

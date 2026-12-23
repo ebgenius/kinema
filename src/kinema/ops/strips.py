@@ -464,6 +464,9 @@ def editing(rig, context=None):
     if anim.use_tweak_mode and not leave_tweak(rig):
         yield False
         return
+    from . import takes
+
+    takes.keep_overlay(rig)
     job = rig.kinema_job_action
     slot = _slot(rig)
     if not enabled(context):
@@ -993,6 +996,9 @@ def baking(rig, first: int, last: int, context=None):
                 _enter(anim, *tweaked)
     if state.keep:
         if hand is not None:
+            from . import takes
+
+            takes.retain(rig, "Authored", hand, hand_slot)
             _merge(hand, hand_slot, job, slot)
             _cover(rig, slot)
         _place_bake(rig, baked, baked_slot, float(first), float(last))
