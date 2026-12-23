@@ -281,10 +281,11 @@ when the intervals overlap an existing job. The source Action keeps its handles
 and the path between poses. Generating later can replace both, even after Update.
 
 **Keeping hand animation.** In **Motions**, the playback label shows which
-Action **Key All** will edit. On the first Generate, or when you assign another
-active Action or slot, Kinema keeps it as *Authored* and builds the job in a
-copy. Keys outside the job and unrelated channels still play. Shared Actions
-retain their original slots.
+Action **Key All** will edit. On the first Generate, Kinema keeps the active
+Action as *Authored* and builds the job in a copy. Assigning a different Action
+or slot later also keeps it as *Authored* on Generate. With a job on NLA strips,
+the hand keys merge into the job slot and the original slot stays available.
+Keys outside the job and unrelated channels still play.
 While tweaking your own NLA strip, Blender keeps that strip as the edit destination.
 
 - Use **Edit Copy** to try an alternative on the current Action. Edit the
@@ -351,7 +352,9 @@ its own frames, so the robot plays exactly as it would from that action alone.
 - **Key All** writes directly to the playing job's slot and leaves the active
   Action empty. One pose survives scrubbing and two poses no longer cover the
   whole job. If an active Action, bake or higher NLA strip drives the same
-  joints, resolve the overlap first. Blender's native key commands can still
+  joints, resolve the overlap first. Unsolo any soloed track. For direct
+  keying, use Replace at full influence outside any strip fade.
+  Blender's native key commands can still
   create an overlapping Action.
   Generate retains that Action and merges its keys into the working job.
 - **The job's keys in the editors.** Blender's Action Editor and Graph Editor list the active

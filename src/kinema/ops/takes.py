@@ -71,7 +71,9 @@ def capture(rig, action):
     anim = rig.animation_data
     # A strip job temporarily made active for writing doesn't play through
     # the dormant Action settings. Its copy should play at full strength.
-    if anim.action == action and (action is None or action != rig.kinema_job_action):
+    if anim and anim.action == action and not (
+        strips.active_is_job(rig) and strips.laid_out(rig)
+    ):
         settings.update(
             blend=anim.action_blend_type,
             influence=anim.action_influence,
@@ -104,12 +106,12 @@ def _clone(action, slot, label):
     return copy, strips._same_slot(copy, slot)
 
 
-def snapshot(rig, label):
-    """Retain a complete copy, including all handles and the IK target."""
+def snapshot(rig, label, *, active=False):
+    """Copy the write destination. Bake and Revert already made it active."""
     anim = rig.animation_data
     if anim is None:
         return
-    if not rig.kinema_job_action or (anim.use_tweak_mode and not strips.tweaking(rig)):
+    if active or not rig.kinema_job_action or (anim.use_tweak_mode and not strips.tweaking(rig)):
         action, slot = anim.action, anim.action_slot
     else:
         action, slot = rig.kinema_job_action, strips._slot(rig)
@@ -135,6 +137,13 @@ def before_generate(rig, plan):
     action, slot = anim.action, anim.action_slot
     state = rig.kinema_takes
     same = action == state.working and getattr(slot, "handle", -1) == state.working_slot
+    if (action and not state.is_property_set("working_slot") and state.working is None
+            and rig.kinema_generated_job and rig.kinema_generated_keys
+            and not rig.kinema_job_action and not anim.use_tweak_mode
+            and action.is_editable and action.users - int(action.use_fake_user) == 1):
+        # Older files have no working pointer. Recognize only an unchanged,
+        # unshared result. A different or edited Action gets the safe copy.
+        same = wp.written_keys(rig, *rig.kinema_generated_range) == rig.kinema_generated_keys
     if action and not anim.use_tweak_mode and not rig.kinema_job_action and not same:
         # Keep the original in place for every other user. Start with a
         # copy so unrelated channels and keys outside the job still play.
@@ -148,7 +157,7 @@ def keep_overlay(rig):
     """Preserve an active hand Action from older files before strips merge it."""
     anim = rig.animation_data
     if (rig.kinema_job_action and anim and not anim.use_tweak_mode and anim.action
-            and anim.action != rig.kinema_job_action):
+            and not strips.active_is_job(rig)):
         retain(rig, "Authored", anim.action, anim.action_slot)
 
 
@@ -164,17 +173,16 @@ def _switch(context, rig, index):
     elif not editing(rig):
         _remember(state.previous, rig, anim.action, anim.action_slot)
         tracks = _tracks(rig)
-        # Kinema gives all motion tracks the same name. Store flags in
-        # job order followed by bake order, independent of other tracks.
-        state.muted = json.dumps([track.mute for track in tracks])
-        for track in tracks:
-            track.mute = True
+        state.muted = json.dumps(strips.mute_tracks(tracks))
     if index < 0:
         take = state.previous
         prior = json.loads(state.muted or "[]")
-        for track, flag in zip(_tracks(rig), prior, strict=False):
-            # Earlier files recorded a [name, mute] pair per track.
-            track.mute = flag[1] if isinstance(flag, list) else flag
+        if isinstance(prior, dict):
+            strips.restore_tracks(_tracks(rig), prior)
+        else:
+            # Earlier files recorded flags or [name, mute] pairs in order.
+            for track, flag in zip(_tracks(rig), prior, strict=False):
+                track.mute = flag[1] if isinstance(flag, list) else flag
         state.muted = ""
     else:
         take = state.items_saved[index]
@@ -183,6 +191,10 @@ def _switch(context, rig, index):
     # Never substitute another slot for a deleted job slot on a shared Action.
     action = take.action if take.slot == -1 or slot is not None else None
     strips._activate(rig, action, slot)
+    if action and take.slot == -1 and len(action.slots) > 1:
+        # Returning to a job that had no slot must undo Blender's automatic
+        # assignment by name. Never play another user's slot by accident.
+        anim.action_slot = None
     anim.action_blend_type = take.blend
     anim.action_influence = take.influence
     anim.action_extrapolation = take.extrapolation
@@ -247,12 +259,18 @@ def _refusal(rig, index):
             return "Generate Motion to apply strip timing before copying the job"
         if not editing(rig) and rig.kinema_job_action and anim.action:
             return "An active Action covers the job. Stash it or regenerate first"
-        if not (anim.action or rig.kinema_job_action):
+        action = anim.action or rig.kinema_job_action
+        if not action:
             return "No Action to copy"
+        slot = anim.action_slot if anim.action else strips._slot(rig)
+        if slot is None and len(action.slots) > 1:
+            return "Choose the Action slot to copy first"
     else:
         take = state.items_saved[index]
         if not take.action:
             return "The take's Action was removed"
+        if take.slot == -1 and len(take.action.slots) > 1:
+            return "This take has several Action slots and no recorded slot"
         if take.slot != -1 and before_optimize._slot(take.action, take.slot) is None:
             return "The take's Action slot was removed"
     return ""
@@ -316,7 +334,7 @@ def _covering(track, frame):
     return None
 
 
-def _masked_joint(rig, frame):
+def _strip_refusal(rig, frame):
     """Check user tracks above the job strip playing this frame, in stack order."""
     from . import ik, references
 
@@ -330,14 +348,21 @@ def _masked_joint(rig, frame):
         if strip is None:
             continue
         if track in jobs:
-            return False
+            # Blender ignores the stored influence unless it is animated.
+            # A normal full-strength strip can report influence == 0.
+            if (strip.blend_type != "REPLACE"
+                    or (strip.use_animated_influence and strip.influence < 1.0)
+                    or frame < strip.frame_start + strip.blend_in
+                    or frame > strip.frame_end - strip.blend_out):
+                return "Set the playing job strip to Replace at full influence without a fade"
+            return ""
         if strip.action is None:
             # A transition or meta strip can hide joint keys as well.
-            return True
+            return "Another NLA strip covers the job. Mute it or use Edit Copy"
         if any((fc.data_path, fc.array_index) in channels and references._drives(fc)
                for bag in strips._curves(strip.action, strip.action_slot) for fc in bag):
-            return True
-    return False
+            return "Another NLA strip drives a joint here. Mute it or use Edit Copy"
+    return ""
 
 
 def key_refusal(rig, frame):
@@ -348,11 +373,15 @@ def key_refusal(rig, frame):
         return RETURN if editing(rig) else "Generate Motion again to restore the job strips"
     if before_optimize.playing_before(rig):
         return "Switch back to the optimized job before keying"
+    if anim and anim.use_nla and any(t.is_solo for t in anim.nla_tracks):
+        return "Unsolo the NLA track before keying"
     if editing(rig):
         if _mismatch(rig):
             return "Restore the take's Action and slot before keying"
         if not anim.action or not anim.action.is_editable:
             return "Use Edit Copy for a local take"
+        if anim.action_slot is None and len(anim.action.slots) > 1:
+            return "Choose the take's Action slot before keying"
         return ""
     if anim and anim.action and not anim.action.is_editable:
         return "Use Edit Copy for a local take"
@@ -367,17 +396,13 @@ def key_refusal(rig, frame):
         for t in strips._job_tracks(rig) for s in t.strips
     ):
         return "Generate Motion to apply strip timing before keying"
-    if any(t.is_solo for t in anim.nla_tracks):
-        return "Unsolo the NLA track before keying"
     if any(strips._plays(anim, t) and not s.mute and s.frame_start <= frame <= s.frame_end
            for t in strips._baked_tracks(rig) for s in t.strips):
         return "A bake covers this frame. Mute the bake or use Edit Copy"
     if not any(strips._plays(anim, t) and not s.mute and s.frame_start <= frame <= s.frame_end
                for t in strips._job_tracks(rig) for s in t.strips):
         return "No job strip plays here. Use Edit Copy to key independently"
-    if _masked_joint(rig, frame):
-        return "Another NLA strip drives a joint here. Mute it or use Edit Copy"
-    return ""
+    return _strip_refusal(rig, frame)
 
 
 @contextmanager

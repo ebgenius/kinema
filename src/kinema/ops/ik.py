@@ -1060,7 +1060,7 @@ class KINEMA_OT_bake_ik(KinemaRigOperator):
                     else None
                 )
                 if not bake.into_strip:
-                    takes.snapshot(rig, "Before Bake")
+                    takes.snapshot(rig, "Before Bake", active=True)
                 if self.clear_existing:
                     self._clear_keys(rig, bones, self.frame_start, self.frame_end)
 
@@ -1469,11 +1469,11 @@ def _laid_out_job(rig, anim, action):
     """The job's F-curve collections, where its strips are this rig's own
     animation besides the active action, as a list; None where they aren't."""
     job = getattr(rig, "kinema_job_action", None)
-    if job is None or job == action or anim is None or anim.use_tweak_mode:
+    if job is None or anim is None or anim.use_tweak_mode:
         return None
     from . import strips, takes
 
-    if takes.editing(rig):
+    if takes.editing(rig) or strips.active_is_job(rig):
         return None
     if (action is not None and strips.PROP_BAKED in action) or not strips.laid_out(rig):
         return None

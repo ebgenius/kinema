@@ -528,3 +528,214 @@ def test_reload_while_editing(job, modules, api, tmp_path):
     assert _at(rig, modules, 61) == pytest.approx(B)
     _switch(0)
     assert _at(rig, modules, 61) == pytest.approx(C)
+
+
+@pytest.fixture
+def tiled(planned, prefs, api):
+    prefs.job_as_strips = True
+    assert api.generate(planned).done
+    return planned
+
+
+def test_delete_track_during_take(tiled, modules, tmp_path):
+    import bpy
+
+    strips = modules("ops.strips")
+    base, first, last = strips._job_tracks(tiled)
+    first.mute = True
+    name = tiled.name
+    _switch(-2)
+    tiled.animation_data.nla_tracks.remove(first)
+    last.strips[0].name = "Renamed during editing"
+    path = str(tmp_path / "deleted.blend")
+    assert "FINISHED" in bpy.ops.wm.save_as_mainfile(filepath=path, copy=True)
+    assert "FINISHED" in bpy.ops.wm.open_mainfile(filepath=path, load_ui=False)
+    _switch()
+    base, last = strips._job_tracks(bpy.data.objects[name])
+    assert not base.mute and not last.mute
+
+
+def test_track_order_changes_during_take(tiled, modules):
+    import bpy
+
+    strips = modules("ops.strips")
+    base, first, last = strips._job_tracks(tiled)
+    first.name, last.name = "First", "Last"
+    first.mute = True
+    _switch(-2)
+    first.strips[0].name = "Renamed first"
+    last.strips[0].name = "Renamed last"
+    for track in tiled.animation_data.nla_tracks:
+        track.select = track == first
+    area = next(a for a in bpy.context.screen.areas if a.type == "VIEW_3D")
+    try:
+        area.type = "NLA_EDITOR"
+        region = next(r for r in area.regions if r.type == "WINDOW")
+        with bpy.context.temp_override(area=area, region=region):
+            assert "FINISHED" in bpy.ops.anim.channels_move(direction="UP")
+    finally:
+        area.type = "VIEW_3D"
+    assert strips._job_tracks(tiled) == [base, last, first]
+    _switch()
+    assert not base.mute and first.mute and not last.mute
+
+
+def test_bake_after_removing_job_tracks(tiled, modules):
+    import bpy
+
+    anim = tiled.animation_data
+    for track in list(anim.nla_tracks):
+        anim.nla_tracks.remove(track)
+    bone = modules("rig.builder").joint_bones(tiled)[0]
+    for frame in (1, 21, 41):
+        bone.rotation_euler.y = 0.8
+        assert bone.keyframe_insert("rotation_euler", index=1, frame=frame)
+    action = anim.action
+    original = _keys_by_slot(action)
+    assert action != tiled.kinema_job_action
+    assert "FINISHED" in bpy.ops.kinema.bake_ik(frame_start=10, frame_end=40)
+    assert _keys_by_slot(action) != original
+    assert _keys_by_slot(tiled.kinema_takes.items_saved["Before Bake"].action) == original
+
+
+@pytest.mark.parametrize("operation", ["generate", "bake"])
+def test_authored_slot_of_job_action(tiled, modules, api, operation):
+    import bpy
+
+    anim = tiled.animation_data
+    action = tiled.kinema_job_action
+    authored = action.slots.new(id_type="OBJECT", name="Authored")
+    anim.action, anim.action_slot = action, authored
+    bone = modules("rig.builder").joint_bones(tiled)[0]
+    bone.rotation_euler.y = 0.75
+    assert bone.keyframe_insert("rotation_euler", index=1, frame=151)
+    anim.action_blend_type = "ADD"
+    anim.action_influence = 0.5
+    if operation == "generate":
+        assert api.generate(tiled).done
+    else:
+        assert "FINISHED" in bpy.ops.kinema.bake_ik(frame_start=1, frame_end=21)
+    take = tiled.kinema_takes.items_saved.get("Authored")
+    assert take and take.slot == authored.handle and take.action == action
+    assert take.blend == "ADD" and take.influence == 0.5
+    _switch(tiled.kinema_takes.items_saved.find("Authored"))
+    assert anim.action_slot == authored
+    assert _at(tiled, modules, 151)[0] == pytest.approx(0.75)
+    _switch()
+
+
+def test_legacy_generated_job(planned, prefs, api):
+    prefs.job_as_strips = False
+    assert api.generate(planned).done
+    action = planned.animation_data.action
+    planned.property_unset("kinema_takes")
+    assert planned.kinema_takes.working is None
+    assert api.generate(planned).done
+    assert planned.animation_data.action == action
+    assert not planned.kinema_takes.items_saved
+    assert planned.kinema_takes.working == action
+
+
+def test_legacy_copy_after_clear(planned, modules, api, prefs):
+    prefs.job_as_strips = False
+    assert api.generate(planned).done
+    _key(planned, modules, 31, B)
+    before = modules("ops.before_optimize")
+    before.keep(planned, 1, 121, [])
+    copy = before.kept(planned)
+    del copy["kinema_kept_settings"]
+    planned.animation_data_clear()
+    before.drop(planned)
+    assert planned.kinema_takes.items_saved["Before Optimize"].action == copy
+
+
+def test_unassigned_slots(arm6):
+    import bpy
+
+    anim = arm6.animation_data_create()
+    action = bpy.data.actions.new("Empty")
+    anim.action = action
+    _switch(-2)
+    copy = anim.action
+    for a in (copy, action):
+        for name in (arm6.name, "Other"):
+            a.slots.new(id_type="OBJECT", name=name)
+    anim.action_slot = None
+    assert "CANCELLED" in bpy.ops.kinema.key_joints()
+    _switch()
+    assert anim.action == action and anim.action_slot is None
+    assert "CANCELLED" in bpy.ops.kinema.switch_take(index=0)
+    assert "CANCELLED" in bpy.ops.kinema.switch_take(index=-2)
+    assert anim.action_slot is None
+
+
+def test_removed_comparison_track_then_take(tiled, modules):
+    import bpy
+
+    strips = modules("ops.strips")
+    before = modules("ops.before_optimize")
+    anim = tiled.animation_data
+    with strips.editing(tiled, bpy.context):
+        before.keep(tiled, 1, 121, [])
+        anim.action = None
+    try:
+        assert before.play_before(tiled).done
+        anim.nla_tracks.remove(before._track(tiled))
+        _switch(-2)
+        assert not before.play_before(tiled).done
+        assert not before.revert(bpy.context, tiled).done
+        assert all(t.mute for t in strips._job_tracks(tiled))
+        _switch()
+        assert "FINISHED" in bpy.ops.kinema.check_motion()
+        assert not any(t.mute for t in strips._job_tracks(tiled))
+    finally:
+        before.drop(tiled)
+
+
+def test_solo_while_editing(tiled, modules):
+    import bpy
+
+    _switch(-2)
+    track = modules("ops.strips")._job_tracks(tiled)[-1]
+    track.is_solo = True
+    original = _keys_by_slot(tiled.animation_data.action)
+    bpy.context.scene.frame_set(31)
+    assert "CANCELLED" in bpy.ops.kinema.key_joints()
+    assert "CANCELLED" in bpy.ops.kinema.teach_waypoint(key=True)
+    assert _keys_by_slot(tiled.animation_data.action) == original
+    track.is_solo = False
+    _switch()
+
+
+@pytest.mark.parametrize("mode", ["ADD", "influence", "fade_in", "fade_out"])
+def test_blended_strip_refuses_composite_pose(tiled, modules, mode):
+    import bpy
+
+    anim = tiled.animation_data
+    base, first, _ = modules("ops.strips")._job_tracks(tiled)
+    bone = modules("rig.builder").joint_bones(tiled)[0]
+    for frame in (1, 121):
+        bone.rotation_euler.y = 0.7
+        assert bone.keyframe_insert("rotation_euler", index=1, frame=frame)
+    anim.nla_tracks.new(prev=base).strips.new("Lower", 1, anim.action)
+    anim.action = None
+    strip = first.strips[0]
+    if mode == "ADD":
+        strip.blend_type = "ADD"
+    elif mode == "influence":
+        strip.use_animated_influence = True
+        strip.influence = 0.5
+    elif mode == "fade_in":
+        strip.blend_in = 40
+    else:
+        strip.blend_out = 40
+    bpy.context.scene.frame_set(31)
+    bone.rotation_euler.y = 0.3
+    keys = _keys_by_slot(tiled.kinema_job_action)
+    assert "CANCELLED" in bpy.ops.kinema.key_joints()
+    assert _keys_by_slot(tiled.kinema_job_action) == keys
+    strip.blend_type = "REPLACE"
+    strip.use_animated_influence = False
+    strip.blend_in = strip.blend_out = 0
+    _key(tiled, modules, 31, B)
+    assert _at(tiled, modules, 31) == pytest.approx(B)
