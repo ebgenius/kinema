@@ -647,10 +647,8 @@ def test_different_editor_filters_require_an_explicit_source(teach, arm6):
         graph.type, sheet.type = "PROPERTIES", "OUTLINER"
 
 
-@pytest.mark.parametrize("angle, held", [(-3.0, -3.0), (-2.0, 4.0 - 2 * math.pi), (-0.4, 0.0)])
-def test_channel_driven_mimic_keeps_leader_winding(
-    teach, fixture_dir, clean_scene, tmp_path, angle, held
-):
+@pytest.fixture
+def wide_leader(teach, fixture_dir, clean_scene, tmp_path):
     import bpy
 
     # As in palletizer_mimic, but a wide leader makes Blender read its channel
@@ -662,7 +660,37 @@ def test_channel_driven_mimic_keeps_leader_winding(
     path = tmp_path / "wide.urdf"
     path.write_text(xml, encoding="utf-8")
     bpy.ops.kinema.build_robot(filepath=str(path), enforce_limits=True)
-    rig = bpy.context.active_object
+    return bpy.context.active_object
+
+
+@pytest.mark.parametrize("edit", ["mute", "change"])
+def test_changed_channel_driver_limits_refuse_import(teach, wide_leader, edit):
+    import bpy
+
+    rig = wide_leader
+    leader = teach.builder.joint_bones(rig)[1]
+    stop = leader.constraints[teach.builder.LIMIT_CONSTRAINT]
+    if edit == "mute":
+        stop.mute = True
+    else:
+        stop.max_y = 5.0
+    teach.pose.apply_joint_values(rig, [0.2, -2.0, 0.1, 0.3])
+    bpy.ops.kinema.key_joints()
+    bpy.context.scene.frame_set(bpy.context.scene.frame_current)
+    follower, = teach.builder.mimic_bones(rig)
+    assert follower.rotation_euler.y == pytest.approx((4 - math.tau) * 0.5, abs=1e-5)
+    before = _snapshot(teach, rig)
+    with pytest.raises(RuntimeError, match="Restore the original limits"):
+        bpy.ops.kinema.waypoints_from_selected_keys()
+    assert _snapshot(teach, rig) == before
+    assert not rig.kinema_waypoints
+
+
+@pytest.mark.parametrize("angle, held", [(-3.0, -3.0), (-2.0, 4.0 - 2 * math.pi), (-0.4, 0.0)])
+def test_channel_driven_mimic_keeps_leader_winding(teach, wide_leader, angle, held):
+    import bpy
+
+    rig = wide_leader
     scene = bpy.context.scene
     scene.frame_set(21)
     teach.pose.apply_joint_values(rig, [0.2, angle, 0.1, 0.3])

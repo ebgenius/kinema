@@ -10,7 +10,7 @@ import bpy
 from bpy.props import BoolProperty, StringProperty
 
 from ..rig import builder
-from ..solver.chain import clamp_angle, mimic_rules
+from ..solver.chain import clamp_angle, held_turn_expression, mimic_expression, mimic_rules
 from ..ui.panel import active_rig
 from . import ik, pose, references, strips
 from . import waypoints as wp
@@ -260,6 +260,51 @@ class Selection:
     limited: int
 
 
+def _check_driver_limits(rig, follower):
+    """A wide leader's driver can hold the original limits in its expression.
+
+    Check the immediate leader, even partway down a chain. Transform drivers
+    already see the current constraint. Unrestricted channels have no clamp.
+    """
+    path, index = ik.joint_channel(follower)
+    curve = rig.animation_data.drivers.find(path, index=index)
+    if not curve or not curve.driver.variables:
+        return
+    variable = curve.driver.variables[0]
+    if variable.type != "SINGLE_PROP":
+        return
+    target = variable.targets[0]
+    if target.id != rig or not target.data_path.endswith(".rotation_euler[1]"):
+        return
+    leader = next((
+        bone for bone in builder.moving_bones(rig)
+        if target.data_path == bone.path_from_id("rotation_euler") + "[1]"
+    ), None)
+    if leader is None:
+        raise ValueError(f"Restore the mimic driver on '{follower.name}' or rebuild the rig")
+    low, high, influence = pose.joint_stop(leader)
+    lower = leader.bone.get(builder.PROP_LOWER)
+    upper = leader.bone.get(builder.PROP_UPPER)
+    plain = mimic_expression(
+        follower.bone.get(builder.PROP_MIMIC_MULTIPLIER, 1.0),
+        follower.bone.get(builder.PROP_MIMIC_OFFSET, 0.0),
+    )
+    if curve.driver.expression == plain:
+        if high - low >= math.tau:
+            return
+    elif (
+        lower is not None and upper is not None and influence == 1
+        and math.isclose(low, lower, abs_tol=1e-6, rel_tol=1e-7)
+        and math.isclose(high, upper, abs_tol=1e-6, rel_tol=1e-7)
+        and held_turn_expression(lower, upper) in curve.driver.expression
+    ):
+        return
+    raise ValueError(
+        f"Restore the original limits on '{leader.name}' or rebuild the rig. "
+        f"The mimic driver on '{follower.name}' uses different limits"
+    )
+
+
 def _limited(bone, value, *, preserve_turn):
     """Apply the active Y limit without writing the sampled channel back."""
     low, high, influence = pose.joint_stop(bone)
@@ -312,6 +357,7 @@ def _selection(rig, context=None):
     rules = []
     preserve = set()
     for follower in builder.mimic_bones(rig):
+        _check_driver_limits(rig, follower)
         leader, steps = steps_to(follower.bone)
         if leader not in indices or not steps:
             continue
