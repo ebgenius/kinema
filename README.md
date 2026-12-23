@@ -243,8 +243,10 @@ regeneration, change those frames in the Motions list or retime the motion's NLA
 **Teach Waypoint** beside **Key All** in **Joints (FK)** records the current pose.
 You can key all joints at the same time and add a Joint motion from the previous
 recording to this frame. If you moved the previous motion's NLA strip, the new
-motion starts where that strip now ends. At a frame that identifies one motion
-endpoint, choose **Update** to change that waypoint everywhere it is used.
+motion starts where that strip now ends. **Update** is available when the motion
+endpoints at this frame identify one waypoint. It changes that waypoint wherever
+it is used. If different waypoints share the frame, record a new one or select
+the intended waypoint in **Waypoints** and update it there.
 **Key All** only keys the joints. Live IK can override those keys during
 playback. Turn it off for FK playback or key the IK target too.
 

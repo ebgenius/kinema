@@ -385,6 +385,10 @@ def test_failure_during_motion_creation_rolls_back(teach, arm6, api, monkeypatch
     def fail(*args, **kwargs):
         motion = original(*args, **kwargs)
         if motion.frame_end == 71:
+            if legacy:
+                # Prove the snapshot comparison exercises a real rename.
+                renamed = arm6.kinema_waypoints[0]
+                assert renamed.name == renamed.marker[teach.wp.PROP_WAYPOINT] == "a.001"
             raise RuntimeError("refused motion")
         return motion
 
