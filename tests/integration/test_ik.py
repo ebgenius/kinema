@@ -1210,8 +1210,9 @@ class TestSolverIdentity:
         for obj in list(bpy.data.objects):
             bpy.data.objects.remove(obj, do_unlink=True)
 
-        # A different robot, set up under its *own* name first: were solvers kept by
-        # name, add_ik would clear the very entry this test needs to still be there.
+        # A different robot, set up under its *own* name first. Were solvers kept by
+        # name, renaming it before add_ik would clear the dead rig's entry, and the
+        # test would pass without the fix.
         bpy.ops.kinema.import_urdf(filepath=str(fixture_dir / "arm3.urdf"))
         second = next(o for o in bpy.data.objects if builder.is_kinema_rig(o))
         bpy.context.view_layer.objects.active = second

@@ -607,11 +607,20 @@ class TestOptimizing:
 class TestWhileSolving:
     """Blender stays live while a solve runs, so the rig can change before it lands."""
 
-    def test_a_robot_renamed_meanwhile_gets_its_keys(self, arm6, builder, modules):
+    @pytest.mark.parametrize("setup", ["plain", "on a workpiece", "among obstacles"])
+    def test_a_robot_renamed_meanwhile_gets_its_keys(self, arm6, builder, modules, setup):
+        """On a workpiece where the robot stands is in the job's fingerprint, and among
+        obstacles in the model's. Its name is in neither."""
         import bpy
 
         optimize = modules("ops.optimize")
-        _job(builder, arm6, ROOMY)
+        if setup == "on a workpiece":
+            _on_a_moving_workpiece(builder, arm6)
+        else:
+            _job(builder, arm6, ROOMY)
+        if setup == "among obstacles":
+            _in_the_way(builder, modules, arm6)
+            assert optimize.steers_clear(arm6, bpy.context.scene), "precondition"
         job = optimize.prepare(bpy.context, arm6)
         optimize.dispatch(job)
         arm6.name = "Renamed"

@@ -624,7 +624,7 @@ def fingerprint(obj, depth: int = 0) -> tuple:
     For a job's fingerprint (``waypoints.job_signature``), so moving a
     workpiece, or re-keying it, marks a Motion Check of it as outdated. Read
     off the data, not the scene -- a keyed channel's value as it stands is left
-    out -- so scrubbing the timeline changes nothing. Only the object's own
+    out -- so scrubbing the timeline changes nothing, nor does a rename. Only the object's own
     transform is in it, so a robot's fingerprint is not its joints' keys; but
     an object parented to another armature's bone takes in that bone's, and
     its parent bones', the same way. What drives it from elsewhere -- a
@@ -650,7 +650,7 @@ def fingerprint(obj, depth: int = 0) -> tuple:
             None if factor is None else round(float(factor), 6),
         )
     constraints = _constraints(obj.constraints)
-    return (obj.name, animation, still, placed, constraints, fingerprint(parent, depth + 1))
+    return (animation, still, placed, constraints, fingerprint(parent, depth + 1))
 
 
 def may_move(obj, first, last):

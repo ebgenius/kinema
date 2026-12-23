@@ -586,10 +586,11 @@ def collision_state(rig, scene) -> str:
 
 
 def _placement(digest, obj) -> None:
-    """Where ``obj`` stands, and everything that puts it there, up its parents."""
+    """Where ``obj`` stands, and everything that puts it there, up its parents. Not
+    what any of them is called: a rename moves nothing."""
     link = obj
     while link is not None:
-        digest.update(f"{link.name}|{link.parent_type}|{link.parent_bone}|".encode())
+        digest.update(f"{link.parent_type}|{link.parent_bone}|".encode())
         digest.update(np.round(np.array(link.matrix_parent_inverse), 6).tobytes())
         digest.update(_keys(link))
         digest.update(_unkeyed_transform(link))
