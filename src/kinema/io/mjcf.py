@@ -1,9 +1,8 @@
 """Read MuJoCo MJCF into Kinema's URDF-shaped intermediate representation.
 
-Sixty of the 186 robots in the robot_descriptions catalog ship MJCF only, so
-supporting it roughly doubles Kinema's reach. Producing a
-:class:`~..rig.kinematics.RobotModel` -- the same IR the URDF path builds --
-means the rig builder, solver and panels all work unchanged.
+Some robots ship MJCF only. Producing a :class:`~..rig.kinematics.RobotModel`
+-- the same IR the URDF path builds -- means the rig builder, solver and panels
+all work unchanged.
 
 **Why not just bundle ``mujoco``?** It would be more faithful, but the wheel is
 ~50 MB per platform on top of an already 118 MB payload, for a parser we only
@@ -23,7 +22,10 @@ MJCF and URDF disagree in ways that matter:
 * **Angles may be degrees.** ``<compiler angle="degree">`` is the MuJoCo
   default, the opposite of URDF's radians, and getting it wrong yields a robot
   whose joint limits are off by a factor of 57.
-
+* **Attributes are inherited.** A joint, geom or mesh takes what it doesn't say
+  from its ``class``, else from the ``childclass`` of the nearest body around
+  it, else from the root ``<default>``. Many models write their joint axes and
+  limits only there. See :func:`_read_defaults` and :func:`_attributes`.
 * **A floating base is a ``<freejoint>``.** Every legged model has one. It maps
   to a fixed attachment, because Blender's Root bone already *is* a freely
   movable control -- six IK joints there would be a control no animator wants.
@@ -31,17 +33,16 @@ MJCF and URDF disagree in ways that matter:
 Only the kinematic subset is read: bodies, joints, geoms, meshes and defaults.
 Actuators, contacts, sensors and physics parameters are ignored by design.
 
-Verified against MuJoCo's own ``mj_kinematics`` over all 60 MJCF descriptions
-in the robot_descriptions catalog: 59 parse, and every body frame agrees to
-8.9e-16. The remaining one (Cassie) uses a ``ball`` joint, which has no honest
-single-axis bone equivalent.
+``tests/unit/test_mjcf.py`` holds the joints' axes, anchors and limits, the
+bodies' frames away from the rest pose, and the geoms' placement against
+MuJoCo's own. A ``ball`` joint has no honest single-axis bone equivalent, so a
+model with one (Cassie) is refused.
 """
 
 from __future__ import annotations
 
 import xml.etree.ElementTree as ElementTree
-from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -56,8 +57,12 @@ from ..rig.kinematics import (
 
 #: MJCF joint type -> URDF joint type.
 _JOINT_TYPES = {"hinge": "revolute", "slide": "prismatic"}
-#: Attributes inherited through <default> classes, per element kind.
-_DEFAULTABLE = ("joint", "geom", "mesh", "site", "body")
+#: The elements read that inherit attributes through <default> classes.
+_DEFAULTABLE = ("joint", "geom", "mesh")
+#: Ways to write an orientation other than ``quat``. MuJoCo takes any of these
+#: over a ``quat``, even one written on the element over one inherited, and the
+#: element's own over an inherited one.
+_ORIENTATIONS = ("euler", "axisangle", "xyaxes", "zaxis")
 
 
 class MjcfError(RuntimeError):
@@ -120,49 +125,51 @@ class Compiler:
         return np.radians(value) if self.angle_in_degrees else value
 
 
-@dataclass
-class Defaults:
-    """A ``<default>`` class: attributes inherited by elements naming it."""
-
-    attributes: dict[str, dict[str, str]] = field(default_factory=dict)
-    children: dict[str, Defaults] = field(default_factory=dict)
-
-    def resolved(self, kind: str) -> dict[str, str]:
-        return dict(self.attributes.get(kind, {}))
-
-    def child(self, name: str) -> Defaults:
-        return self.children.get(name, self)
+#: A ``<default>`` class: the attributes elements of each kind inherit from it.
+Defaults = dict[str, dict[str, str]]
 
 
-def _merge_defaults(parent: Defaults, node: ElementTree.Element) -> Defaults:
-    """Build a defaults class inheriting from ``parent``."""
-    merged = Defaults(attributes=deepcopy(parent.attributes))
-    for kind in _DEFAULTABLE:
-        for element in node.findall(kind):
-            merged.attributes.setdefault(kind, {})
-            merged.attributes[kind].update(element.attrib)
-    for child in node.findall("default"):
-        name = child.get("class")
-        if name:
-            merged.children[name] = _merge_defaults(merged, child)
-    # Nested classes remain reachable from the parent scope too.
-    for name, value in parent.children.items():
-        merged.children.setdefault(name, value)
-    return merged
-
-
-def _attributes(element, defaults: Defaults, kind: str, classes: dict) -> dict:
-    """Element attributes with its ``class``'s defaults applied underneath."""
-    class_name = element.get("class")
-    source = classes.get(class_name, defaults) if class_name else defaults
-    values = source.resolved(kind)
-    values.update(element.attrib)
+def _inherit(inherited: dict[str, str], own: dict[str, str]) -> dict[str, str]:
+    """``own`` attributes over ``inherited`` ones, as MuJoCo reads them."""
+    values = dict(inherited)
+    if any(own.get(key) for key in _ORIENTATIONS):
+        for key in _ORIENTATIONS:
+            values.pop(key, None)
+    values.update(own)
+    # A shorter size replaces only the numbers it gives.
+    given, under = own.get("size", "").split(), inherited.get("size", "").split()
+    if given and len(given) < len(under):
+        values["size"] = " ".join(given + under[len(given):])
     return values
 
 
-def _is_free(element: ElementTree.Element) -> bool:
-    """True for a floating-base joint, in either of MJCF's two spellings."""
-    return element.tag == "freejoint" or element.get("type", "hinge") == "free"
+def _read_defaults(node: ElementTree.Element, parent: Defaults, classes: dict) -> Defaults:
+    """The class ``node``, a ``<default>``, holds: its own attributes over those of
+    ``parent``, the class it is nested in. Adds every class nested in it to
+    ``classes`` by name, however deep: a name is the whole model's, not its
+    parent's."""
+    found = {kind: dict(parent.get(kind, {})) for kind in _DEFAULTABLE}
+    for kind in _DEFAULTABLE:
+        for element in node.findall(kind):
+            found[kind] = _inherit(found[kind], element.attrib)
+    for child in node.findall("default"):
+        nested = _read_defaults(child, found, classes)
+        if child.get("class"):
+            classes[child.get("class")] = nested
+    return found
+
+
+def _attributes(element, defaults: Defaults, kind: str, classes: dict) -> dict:
+    """``element``'s attributes over those of the ``class`` it names, or over
+    ``defaults``, the ones where it stands, if it names none."""
+    source = classes.get(element.get("class"), defaults)
+    return _inherit(source.get(kind, {}), element.attrib)
+
+
+def _is_free(tag: str, attributes: dict) -> bool:
+    """True for a floating-base joint, in either of MJCF's two spellings. Its type
+    can be inherited, so ``attributes`` are the joint's with its defaults."""
+    return tag == "freejoint" or attributes.get("type", "hinge") == "free"
 
 
 def _floats(text: str | None, count: int, default) -> np.ndarray:
@@ -234,7 +241,9 @@ def _read_compiler(root: ElementTree.Element) -> Compiler:
     return compiler
 
 
-def _read_meshes(root, compiler: Compiler, base: Path) -> dict[str, tuple[str, np.ndarray]]:
+def _read_meshes(
+    root, compiler: Compiler, base: Path, defaults: Defaults, classes: dict
+) -> dict[str, tuple[str, np.ndarray]]:
     """Asset name -> (absolute mesh path, scale)."""
     meshes: dict[str, tuple[str, np.ndarray]] = {}
     for asset in root.findall("asset"):
@@ -246,19 +255,28 @@ def _read_meshes(root, compiler: Compiler, base: Path) -> dict[str, tuple[str, n
             path = Path(compiler.mesh_dir) / filename if compiler.mesh_dir else Path(filename)
             if not path.is_absolute():
                 path = base / path
-            scale = _floats(element.get("scale"), 3, (1.0, 1.0, 1.0))
+            attributes = _attributes(element, defaults, "mesh", classes)
+            scale = _floats(attributes.get("scale"), 3, (1.0, 1.0, 1.0))
             meshes[name] = (str(path), scale)
     return meshes
 
 
+def _turn_onto(direction) -> np.ndarray:
+    """The smallest rotation that takes +Z onto ``direction``."""
+    target = normalize(np.asarray(direction, dtype=float))
+    axis = np.cross([0.0, 0.0, 1.0], target)
+    norm = float(np.linalg.norm(axis))
+    if norm > 1e-9:
+        return _axis_angle_to_matrix(axis / norm, float(np.arctan2(norm, target[2])))
+    return _axis_angle_to_matrix((1, 0, 0), np.pi) if target[2] < 0 else np.eye(3)
+
+
 def _frame_of(attributes: dict, compiler: Compiler) -> np.ndarray:
-    """The 4x4 placement described by pos plus one of quat/euler/axisangle."""
+    """The 4x4 placement described by pos and an orientation."""
     frame = np.eye(4)
     frame[:3, 3] = _floats(attributes.get("pos"), 3, (0.0, 0.0, 0.0))
 
-    if attributes.get("quat"):
-        frame[:3, :3] = _quat_to_matrix(_floats(attributes["quat"], 4, (1, 0, 0, 0)))
-    elif attributes.get("euler"):
+    if attributes.get("euler"):
         angles = _floats(attributes["euler"], 3, (0, 0, 0))
         frame[:3, :3] = _euler_to_matrix(
             [compiler.to_radians(a) for a in angles], compiler.euler_sequence
@@ -266,16 +284,15 @@ def _frame_of(attributes: dict, compiler: Compiler) -> np.ndarray:
     elif attributes.get("axisangle"):
         values = _floats(attributes["axisangle"], 4, (0, 0, 1, 0))
         frame[:3, :3] = _axis_angle_to_matrix(values[:3], compiler.to_radians(values[3]))
+    elif attributes.get("xyaxes"):
+        values = _floats(attributes["xyaxes"], 6, (1, 0, 0, 0, 1, 0))
+        x_axis = normalize(values[:3])
+        y_axis = normalize(values[3:] - x_axis * float(x_axis @ values[3:]))
+        frame[:3, :3] = np.column_stack((x_axis, y_axis, np.cross(x_axis, y_axis)))
     elif attributes.get("zaxis"):
-        # Shorthand: rotate +Z onto the given direction.
-        target = normalize(_floats(attributes["zaxis"], 3, (0, 0, 1)))
-        axis = np.cross([0.0, 0.0, 1.0], target)
-        norm = float(np.linalg.norm(axis))
-        if norm > 1e-9:
-            angle = float(np.arctan2(norm, float(np.dot([0, 0, 1], target))))
-            frame[:3, :3] = _axis_angle_to_matrix(axis / norm, angle)
-        elif target[2] < 0:
-            frame[:3, :3] = _axis_angle_to_matrix((1, 0, 0), np.pi)
+        frame[:3, :3] = _turn_onto(_floats(attributes["zaxis"], 3, (0, 0, 1)))
+    elif attributes.get("quat"):
+        frame[:3, :3] = _quat_to_matrix(_floats(attributes["quat"], 4, (1, 0, 0, 0)))
     return frame
 
 
@@ -287,10 +304,21 @@ def _visual_for(attributes, compiler, meshes, offset: np.ndarray) -> VisualSpec 
     if attributes.get("mesh"):
         geom_type = "mesh"
 
-    frame = offset @ _frame_of(attributes, compiler)
+    frame = _frame_of(attributes, compiler)
     rgba = attributes.get("rgba")
     color = tuple(_floats(rgba, 4, (0.7, 0.7, 0.7, 1.0))) if rgba else None
     size = _floats(attributes.get("size"), 3, (0.01, 0.01, 0.01))
+    if attributes.get("fromto") and geom_type in ("box", "capsule", "cylinder"):
+        # The two ends of its Z, in place of a pos, an orientation and a length.
+        # MuJoCo's +Z runs from the second to the first.
+        ends = _floats(attributes["fromto"], 6, np.zeros(6))
+        along = ends[:3] - ends[3:]
+        frame = np.eye(4)
+        frame[:3, 3] = (ends[:3] + ends[3:]) / 2.0
+        frame[:3, :3] = _turn_onto(along)
+        half = float(np.linalg.norm(along)) / 2.0
+        size = np.array([size[0], size[0], half] if geom_type == "box" else [size[0], half, 0.0])
+    frame = offset @ frame
     name = attributes.get("name")
 
     if geom_type == "mesh":
@@ -325,11 +353,10 @@ def _visual_for(attributes, compiler, meshes, offset: np.ndarray) -> VisualSpec 
 # the tree walk
 # --------------------------------------------------------------------------
 class _Builder:
-    def __init__(self, compiler: Compiler, meshes: dict, classes: dict, defaults: Defaults):
+    def __init__(self, compiler: Compiler, meshes: dict, classes: dict):
         self.compiler = compiler
         self.meshes = meshes
         self.classes = classes
-        self.defaults = defaults
         self.links: dict[str, LinkSpec] = {}
         self.joints: list[JointSpec] = []
         self._anonymous = 0
@@ -338,23 +365,25 @@ class _Builder:
         self._anonymous += 1
         return f"{prefix}_{self._anonymous}"
 
-    def walk(self, body: ElementTree.Element, parent_link: str) -> None:
-        attributes = _attributes(body, self.defaults, "body", self.classes)
-        body_name = attributes.get("name") or self.unique("body")
-        body_frame = _frame_of(attributes, self.compiler)
+    def walk(self, body: ElementTree.Element, parent_link: str, defaults: Defaults) -> None:
+        """Add ``body`` and the bodies in it under ``parent_link``. ``defaults`` are
+        the ones where it stands; its ``childclass`` replaces them in it."""
+        defaults = self.classes.get(body.get("childclass"), defaults)
+        body_name = body.get("name") or self.unique("body")
+        body_frame = _frame_of(body.attrib, self.compiler)
 
-        joint_elements = [
-            element
+        found = [
+            (element.tag, _attributes(element, defaults, "joint", self.classes))
             for element in body.findall("joint") + body.findall("freejoint")
-            if not _is_free(element)
         ]
+        joints = [attributes for tag, attributes in found if not _is_free(tag, attributes)]
         # A body with no joints is welded to its parent. So is a floating base:
         # a <freejoint> means the robot is not attached to the world, which
         # every legged MJCF model uses, and in Blender that is exactly what the
         # Root bone already is -- a freely movable control. Expanding it into
         # six IK joints instead would hand an animator a control they would only
         # ever want to move by hand.
-        if not joint_elements:
+        if not joints:
             self.links[body_name] = LinkSpec(name=body_name)
             self.joints.append(
                 JointSpec(
@@ -363,8 +392,8 @@ class _Builder:
                     origin=body_frame, axis=np.array([1.0, 0.0, 0.0]),
                 )
             )
-            self._add_geoms(body, body_name, np.eye(4))
-            self._recurse(body, body_name)
+            self._add_geoms(body, body_name, np.eye(4), defaults)
+            self._recurse(body, body_name, defaults)
             return
 
         # One URDF joint per MJCF joint. Several on one body become a chain of
@@ -381,11 +410,10 @@ class _Builder:
         # whose joints have p = 0 and badly wrong on those that do not.
         current_parent = parent_link
         accumulated = body_frame
-        last = len(joint_elements) - 1
+        last = len(joints) - 1
         last_pivot = np.eye(4)
 
-        for index, element in enumerate(joint_elements):
-            joint_attributes = _attributes(element, self.defaults, "joint", self.classes)
+        for index, joint_attributes in enumerate(joints):
             joint_type = joint_attributes.get("type", "hinge")
             if joint_type not in _JOINT_TYPES:
                 # "ball" is the realistic remainder: a 3-DoF spherical joint
@@ -450,10 +478,10 @@ class _Builder:
             )
         )
 
-        self._add_geoms(body, body_name, np.eye(4))
-        self._recurse(body, body_name)
+        self._add_geoms(body, body_name, np.eye(4), defaults)
+        self._recurse(body, body_name, defaults)
 
-    def _add_geoms(self, body, link_name: str, offset: np.ndarray) -> None:
+    def _add_geoms(self, body, link_name: str, offset: np.ndarray, defaults: Defaults) -> None:
         """Sort a body's geoms into visual and collision.
 
         MJCF has no visual/collision distinction in the format -- ``group`` is
@@ -468,7 +496,7 @@ class _Builder:
         """
         link = self.links[link_name]
         for element in body.findall("geom"):
-            attributes = _attributes(element, self.defaults, "geom", self.classes)
+            attributes = _attributes(element, defaults, "geom", self.classes)
             geometry = _visual_for(attributes, self.compiler, self.meshes, offset)
             if geometry is None:
                 continue
@@ -477,11 +505,11 @@ class _Builder:
             target = link.collisions if is_collision else link.visuals
             target.append(geometry)
 
-    def _recurse(self, body, link_name: str) -> None:
+    def _recurse(self, body, link_name: str, defaults: Defaults) -> None:
         # The child body's own frame is relative to this body's frame, which
         # after a jointed body means relative to the last pivot.
         for child in body.findall("body"):
-            self.walk(child, link_name)
+            self.walk(child, link_name, defaults)
 
 
 def model_from_mjcf(path: str | Path) -> RobotModel:
@@ -495,23 +523,23 @@ def model_from_mjcf(path: str | Path) -> RobotModel:
         raise MjcfError(f"{path.name} is not an MJCF file (root tag <{root.tag}>)")
 
     compiler = _read_compiler(root)
-    meshes = _read_meshes(root, compiler, path.parent)
-
-    defaults = Defaults()
+    defaults: Defaults = {}
     classes: dict[str, Defaults] = {}
     for element in root.findall("default"):
-        defaults = _merge_defaults(defaults, element)
-        classes.update(defaults.children)
+        defaults = _read_defaults(element, defaults, classes)
+        # The root class goes by "main" where it isn't named.
+        classes[element.get("class") or "main"] = defaults
+    meshes = _read_meshes(root, compiler, path.parent, defaults, classes)
 
     worldbody = root.find("worldbody")
     if worldbody is None:
         raise MjcfError(f"{path.name} has no <worldbody>")
 
-    builder = _Builder(compiler, meshes, classes, defaults)
+    builder = _Builder(compiler, meshes, classes)
     root_name = "world"
     builder.links[root_name] = LinkSpec(name=root_name)
     for body in worldbody.findall("body"):
-        builder.walk(body, root_name)
+        builder.walk(body, root_name, defaults)
 
     if not builder.joints:
         raise MjcfError(f"{path.name} contains no bodies under <worldbody>")
