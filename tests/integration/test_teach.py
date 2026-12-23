@@ -363,13 +363,18 @@ def test_failure_during_motion_creation_rolls_back(teach, arm6, api, monkeypatch
     _legacy(api, arm6)
     if not legacy:
         teach.wp.convert_saved_before_motions(arm6)
+    else:
+        # A legacy file can predate today's unique-name callback.
+        arm6.kinema_waypoints[1]["name"] = "a"
+        arm6.kinema_waypoints[1].marker[teach.wp.PROP_WAYPOINT] = "a"
     arm6.kinema_active_waypoint = 0
 
     def snapshot():
         return (
             _snapshot(teach, arm6), arm6.kinema_job_version, arm6.kinema_last_recorded,
             arm6.kinema_last_recorded_frame, arm6.kinema_active_waypoint, arm6.kinema_active_motion,
-            [(p.name, p.uid) for p in arm6.kinema_waypoints],
+            [(p.name, p.uid, p.marker.name, p.marker[teach.wp.PROP_WAYPOINT])
+             for p in arm6.kinema_waypoints],
             [(m.start, m.end) for m in arm6.kinema_motions], set(bpy.data.objects.keys()),
         )
 
@@ -446,3 +451,155 @@ def test_partially_enabled_stop_requires_a_choice(teach, arm6):
     stop.mute = True
     assert "FINISHED" in bpy.ops.kinema.waypoints_from_selected_keys()
     assert _q(arm6.kinema_waypoints[0])[1] == pytest.approx(2.8)
+
+
+@pytest.mark.parametrize("kind", ["GRAPH_EDITOR", "DOPESHEET_EDITOR"])
+@pytest.mark.parametrize("filtered", [True, False])
+def test_hidden_selected_keys_do_not_add_frames(teach, arm6, kind, filtered):
+    import bpy
+
+    bones = _block(teach, arm6)
+    curves = _curves(teach, arm6)
+    curves[0].keyframe_points.insert(11, 0.3)
+    bpy.ops.object.mode_set(mode="POSE")
+    ctx = bpy.context
+    area = next(a for a in ctx.screen.areas if a.type == "VIEW_3D")
+    try:
+        for pb in arm6.pose.bones:
+            pb.select = pb == bones[0]
+        area.type = kind
+        if kind == "DOPESHEET_EDITOR":
+            area.spaces.active.mode = "DOPESHEET"
+        area.spaces.active.dopesheet.show_only_selected = filtered
+        region = next(r for r in area.regions if r.type == "WINDOW")
+        with ctx.temp_override(area=area, region=region):
+            visible = list(ctx.visible_fcurves)
+            assert len(visible) == (1 if filtered else 6)
+            ops = bpy.ops.graph if kind == "GRAPH_EDITOR" else bpy.ops.action
+            ops.select_all(action="DESELECT")
+            curves[0].keyframe_points[1].select_control_point = True
+            assert curves[1].keyframe_points[0].select_control_point == filtered
+            assert [p.frame for p in teach._selection(arm6, ctx).points] == [11]
+        before = _snapshot(teach, arm6)
+        assert "FINISHED" in bpy.ops.kinema.waypoints_from_selected_keys()
+        assert _snapshot(teach, arm6) == before
+        assert len(arm6.kinema_waypoints) == 1
+        assert _q(arm6.kinema_waypoints[0]) == pytest.approx([fc.evaluate(11) for fc in curves])
+    finally:
+        area.type = "VIEW_3D"
+        bpy.ops.object.mode_set(mode="OBJECT")
+
+
+@pytest.mark.parametrize("update", [False, True])
+def test_refused_teach_reports_reason_without_traceback(teach, arm6, api, update):
+    import bpy
+
+    api.add_waypoint(arm6, "a", A)
+    api.add_waypoint(arm6, "b", B)
+    api.add_motion(arm6, "a", "b", 1, 21)
+    bpy.context.scene.frame_set(21)
+    arm6.kinema_active_waypoint = 1
+    marker = arm6.kinema_waypoints[1].marker
+    marker.parent_type = "BONE"
+    marker.parent_bone = teach.builder.joint_bones(arm6)[2].name
+    with pytest.raises(RuntimeError, match="parented to the robot's bone") as err:
+        bpy.ops.kinema.teach_waypoint(key=True, update=update)
+    assert "Traceback" not in str(err.value)
+    assert len(arm6.kinema_waypoints) == 2
+    assert not arm6.animation_data or not arm6.animation_data.action
+
+
+def test_record_continues_from_connected_import(teach, arm6):
+    import bpy
+
+    bpy.context.scene.frame_set(1)
+    bpy.ops.kinema.teach_waypoint(name="home")
+    for frame, values in ((11, A), (31, B)):
+        bpy.context.scene.frame_set(frame)
+        teach.pose.apply_joint_values(arm6, values)
+        bpy.ops.kinema.key_joints()
+    bpy.ops.kinema.waypoints_from_selected_keys()
+    assert arm6.kinema_last_recorded == arm6.kinema_waypoints[0].uid
+    bpy.ops.kinema.waypoints_from_selected_keys(connect=True)
+    assert arm6.kinema_last_recorded == arm6.kinema_waypoints[-1].uid
+    bpy.context.scene.frame_set(51)
+    bpy.ops.kinema.add_waypoint()
+    assert [(m.frame_start, m.frame_end) for m in arm6.kinema_motions] == [(11, 31), (31, 51)]
+
+
+def test_nearly_coincident_keys_count_once(teach, arm6):
+    import bpy
+
+    _block(teach, arm6)
+    curves = _curves(teach, arm6)
+    curves[1].keyframe_points[-1].co.x = 21.00002
+    assert "FINISHED" in bpy.ops.kinema.waypoints_from_selected_keys(connect=True)
+    assert len(arm6.kinema_waypoints) == 2
+    assert arm6.kinema_motions[0].frame_end == 21
+
+
+@pytest.mark.parametrize("influence, muted", [
+    (0, False), (0.25, False), (0.5, False), (1, False), (1, True),
+])
+def test_mimic_uses_edited_stop(teach, fixture_dir, clean_scene, influence, muted):
+    import bpy
+
+    bpy.ops.kinema.build_robot(filepath=str(fixture_dir / "palletizer_mimic.urdf"))
+    rig = bpy.context.active_object
+    mimic, = teach.builder.mimic_bones(rig)
+    stop = mimic.constraints[teach.builder.LIMIT_CONSTRAINT]
+    mimic.bone[teach.builder.PROP_LOWER] = -0.5
+    mimic.bone[teach.builder.PROP_UPPER] = 0.5
+    stop.min_y, stop.max_y = -0.2, 0.2
+    stop.influence, stop.mute = influence, muted
+    scene = bpy.context.scene
+    scene.frame_set(1)
+    bpy.ops.kinema.key_joints()
+    scene.frame_set(21)
+    teach.pose.apply_joint_values(rig, [0.2, 0.9, 0.1, 0.3])
+    bpy.ops.kinema.key_joints()
+    scene.frame_set(21)
+    expected = teach.wp._flatten(teach.wp._tool_matrix(rig))
+    scene.frame_set(1)
+    before = _snapshot(teach, rig)
+    bpy.ops.kinema.waypoints_from_selected_keys()
+    assert _snapshot(teach, rig) == before
+    assert tuple(rig.kinema_waypoints[1].pose) == pytest.approx(expected, abs=1e-5)
+
+
+def test_joint_selection_scopes_frames_without_an_editor(teach, arm6):
+    bones = _block(teach, arm6)
+    curves = _curves(teach, arm6)
+    for pb in arm6.pose.bones:
+        pb.select = pb == bones[1]
+    curves[1].keyframe_points[0].select_control_point = False
+    selected = teach._selection(arm6, SimpleNamespace())
+    assert selected.sources == (bones[1].name,)
+    assert [p.frame for p in selected.points] == [21]
+    assert selected.points[0].values == pytest.approx(B)
+
+
+def test_different_editor_filters_require_an_explicit_source(teach, arm6):
+    import bpy
+
+    ctx = bpy.context
+    bones = _block(teach, arm6)
+    for pb in arm6.pose.bones:
+        pb.select = pb == bones[0]
+    graph = next(a for a in ctx.screen.areas if a.type == "PROPERTIES")
+    sheet = next(a for a in ctx.screen.areas if a.type == "OUTLINER")
+    try:
+        graph.type = "GRAPH_EDITOR"
+        graph.spaces.active.dopesheet.show_only_selected = True
+        sheet.type = "DOPESHEET_EDITOR"
+        sheet.spaces.active.mode = "DOPESHEET"
+        sheet.spaces.active.dopesheet.show_only_selected = False
+        with pytest.raises(RuntimeError, match="different joints"):
+            bpy.ops.kinema.waypoints_from_selected_keys()
+        assert not arm6.kinema_waypoints
+        with ctx.temp_override(area=graph):
+            assert teach._selection(arm6, ctx).sources == (bones[0].name,)
+        with ctx.temp_override(area=sheet):
+            assert len(teach._selection(arm6, ctx).sources) == len(bones)
+    finally:
+        graph.type, sheet.type = "PROPERTIES", "OUTLINER"

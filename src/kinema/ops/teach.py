@@ -169,17 +169,51 @@ class KINEMA_OT_teach_waypoint(wp.KinemaWaypointOperator):
                 self.report({"ERROR"}, "Choose a frame with one unambiguous waypoint")
                 return {"CANCELLED"}
             index = next(i for i, p in enumerate(rig.kinema_waypoints) if p == endpoint)
-            result = bpy.ops.kinema.update_waypoint("EXEC_DEFAULT", False, index=index)
+            operation = bpy.ops.kinema.update_waypoint
+            options = {"index": index}
         else:
             if self.connect and conflict:
                 self.report({"ERROR"}, f"{conflict}. Turn off Add Joint Motion")
                 return {"CANCELLED"}
-            result = bpy.ops.kinema.add_waypoint(
-                "EXEC_DEFAULT", False, name=point.name, motion=self.connect and previous is not None
-            )
+            operation = bpy.ops.kinema.add_waypoint
+            options = {"name": point.name, "motion": self.connect and previous is not None}
+        try:
+            result = operation("EXEC_DEFAULT", False, **options)
+        except RuntimeError as exc:
+            # bpy.ops raises on an inner operator's ERROR report.
+            self.report({"ERROR"}, str(exc).strip().removeprefix("Error: "))
+            return {"CANCELLED"}
         if "FINISHED" in result and self.key:
             bpy.ops.kinema.key_joints("EXEC_DEFAULT", False)
         return result
+
+
+def _frame_sources(context, bones, curves):
+    """Only visible selected keys choose times. All joint curves supply values."""
+    pairs = [(b, fc) for b, fc in zip(bones, curves, strict=True) if fc is not None]
+    screen = getattr(context, "screen", None)
+    editors = [
+        area for area in (screen.areas if screen else ())
+        if area.ui_type in {"FCURVES", "DOPESHEET", "ACTION"}
+    ]
+    if getattr(context, "area", None) in editors:
+        editors = [context.area]
+    if not editors:
+        # With no curve editor in this screen, scope a pose selection explicitly.
+        if any(b.select for b in bones):
+            pairs = [(b, fc) for b, fc in pairs if b.select]
+        return pairs
+
+    shown = None
+    for area in editors:
+        region = next(r for r in area.regions if r.type == "WINDOW")
+        with context.temp_override(area=area, region=region):
+            visible = set(context.visible_fcurves or ())
+        found = [(b, fc) for b, fc in pairs if fc in visible]
+        if shown is not None and found != shown:
+            raise ValueError("Editors show different joints. Use F3 in the intended editor")
+        shown = found
+    return shown
 
 
 def _selected_times(rig, anim, curves):
@@ -206,15 +240,18 @@ def _selected_times(rig, anim, curves):
         frame = round(scene_time)
         if abs(frame - scene_time) > 0.0001:
             raise ValueError(f"Use whole motion frames. Move the key at subframe {scene_time:g}")
-        if last is not None and frame <= last:
-            raise ValueError("Separate the selected keys onto distinct scene frames")
-        yield frame, t
+        if frame == last:
+            continue
+        # Sample the whole scene frame, independent of which joint's key was
+        # a few float units earlier than the others.
+        yield frame, ik.action_frame(rig, frame)
         last = frame
 
 
 @dataclass(frozen=True)
 class Selection:
     action: str
+    sources: tuple[str, ...]
     unkeyed: int
     points: tuple[Capture, ...]
     conflict: str
@@ -223,30 +260,22 @@ class Selection:
 
 def _limited(bone, value):
     """Apply the active Y limit without writing the sampled channel back."""
-    constraint = bone.constraints.get(builder.LIMIT_CONSTRAINT)
-    if (
-        not constraint or not constraint.enabled or constraint.mute
-        or not constraint.influence or not math.isfinite(value)
-    ):
+    low, high, influence = pose.joint_stop(bone)
+    if not influence or not math.isfinite(value):
         return value
-    if constraint.type == "LIMIT_ROTATION":
-        if not constraint.use_limit_y:
-            return value
-        low, high = constraint.min_y, constraint.max_y
+    if bone.bone.get(builder.PROP_JOINT_TYPE) != "prismatic":
         held = clamp_angle(value, low, high)
         # Use the equivalent turn inside a bounded range, including at a stop.
         if 0 < high - low < math.tau and not low <= held <= high:
             held -= math.tau * round((held - (low + high) / 2) / math.tau)
     else:
-        held = max(value, constraint.min_y) if constraint.use_min_y else value
-        if constraint.use_max_y:
-            held = min(held, constraint.max_y)
-    if held != value and constraint.influence != 1:
+        held = min(max(value, low), high)
+    if held != value and influence != 1:
         raise ValueError(f"Set the joint limit influence on '{bone.name}' to zero or one")
     return held
 
 
-def _selection(rig):
+def _selection(rig, context=None):
     bones = _joints(rig)
     anim = rig.animation_data
     if not anim or not anim.action:
@@ -260,11 +289,14 @@ def _selection(rig):
                     raise ValueError("Multiple curves drive a joint. Isolate one Action layer")
                 channels[key] = fc
     curves = list(channels.values())
+    sources = _frame_sources(context or bpy.context, bones, curves)
+    if not sources:
+        raise ValueError("Show joint curves for this robot and select keys to import")
     current = pose.joint_values(rig)
     # Evaluate in Action time. Only the motion intervals are in scene time.
     samples = []
     limited = 0
-    for frame, t in _selected_times(rig, anim, curves):
+    for frame, t in _selected_times(rig, anim, [fc for _, fc in sources]):
         raw = tuple(
             fc.evaluate(t) if fc is not None else value
             for fc, value in zip(curves, current, strict=True)
@@ -276,19 +308,28 @@ def _selection(rig):
     conflict = ""
     if len(points) > 1:
         conflict = _conflict(_timeline(rig)[0], points[0].frame, points[-1].frame)
-    return Selection(anim.action.name, curves.count(None), points, conflict, limited)
+    names = tuple(b.name for b, _ in sources)
+    return Selection(anim.action.name, names, curves.count(None), points, conflict, limited)
 
 
 def _import_selection(rig, selection, connect):
     """Keep the original job intact if any waypoint or motion write fails."""
     points, motions = rig.kinema_waypoints, rig.kinema_motions
     first, motion_count = len(points), len(motions)
-    restore = ["kinema_active_waypoint", "kinema_active_motion", "kinema_unconverted"]
+    restore = [
+        "kinema_active_waypoint", "kinema_active_motion", "kinema_unconverted",
+        "kinema_last_recorded", "kinema_last_recorded_frame",
+    ]
     legacy = []
     if rig.kinema_job_version < wp.JOB_VERSION:
-        legacy = [(p.uid, p.name) for p in points]
+        for p in points:
+            marker = p.marker
+            label = None
+            if marker is not None and wp.PROP_WAYPOINT in marker:
+                label = (marker.name, marker[wp.PROP_WAYPOINT])
+            legacy.append((p.uid, p.name, label))
         restore.extend((
-            "kinema_job_version", "kinema_last_recorded", "kinema_last_recorded_frame",
+            "kinema_job_version",
             "kinema_motion_check_job", "kinema_generated_job", "kinema_optimized_job",
         ))
     saved = {prop: getattr(rig, prop) for prop in restore}
@@ -298,10 +339,12 @@ def _import_selection(rig, selection, connect):
             _, error = wp.new_waypoint(rig, point.name, values=point.values)
             if error:
                 raise ValueError(error)
-        if connect:
+        if connect and len(selection.points) > 1:
             pairs = zip(selection.points, selection.points[1:], strict=False)
             for i, (a, b) in enumerate(pairs, first):
                 wp.new_motion(rig, points[i], points[i + 1], a.frame, b.frame, blend=0)
+            rig.kinema_last_recorded = points[-1].uid
+            rig.kinema_last_recorded_frame = selection.points[-1].frame
     except Exception:
         # A writer may have appended its row before raising. Remove even motions
         # whose endpoints were never set, then let delete_waypoint unlink markers.
@@ -309,10 +352,14 @@ def _import_selection(rig, selection, connect):
             motions.remove(len(motions) - 1)
         while len(points) > first:
             wp.delete_waypoint(rig, len(points) - 1)
-        for i, (uid, name) in enumerate(legacy):
+        for i, (uid, name, label) in enumerate(legacy):
             points[i].uid = uid
             if points[i].name != name:
-                points[i].name = name
+                # RNA assignment would uniquify a legacy duplicate again.
+                points[i]["name"] = name
+                if label is not None:
+                    marker = points[i].marker
+                    marker.name, marker[wp.PROP_WAYPOINT] = label
         for prop, value in saved.items():
             setattr(rig, prop, value)
         raise
@@ -332,7 +379,7 @@ class KINEMA_OT_waypoints_from_selected_keys(wp.KinemaWaypointOperator):
 
     def invoke(self, context, event):
         try:
-            self._preview = _selection(active_rig(context))
+            self._preview = _selection(active_rig(context), context)
         except ValueError as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
@@ -343,6 +390,7 @@ class KINEMA_OT_waypoints_from_selected_keys(wp.KinemaWaypointOperator):
         preview = self._preview
         points = preview.points
         layout.label(text=f"Authored FK in '{preview.action}' • {len(points)} poses")
+        layout.label(text="Frames from " + ", ".join(preview.sources))
         layout.label(text="Ignores Live IK and NLA mixing. Uses the current base and tool.")
         if preview.unkeyed:
             layout.label(text=f"{preview.unkeyed} joints without curves keep their current values")
@@ -376,7 +424,7 @@ class KINEMA_OT_waypoints_from_selected_keys(wp.KinemaWaypointOperator):
     def execute(self, context):
         rig = active_rig(context)
         try:
-            selection = _selection(rig)
+            selection = _selection(rig, context)
             if selection != getattr(self, "_preview", selection):
                 raise ValueError("The selection changed. Preview the poses again")
             if len(selection.points) > CONFIRM_ABOVE and not self.confirm_many:
@@ -393,7 +441,8 @@ class KINEMA_OT_waypoints_from_selected_keys(wp.KinemaWaypointOperator):
             self.report({"ERROR"}, f"Could not import selected keys. {exc}")
             return {"CANCELLED"}
         count = len(selection.points)
-        self.report({"INFO"}, f"Created {count} waypoints from '{selection.action}'")
+        noun = "waypoint" if count == 1 else "waypoints"
+        self.report({"INFO"}, f"Created {count} {noun} from '{selection.action}'")
         return {"FINISHED"}
 
 

@@ -35,6 +35,22 @@ def apply_joint_values(rig, values) -> None:
             pose_bone.rotation_euler[1] = float(value)
 
 
+def joint_stop(bone):
+    """Bounds and influence of the local Y limit as configured in Blender."""
+    constraint = bone.constraints.get(builder.LIMIT_CONSTRAINT)
+    if not constraint or not constraint.enabled or constraint.mute or not constraint.influence:
+        return -math.inf, math.inf, 0.0
+    if constraint.type == "LIMIT_ROTATION":
+        if not constraint.use_limit_y:
+            return -math.inf, math.inf, 0.0
+        return constraint.min_y, constraint.max_y, constraint.influence
+    return (
+        constraint.min_y if constraint.use_min_y else -math.inf,
+        constraint.max_y if constraint.use_max_y else math.inf,
+        constraint.influence,
+    )
+
+
 def bone_matrices(rig, values) -> dict:
     """Every pose bone's matrix with the joints at ``values`` and their mimics
     following them. Other bones retain their current pose without moving the rig.
@@ -50,7 +66,7 @@ def bone_matrices(rig, values) -> dict:
         bone.name: float(value)
         for bone, value in zip(builder.joint_bones(rig), values, strict=False)
     }
-    steps_to = mimic_rules(rig)
+    steps_to = mimic_rules(rig, pose_limits=joint_stop)
     for bone in rig.data.bones:
         if builder.PROP_MIMIC_JOINT in bone:
             leader, steps = steps_to(bone)
