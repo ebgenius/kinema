@@ -393,8 +393,8 @@ _mesh_hashes: dict[str, tuple[int, bytes]] = {}
 #: Bumped on every change Blender reports to the scene, and on frame changes,
 #: undo and redo: what's worked out for a redraw holds until it moves on.
 _epoch = 0
-#: Rig name -> ((epoch, generation, the capsules' source), whether stale).
-_stale: dict[str, tuple[tuple, bool]] = {}
+#: Rig session uid -> ((epoch, generation, the capsules' source), whether stale).
+_stale: dict[int, tuple[tuple, bool]] = {}
 
 
 def _mesh_digest(mesh) -> bytes:
@@ -843,11 +843,11 @@ def capsules_stale(rig) -> bool:
     if not len(rig.kinema_capsules):
         return False
     key = (_epoch, _generation, rig.kinema_capsules_source)
-    cached = _stale.get(rig.name)
+    cached = _stale.get(rig.session_uid)
     if cached is not None and cached[0] == key:
         return cached[1]
     stale = rig.kinema_capsules_source != source_signature(rig)
-    _stale[rig.name] = (key, stale)
+    _stale[rig.session_uid] = (key, stale)
     return stale
 
 
@@ -880,7 +880,7 @@ class KINEMA_OT_clear_capsules(Operator):
         count = len(rig.kinema_capsules)
         rig.kinema_capsules.clear()
         rig.kinema_capsules_source = ""
-        _stale.pop(rig.name, None)
+        _stale.pop(rig.session_uid, None)
         _redraw(context)
         self.report({"INFO"}, f"{count} capsule{'s' if count != 1 else ''} cleared")
         return {"FINISHED"}

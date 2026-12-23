@@ -395,6 +395,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Renaming a robot no longer leaves an old solver behind** (#243). If its axes were
+  changed after a rename, PyRoki kept solving for the old ones and reported success with
+  the tool far from the target. A rename also no longer pulls an arm posed by hand back
+  to its IK target, or discards the result of a running Optimize Motion.
+
 - **Live IK follows the robot after undo and redo** (#242). It kept solving for the
   robot as it was before the undo: after undoing Set Tool the tool missed the target by
   the offset, and after undoing Add External Axis the arm stopped following.

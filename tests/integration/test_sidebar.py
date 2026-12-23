@@ -526,8 +526,8 @@ class TestQuickBarBox:
         assert self._said(panel)[1] == ["The target is out of reach"]
 
         assert "FINISHED" in bpy.ops.kinema.snap_ik()
-        ik_ops.forget_auto_search(arm6.name)
-        ik_ops._auto_switched.add(arm6.name)  # as a switch records it
+        ik_ops.forget_auto_search(arm6)
+        ik_ops._auto_switched.add(arm6.session_uid)  # as a switch records it
         said = ["Config changed: linear move can't cross it"]
         assert self._said(panel)[1] == said
         assert self._said(panel)[1] == said, "kept, not for a while"
@@ -568,9 +568,9 @@ class TestStatusLine:
             arm6.kinema_auto_configuration = auto
             assert lines() == 1, f"off the tool, auto {auto}"
         assert "FINISHED" in bpy.ops.kinema.snap_ik()
-        ik_ops._auto_switched.add(arm6.name)
+        ik_ops._auto_switched.add(arm6.session_uid)
         assert lines() == 1, "configuration changed"
-        ik_ops.forget_switch(arm6.name)
+        ik_ops.forget_switch(arm6)
         arm6.kinema_ik_enabled = False
         assert quick_bar.status(bpy.context, arm6)[0]
 
@@ -599,7 +599,7 @@ class TestDismiss:
         labels, operators = drawn()
         assert labels == ["Following the target"]
         assert "kinema.dismiss_config_change" not in operators, "nothing to dismiss"
-        ik_ops._auto_switched.add(arm6.name)
+        ik_ops._auto_switched.add(arm6.session_uid)
         labels, operators = drawn()
         assert labels == ["Config changed: linear move can't cross it"]
         assert "kinema.dismiss_config_change" in operators
@@ -732,12 +732,12 @@ class TestTargetPanel:
         assert "Live IK paused: pose the joints, or turn it on" in labels
         targeted.kinema_ik_enabled = True
         bpy.context.view_layer.update()
-        ik_ops._auto_switched.add(targeted.name)
+        ik_ops._auto_switched.add(targeted.session_uid)
         calls = _ik_drawn(panel)
         labels = [kwargs.get("text") for name, _, kwargs in calls if name == "label"]
         assert "Config changed: linear move can't cross it" in labels
         assert "kinema.dismiss_config_change" in [a[0] for n, a, _ in calls if n == "operator"]
-        ik_ops.forget_switch(targeted.name)
+        ik_ops.forget_switch(targeted)
         targeted.kinema_ik_enabled = False
 
     def test_bake_to_keyframes_is_with_the_motions(self, panel, targeted):

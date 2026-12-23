@@ -1462,8 +1462,7 @@ def _line_costs(jaxls, jaxlie):
 # --------------------------------------------------------------------------
 # the kernels kept
 # --------------------------------------------------------------------------
-#: (rig identity, link, padded length) -> (optimizer, rig name). The name is kept
-#: so a rig rebuilt under it can have its kernels dropped by name.
+#: (rig identity, link, padded length, collision shape) -> optimizer.
 _optimizers: OrderedDict = OrderedDict()
 
 #: The jitted trajectory solve every :class:`Optimizer` shares, by its verbosity
@@ -1475,7 +1474,7 @@ _kernels: dict = {}
 _traced: set = set()
 
 
-def optimizer(identity, rig_name: str, link: str, frames: int,
+def optimizer(identity, link: str, frames: int,
               shape: tuple[int, int] | None = None) -> Optimizer:
     """The optimizer for a job of ``frames`` frames on this rig's model, made if needed.
 
@@ -1484,12 +1483,12 @@ def optimizer(identity, rig_name: str, link: str, frames: int,
     """
     size = bucket(frames + 2 * REST_FRAMES)
     key = (identity, str(link), size, shape)
-    entry = _optimizers.get(key)
-    if entry is not None:
+    kept = _optimizers.get(key)
+    if kept is not None:
         _optimizers.move_to_end(key)
-        return entry[0]
+        return kept
     made = Optimizer(size, shape)
-    _optimizers[key] = (made, rig_name)
+    _optimizers[key] = made
     while len(_optimizers) > KEEP:
         _optimizers.popitem(last=False)
     return made
@@ -1502,21 +1501,20 @@ def compiled_for(identity, link: str, frames: int,
         size = bucket(frames + 2 * REST_FRAMES)
     except SolverError:
         return False
-    entry = _optimizers.get((identity, str(link), size, shape))
-    return entry is not None and entry[0].compiled
+    kept = _optimizers.get((identity, str(link), size, shape))
+    return kept is not None and kept.compiled
 
 
-def forget(rig_name: str | None = None) -> None:
-    """Drop the kept kernels: all of them, or those made for ``rig_name``.
+def forget(identity=None) -> None:
+    """Drop the kept kernels: all of them, or those made for the rig of ``identity``.
 
     All of them takes the limit costs they were made from too.
     """
-    if rig_name is None:
+    if identity is None:
         _optimizers.clear()
         _kernels.clear()
         _traced.clear()
         _costs.clear()
         return
-    for key, (_, name) in list(_optimizers.items()):
-        if name == rig_name:
-            del _optimizers[key]
+    for key in [key for key in _optimizers if key[0] == identity]:
+        del _optimizers[key]

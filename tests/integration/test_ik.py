@@ -321,8 +321,8 @@ class TestSolveBudget:
         import bpy
 
         bpy.ops.kinema.add_ik()
-        handlers.reset(rig.name)
-        manager.invalidate(rig.name)
+        handlers.reset(rig)
+        manager.invalidate(rig)
 
         handlers.solve_rig(rig, force=True)
         assert handlers.last_solve_ms(rig) is None, "first solve must not be timed"
@@ -1210,18 +1210,16 @@ class TestSolverIdentity:
         for obj in list(bpy.data.objects):
             bpy.data.objects.remove(obj, do_unlink=True)
 
-        # A different robot, set up under its *own* name first. add_ik calls
-        # manager.invalidate(rig.name), so renaming before that would clear the
-        # very entry this test needs to still be there -- and the test would
-        # then pass with or without the identity check.
+        # A different robot, set up under its *own* name first: were solvers kept by
+        # name, add_ik would clear the very entry this test needs to still be there.
         bpy.ops.kinema.import_urdf(filepath=str(fixture_dir / "arm3.urdf"))
         second = next(o for o in bpy.data.objects if builder.is_kinema_rig(o))
         bpy.context.view_layer.objects.active = second
         assert second.name != name
         _add_ik_uncompiled(second)
 
-        second.name = name  # now claims the dead rig's name, and its cache entry
-        assert manager._cache.get(name) is first_solver, (
+        second.name = name  # now claims the dead rig's name
+        assert manager._cache.get(first_identity) is first_solver, (
             "the stale entry was already gone, so this test proves nothing"
         )
         assert manager.rig_identity(second) != first_identity, (
@@ -1266,8 +1264,8 @@ class TestCompiledSolverOwnership:
         assert all(value is not compiled for value in vars(solver).values()), (
             "the RigSolver pins the compiled solver, so eviction frees nothing"
         )
-        manager.invalidate(rig.name)
-        assert manager._pyroki_cache == {}
+        manager.invalidate(rig)
+        assert not any(key[0] == manager.rig_identity(rig) for key in manager._pyroki_cache)
 
     def test_the_limit_evicts_the_least_recently_used(self, manager):
         """Through the real put(), so it is the shipped policy under test."""
@@ -1276,7 +1274,7 @@ class TestCompiledSolverOwnership:
         try:
             for index in range(limit + 2):
                 manager._pyroki_cache_put(
-                    index, f"rig{index}", ("link", None), "solver", [0], ()
+                    index, ("link", None), "solver", [0], ()
                 )
             assert len(manager._pyroki_cache) == limit
             assert (0, "link") not in manager._pyroki_cache, "the oldest survived"

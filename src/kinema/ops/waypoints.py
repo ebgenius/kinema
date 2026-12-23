@@ -866,7 +866,7 @@ def new_waypoint(rig, name: str = "", reference=None, values=None):
     # Only recording the live pose acknowledges an Auto Configuration switch.
     # Importing FK samples can leave the arm in a different configuration.
     if values is None:
-        ik_ops.forget_switch(rig.name)
+        ik_ops.forget_switch(rig)
     return waypoint, None
 
 

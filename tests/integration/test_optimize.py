@@ -560,7 +560,7 @@ class TestOptimizing:
         _job(builder, arm6, ROOMY)
         assert "FINISHED" in bpy.ops.kinema.optimize_motion()
         assert len(trajectory._optimizers) == 1
-        optimizer, _ = next(iter(trajectory._optimizers.values()))
+        optimizer = next(iter(trajectory._optimizers.values()))
         solve = optimizer._fn[0]
         # Shared by every optimizer, the kernel may hold traces from before
         # this test: what counts is that the second run adds none.
@@ -569,7 +569,7 @@ class TestOptimizing:
 
         assert "FINISHED" in bpy.ops.kinema.generate_motion()
         assert "FINISHED" in bpy.ops.kinema.optimize_motion()
-        assert next(iter(trajectory._optimizers.values()))[0] is optimizer
+        assert next(iter(trajectory._optimizers.values())) is optimizer
         assert solve._cache_size() == compiled
 
     def test_a_second_rig_compiles_nothing(self, arm6, builder, modules, fixture_dir):
@@ -580,7 +580,7 @@ class TestOptimizing:
         trajectory = modules("solver.trajectory")
         _job(builder, arm6, ROOMY)
         assert "FINISHED" in bpy.ops.kinema.optimize_motion()
-        ((first, _),) = trajectory._optimizers.values()
+        (first,) = trajectory._optimizers.values()
         solve = first._fn[0]
         compiled = solve._cache_size()
         assert compiled >= 1
@@ -597,14 +597,26 @@ class TestOptimizing:
         written, _, message = optimize.finish(bpy.context, job)
         assert written, message
         # Only the latest optimizer is kept: the first rig's has gone, its kernel not.
-        ((other, name),) = trajectory._optimizers.values()
-        assert other is not first and name == second.name, "precondition: the second rig's own"
+        ((key, other),) = trajectory._optimizers.items()
+        assert other is not first
+        assert key[0] == second.session_uid, "precondition: the second rig's own"
         assert other._fn[0] is solve
         assert solve._cache_size() == compiled, "the second rig traced the kernel again"
 
 
 class TestWhileSolving:
     """Blender stays live while a solve runs, so the rig can change before it lands."""
+
+    def test_a_robot_renamed_meanwhile_gets_its_keys(self, arm6, builder, modules):
+        import bpy
+
+        optimize = modules("ops.optimize")
+        _job(builder, arm6, ROOMY)
+        job = optimize.prepare(bpy.context, arm6)
+        optimize.dispatch(job)
+        arm6.name = "Renamed"
+        written, kind, message = optimize.finish(bpy.context, job)
+        assert written and kind == "INFO", message
 
     @pytest.mark.parametrize(
         "change",
@@ -713,7 +725,7 @@ class TestWhileSolving:
         reports = []
         running = _operator(optimize, optimize.prepare(bpy.context, arm6), reports)
         # Restored afterwards, so a failure here can't leave other tests' rig busy.
-        monkeypatch.setattr(optimize, "_running", {arm6.name})
+        monkeypatch.setattr(optimize, "_running", {arm6.session_uid})
 
         def broken(job):
             raise ValueError("a shape JAX didn't expect")
@@ -1401,7 +1413,7 @@ class TestKeepingClear:
         _lug_through_a_post(builder, arm6)
         reports = []
         running = _operator(optimize, optimize.prepare(bpy.context, arm6), reports)
-        monkeypatch.setattr(optimize, "_running", {arm6.name})
+        monkeypatch.setattr(optimize, "_running", {arm6.session_uid})
         timer = type("Event", (), {"type": "TIMER", "value": "NOTHING"})()
         operator = optimize.KINEMA_OT_optimize_motion
         assert operator.modal(running, bpy.context, timer) == {"RUNNING_MODAL"}
@@ -1557,7 +1569,7 @@ class TestKeepingClear:
         _job(builder, arm6, ROOMY)
         _in_the_way(builder, modules, arm6)
         assert "FINISHED" in bpy.ops.kinema.optimize_motion()
-        ((optimizer, _),) = trajectory._optimizers.values()
+        (optimizer,) = trajectory._optimizers.values()
         solve = optimizer._fn[0]
         # The kernel is shared by every optimizer, so it may hold traces from
         # before this test: what counts is that the second solve adds none.
@@ -1567,7 +1579,7 @@ class TestKeepingClear:
         _obstacle("Wall", (2.0, 0.0, 0.5), size=0.2)
         bpy.context.view_layer.objects.active = arm6
         assert "FINISHED" in bpy.ops.kinema.optimize_motion()
-        assert next(iter(trajectory._optimizers.values()))[0] is optimizer
+        assert next(iter(trajectory._optimizers.values())) is optimizer
         assert solve._cache_size() == compiled
 
 

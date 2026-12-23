@@ -1249,12 +1249,12 @@ class TestTheDialogRemembers:
         arm6.kinema_solver_mode = "NUMPY"
         assert "FINISHED" in bpy.ops.kinema.add_external_axis(axis_name="track")
         ops._remember(_Dialog(ops.KINEMA_OT_add_external_axis), arm6)
-        assert ops._drafts and deferral._waiting and manager.deferred(arm6.name)
+        assert ops._drafts and deferral._waiting and manager.deferred(arm6)
         assert bpy.app.timers.is_registered(deferral.compile_when_settled)
 
         handlers.on_load_post()
         assert not ops._drafts and not deferral._waiting
-        assert not manager.deferred(arm6.name)
+        assert not manager.deferred(arm6)
         assert not bpy.app.timers.is_registered(deferral.compile_when_settled)
 
     def test_a_rig_without_a_draft_starts_from_the_preset(self, arm6, ops, addon, ext):
@@ -1284,17 +1284,17 @@ class TestTheCompileWaits:
         bpy.ops.kinema.add_ik()
         arm6.kinema_solver_mode = "PYROKI"
         assert "FINISHED" in bpy.ops.kinema.add_external_axis(axis_name="track")
-        assert manager.deferred(arm6.name)
+        assert manager.deferred(arm6)
 
         solver = manager.get_solver(arm6)
         assert solver.pyroki(arm6, build=False) is None, "nothing compiled to reuse"
         assert solver.pyroki_error is None, "and it is not an error"
-        assert not any(entry[2] == arm6.name for entry in manager._pyroki_cache.values())
+        assert not any(key[0] == manager.rig_identity(arm6) for key in manager._pyroki_cache)
         ik = arm6.pose.bones[arm6[builder.PROP_IK_BONE]]
         ik.location[0] += 0.02
         bpy.context.view_layer.update()
         assert solver.last_result is not None, "NumPy keeps the arm on its target"
-        assert not any(entry[2] == arm6.name for entry in manager._pyroki_cache.values())
+        assert not any(key[0] == manager.rig_identity(arm6) for key in manager._pyroki_cache)
 
         adjusting = types.SimpleNamespace(
             operators=[types.SimpleNamespace(bl_idname="KINEMA_OT_add_external_axis")]
@@ -1311,14 +1311,14 @@ class TestTheCompileWaits:
         arm6.kinema_solver_mode = "NUMPY"
         monkeypatch.setattr(deferral, "still_adjusting", lambda _wm: True)
         assert deferral.compile_when_settled() == deferral.SETTLE_POLL
-        assert manager.deferred(arm6.name)
+        assert manager.deferred(arm6)
         monkeypatch.setattr(deferral, "still_adjusting", lambda _wm: False)
         monkeypatch.setattr(deferral, "interface_locked", lambda: True)
         assert deferral.compile_when_settled() == deferral.SETTLE_POLL, "not while a job locks it"
-        assert manager.deferred(arm6.name)
+        assert manager.deferred(arm6)
         monkeypatch.setattr(deferral, "interface_locked", lambda: False)
         assert deferral.compile_when_settled() is None
-        assert not manager.deferred(arm6.name)
+        assert not manager.deferred(arm6)
         assert not deferral._waiting
 
     @pytest.mark.parametrize(
@@ -1339,8 +1339,8 @@ class TestTheCompileWaits:
 
         with pytest.raises(RuntimeError, match=complaint):
             refused(bpy)
-        assert not manager.deferred(arm6.name)
-        assert arm6.name not in deferral._waiting
+        assert not manager.deferred(arm6)
+        assert manager.rig_identity(arm6) not in deferral._waiting
 
     def test_a_refused_edit_keeps_a_wait_an_earlier_one_started(
         self, deferral, arm6, manager
@@ -1348,11 +1348,11 @@ class TestTheCompileWaits:
         import bpy
 
         assert "FINISHED" in bpy.ops.kinema.add_external_axis(axis_name="track")
-        assert manager.deferred(arm6.name)
+        assert manager.deferred(arm6)
         with pytest.raises(RuntimeError, match="not an external axis"):
             bpy.ops.kinema.remove_external_axis(bone="joint3")
-        assert manager.deferred(arm6.name), "the add's wait is the add's"
-        assert arm6.name in deferral._waiting
+        assert manager.deferred(arm6), "the add's wait is the add's"
+        assert manager.rig_identity(arm6) in deferral._waiting
 
     @staticmethod
     def _channels(builder, rig) -> list[float]:
@@ -1383,7 +1383,7 @@ class TestTheCompileWaits:
         assert deferral.compile_when_settled() is None
         bpy.context.view_layer.update()
         assert self._channels(builder, arm6) == pytest.approx(posed, abs=1e-9)
-        assert not any(entry[2] == arm6.name for entry in manager._pyroki_cache.values())
+        assert not any(key[0] == manager.rig_identity(arm6) for key in manager._pyroki_cache)
 
     def test_with_live_ik_on_it_compiles_without_moving_the_arm(
         self, deferral, arm6, builder, handlers, manager, ops, monkeypatch
@@ -1406,7 +1406,7 @@ class TestTheCompileWaits:
             assert deferral.compile_when_settled() is None
             bpy.context.view_layer.update()
         assert self._channels(builder, arm6) == pytest.approx(posed, abs=1e-9)
-        assert any(entry[2] == arm6.name for entry in manager._pyroki_cache.values()), (
+        assert any(key[0] == manager.rig_identity(arm6) for key in manager._pyroki_cache), (
             "PyRoki was compiled"
         )
 
@@ -1421,7 +1421,7 @@ class TestTheCompileWaits:
         assert deferral.compile_when_settled() == deferral.SETTLE_POLL
         monkeypatch.setattr(deferral, "_last_change", deferral._last_change - deferral.SETTLE_QUIET)
         assert deferral.compile_when_settled() is None
-        assert not manager.deferred(arm6.name)
+        assert not manager.deferred(arm6)
 
 
 class TestTheLivePreview:
