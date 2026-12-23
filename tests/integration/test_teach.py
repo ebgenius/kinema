@@ -396,6 +396,13 @@ def test_failure_during_motion_creation_rolls_back(teach, arm6, api, monkeypatch
     with pytest.raises(RuntimeError, match="refused motion"):
         bpy.ops.kinema.waypoints_from_selected_keys(connect=True)
     assert snapshot() == before
+    if not legacy:
+        # A new recording can still connect to the original endpoint.
+        endpoint = arm6.kinema_waypoints[1].uid
+        assert endpoint and arm6.kinema_last_recorded == endpoint
+        bpy.context.scene.frame_set(81)
+        assert "FINISHED" in bpy.ops.kinema.teach_waypoint(connect=True)
+        assert arm6.kinema_motions[-1].start == endpoint
 
 
 @pytest.mark.parametrize("failure", ["marker gone", "cleanup error"])
@@ -663,7 +670,7 @@ def wide_leader(teach, fixture_dir, clean_scene, tmp_path):
     return bpy.context.active_object
 
 
-@pytest.mark.parametrize("edit", ["mute", "change"])
+@pytest.mark.parametrize("edit", ["mute", "change", "multiplier", "offset"])
 def test_changed_channel_driver_limits_refuse_import(teach, wide_leader, edit):
     import bpy
 
@@ -672,13 +679,24 @@ def test_changed_channel_driver_limits_refuse_import(teach, wide_leader, edit):
     stop = leader.constraints[teach.builder.LIMIT_CONSTRAINT]
     if edit == "mute":
         stop.mute = True
-    else:
+    elif edit == "change":
         stop.max_y = 5.0
+    else:
+        follower, = teach.builder.mimic_bones(rig)
+        path, index = teach.ik.joint_channel(follower)
+        driver = rig.animation_data.drivers.find(path, index=index).driver
+        if edit == "multiplier":
+            driver.expression = driver.expression.replace("0.5 *", "0.25 *")
+        else:
+            driver.expression += " + 0.25"
     teach.pose.apply_joint_values(rig, [0.2, -2.0, 0.1, 0.3])
     bpy.ops.kinema.key_joints()
     bpy.context.scene.frame_set(bpy.context.scene.frame_current)
     follower, = teach.builder.mimic_bones(rig)
-    assert follower.rotation_euler.y == pytest.approx((4 - math.tau) * 0.5, abs=1e-5)
+    expected = (4 - math.tau) * (0.25 if edit == "multiplier" else 0.5)
+    assert follower.rotation_euler.y == pytest.approx(
+        expected + (0.25 if edit == "offset" else 0), abs=1e-5
+    )
     before = _snapshot(teach, rig)
     with pytest.raises(RuntimeError, match="Restore the original limits"):
         bpy.ops.kinema.waypoints_from_selected_keys()

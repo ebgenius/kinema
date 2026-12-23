@@ -285,23 +285,25 @@ def _check_driver_limits(rig, follower):
     low, high, influence = pose.joint_stop(leader)
     lower = leader.bone.get(builder.PROP_LOWER)
     upper = leader.bone.get(builder.PROP_UPPER)
-    plain = mimic_expression(
+    parameters = (
         follower.bone.get(builder.PROP_MIMIC_MULTIPLIER, 1.0),
         follower.bone.get(builder.PROP_MIMIC_OFFSET, 0.0),
     )
-    if curve.driver.expression == plain:
+    if curve.driver.expression == mimic_expression(*parameters):
         if high - low >= math.tau:
             return
     elif (
         lower is not None and upper is not None and influence == 1
         and math.isclose(low, lower, abs_tol=1e-6, rel_tol=1e-7)
         and math.isclose(high, upper, abs_tol=1e-6, rel_tol=1e-7)
-        and held_turn_expression(lower, upper) in curve.driver.expression
+        and curve.driver.expression == mimic_expression(
+            *parameters, held_turn_expression(lower, upper)
+        )
     ):
         return
     raise ValueError(
         f"Restore the original limits on '{leader.name}' or rebuild the rig. "
-        f"The mimic driver on '{follower.name}' uses different limits"
+        f"The mimic driver on '{follower.name}' differs from the rig"
     )
 
 
