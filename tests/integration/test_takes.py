@@ -537,14 +537,10 @@ def tiled(planned, prefs, api):
     return planned
 
 
-@pytest.mark.parametrize("same_source", [False, True])
-def test_delete_track_during_take(tiled, modules, tmp_path, same_source):
-    import bpy
-
-    strips = modules("ops.strips")
+def _edit_with_muted_first_motion(tiled, strips, same_source):
     _switch(-2)
     _switch()
-    base, first, last = strips._job_tracks(tiled)
+    _, first, last = strips._job_tracks(tiled)
     if same_source:
         # Two uses of the same frames, at different times in the scene.
         a, b = first.strips[0], last.strips[0]
@@ -553,8 +549,28 @@ def test_delete_track_during_take(tiled, modules, tmp_path, same_source):
         assert strips._strip_source(a, None) == strips._strip_source(b, None)
         assert a.frame_start != b.frame_start
     first.mute = True
-    name = tiled.name
     _switch(0)
+    return first, last
+
+
+def test_repeated_strips_swap_scene_ranges(tiled, modules):
+    strips = modules("ops.strips")
+    first, last = _edit_with_muted_first_motion(tiled, strips, same_source=True)
+    a, b = first.strips[0], last.strips[0]
+    original = [(s.frame_start, s.frame_end) for s in (a, b)]
+    a.frame_start_ui, b.frame_start_ui = b.frame_start, a.frame_start
+    assert [(s.frame_start, s.frame_end) for s in (a, b)] == original[::-1]
+    _switch()
+    assert first.mute and not last.mute
+
+
+@pytest.mark.parametrize("same_source", [False, True])
+def test_delete_track_during_take(tiled, modules, tmp_path, same_source):
+    import bpy
+
+    strips = modules("ops.strips")
+    name = tiled.name
+    first, last = _edit_with_muted_first_motion(tiled, strips, same_source)
     tiled.animation_data.nla_tracks.remove(first)
     last.strips[0].name = "Renamed during editing"
     tiled.kinema_job_action.name = "Renamed job"

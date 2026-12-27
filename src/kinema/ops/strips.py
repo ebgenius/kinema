@@ -192,10 +192,12 @@ def restore_tracks(tracks, saved, owner):
             placed = (*source, strip.frame_start, strip.frame_end)
             if len(by_source[source]) == current[source] == 1:
                 flags.add(by_source[source][0])
-            elif len(by_source[placed]) == current[placed] == 1:
-                flags.add(by_source[placed][0])
             elif strip.name in saved and tuple(saved[strip.name][0]) == source:
                 flags.add(saved[strip.name][1])
+            elif len(by_source[placed]) == current[placed] == 1:
+                # Only fall back to timing for renamed strips. Two uses of
+                # the same source can trade places without trading names.
+                flags.add(by_source[placed][0])
         if len(flags) == 1:
             track.mute = flags.pop()
 
