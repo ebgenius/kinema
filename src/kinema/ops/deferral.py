@@ -34,8 +34,8 @@ ADJUSTING: set[str] = set()
 SETTLE_POLL = 0.5
 #: Seconds without a further change after which the edit counts as done anyway.
 SETTLE_QUIET = 10.0
-#: Rigs whose compile is waiting for the edit to settle, by name.
-_waiting: set[str] = set()
+#: Rigs whose compile is waiting for the edit to settle, by identity.
+_waiting: set[int | str] = set()
 #: time.monotonic() of the last deferring edit, redo-panel re-runs included.
 _last_change = 0.0
 
@@ -54,9 +54,9 @@ def defer(rig) -> bool:
     :func:`withdraw` its own and leave the earlier one alone.
     """
     global _last_change
-    started = not manager.deferred(rig.name)
-    manager.defer(rig.name)
-    _waiting.add(rig.name)
+    started = not manager.deferred(rig)
+    manager.defer(rig)
+    _waiting.add(manager.rig_identity(rig))
     _last_change = time.monotonic()
     if not bpy.app.timers.is_registered(compile_when_settled):
         bpy.app.timers.register(compile_when_settled, first_interval=SETTLE_POLL)
@@ -65,8 +65,8 @@ def defer(rig) -> bool:
 
 def withdraw(rig) -> None:
     """Undo :func:`defer` for an edit that did not happen after all."""
-    manager.release(rig.name)
-    _waiting.discard(rig.name)
+    manager.release(manager.rig_identity(rig))
+    _waiting.discard(manager.rig_identity(rig))
 
 
 def still_adjusting(window_manager) -> bool:
@@ -76,11 +76,7 @@ def still_adjusting(window_manager) -> bool:
 
 
 def forget() -> None:
-    """Drop every pending compile: a new file shares no rig with the old one.
-
-    A waiting rig is looked up by name, and the next file may well hold a different
-    robot under it.
-    """
+    """Drop every pending compile: a new file shares no rig with the old one."""
     _waiting.clear()
     if bpy.app.timers.is_registered(compile_when_settled):
         bpy.app.timers.unregister(compile_when_settled)
@@ -105,11 +101,11 @@ def compile_when_settled() -> float | None:
     """
     if interface_locked() or not settled():
         return SETTLE_POLL
-    for name in list(_waiting):
-        _waiting.discard(name)
-        manager.release(name)
-        rig = bpy.data.objects.get(name)
-        if rig is not None and builder.is_kinema_rig(rig):
+    for identity in list(_waiting):
+        _waiting.discard(identity)
+        manager.release(identity)
+        rig = manager.find_rig(identity)
+        if rig is not None:
             compile_now(rig)
     return None
 

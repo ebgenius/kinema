@@ -171,7 +171,7 @@ class TestJointValues:
         assert "FINISHED" in bpy.ops.kinema.add_ik()
         arm6.kinema_ik_enabled = True
         bpy.context.view_layer.update()
-        handlers.reset(arm6.name)
+        handlers.reset(arm6)
         values = np.array([0.6, -0.3, 0.8, 0.0, 0.4, 0.0])
         api.set_joint_values(arm6, values)
         np.testing.assert_allclose(api.joint_values(arm6), values, atol=1e-3)

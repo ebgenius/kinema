@@ -866,7 +866,7 @@ def new_waypoint(rig, name: str = "", reference=None, values=None):
     # Only recording the live pose acknowledges an Auto Configuration switch.
     # Importing FK samples can leave the arm in a different configuration.
     if values is None:
-        ik_ops.forget_switch(rig.name)
+        ik_ops.forget_switch(rig)
     return waypoint, None
 
 
@@ -2576,14 +2576,14 @@ def job_signature(rig, blending: bool = True) -> str:
         if reference is not None:
             key = reference.as_pointer()
             if key not in placed:
-                placed[key] = references.fingerprint(reference)
+                placed[key] = references.fingerprint(reference, rig)
             # Only then, so a job with none keeps the fingerprint it always had.
             part += (tuple(round(float(v), 6) for v in waypoint.taught), placed[key])
         parts.append(part)
     if relative:
         # Where the robot stands decides where an object is from it; at the
         # base, a waypoint goes with the robot wherever that is.
-        parts.append(("robot", references.fingerprint(rig)))
+        parts.append(("robot", references.fingerprint(rig, rig)))
     for motion in sorted(rig.kinema_motions, key=lambda m: int(m.frame_start)):
         part = (motion.name, motion.start, motion.end, motion.move,
                 int(motion.frame_start), int(motion.frame_end))

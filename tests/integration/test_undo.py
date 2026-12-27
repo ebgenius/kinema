@@ -174,7 +174,7 @@ def test_a_rail_put_back_along_another_axis(arm6, drag, builder, manager):
 
     def add(direction: str) -> None:
         bpy.ops.kinema.add_external_axis(axis_name="rail", direction=direction)
-        manager.release(_rig().name)  # as once the edit has settled
+        manager.release(manager.rig_identity(_rig()))  # as once the edit has settled
         held_out(0.1)
 
     _rig().kinema_solver_mode = "PYROKI"

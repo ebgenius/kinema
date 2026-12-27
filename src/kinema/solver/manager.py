@@ -55,22 +55,20 @@ def solver_goal(rig, bone_name: str) -> np.ndarray:
 class RigSolver:
     """Everything needed to run IK on one rig."""
 
-    rig_name: str
+    #: Which rig this was built for: see :func:`rig_identity`.
+    identity: int | str
     chain: chain_mod.Chain
     ik_bone: str
     #: The bone the solver aims at. Usually the TCP marker, but any joint bone
     #: can be the tip -- see :func:`tip_bone`.
     tip_bone: str
-    #: Which rig this was built for, checked on every cache hit -- a name alone
-    #: is handed back to the next object to take it. See :func:`rig_identity`.
-    identity: int | str = ""
     #: bone-space goal -> URDF link-space goal, and the link PyRoki should hit.
     link_target: tuple[str, np.ndarray] | None = None
     #: Deliberately *not* a field. The compiled solver is owned by
     #: ``_pyroki_cache`` and nothing else, so its size limit is the real bound
     #: on how many JAX kernels can be alive at once. A reference held here too
     #: would keep a kernel reachable for as long as this RigSolver sat in
-    #: ``_cache`` -- which is per rig name, indefinitely -- and the limit would
+    #: ``_cache`` -- which is per rig, indefinitely -- and the limit would
     #: bound nothing.
     _pyroki_failed: str | None = None
     #: The model (:func:`_model_signature`) PyRoki couldn't be built for.
@@ -116,11 +114,10 @@ class RigSolver:
             self._failed_model = _model_signature(rig)
             return None
         _pyroki_cache_put(
-            self.identity, self.rig_name, self.link_target,
-            solver, self._chain_to_full, _model_signature(rig),
+            self.identity, self.link_target, solver, self._chain_to_full, _model_signature(rig)
         )
         # Built, so there is nothing left to put off.
-        _deferred.discard(self.rig_name)
+        _deferred.discard(self.identity)
         return solver
 
     def _build_pyroki(self, rig) -> pyroki_backend.PyrokiSolver:
@@ -174,7 +171,7 @@ class RigSolver:
 
         result = self.solve_for(
             rig, goal, seed, mode, held=held,
-            build=not (live and self.rig_name in _deferred), swivel=True,
+            build=not (live and self.identity in _deferred), swivel=True,
         )
 
         # Held joints are not written back. They are the animator's input, and
@@ -370,10 +367,12 @@ def _closer(a: SolveResult, b: SolveResult) -> bool:
 # --------------------------------------------------------------------------
 # construction and cache
 # --------------------------------------------------------------------------
-_cache: dict[str, RigSolver] = {}
+#: Rig identity -> its solver.
+_cache: dict[int | str, RigSolver] = {}
 
 def rig_identity(rig) -> int | str:
-    """Something that identifies this rig and is never reused for another.
+    """Something that identifies this rig, whatever it is renamed to, and is never
+    reused for another. Everything kept for a rig is kept by this.
 
     Not the name. Blender hands a deleted object's name straight back to the
     next import, so a new robot can arrive as "arm6" holding the previous
@@ -386,26 +385,34 @@ def rig_identity(rig) -> int | str:
     return getattr(rig, "session_uid", None) or rig.name
 
 
+def find_rig(identity: int | str):
+    """The rig of this identity, or None if it is gone."""
+    import bpy
+
+    return next(
+        (o for o in bpy.data.objects if builder.is_kinema_rig(o) and rig_identity(o) == identity),
+        None,
+    )
+
+
 #: (rig identity, URDF link) -> a built PyRoki solver, its chain->full mapping,
-#: the rig name, which is kept only so invalidate() can purge by name, and the
-#: model it was built from, for :func:`recheck`.
+#: and the model it was built from, for :func:`recheck`.
 #: Separate from ``_cache`` because moving the IK tip throws the RigSolver away
 #: but not the thing that was expensive to make: building a PyRoki solver
 #: reloads the description and pays a JAX compile, tens of seconds the first
 #: time. Keyed by link so switching the tip back and forth -- which a keyframed
 #: tip does on every scrub -- costs nothing after the first visit to each.
 _pyroki_cache: OrderedDict[
-    tuple[int | str, str], tuple[pyroki_backend.PyrokiSolver, np.ndarray, str, tuple]
+    tuple[int | str, str], tuple[pyroki_backend.PyrokiSolver, np.ndarray, tuple]
 ] = OrderedDict()
 
 #: How many compiled solvers to keep, least-recently-used evicted first.
 #:
 #: Small on purpose. Each entry pins a robot and its solver, and nothing else
-#: would ever drop them: rigs are keyed by name, so deleting a rig or opening a
-#: new file leaves entries behind that no longer describe anything. An unbounded
-#: cache here grew until the machine ran out of memory. Four covers the case
-#: this exists for -- an animator flipping between a couple of tips -- and
-#: anything beyond that pays one rebuild.
+#: would ever drop them: deleting a rig leaves entries behind that no longer
+#: describe anything. An unbounded cache here grew until the machine ran out of
+#: memory. Four covers the case this exists for -- an animator flipping between a
+#: couple of tips -- and anything beyond that pays one rebuild.
 #:
 #: The compiled kernels themselves are not bounded here: every solver shares
 #: them (``pyroki_backend._kernels``), and JAX keeps a trace for each robot
@@ -425,13 +432,11 @@ def _pyroki_cache_get(identity, link_target) -> tuple | None:
     return entry
 
 
-def _pyroki_cache_put(
-    identity, rig_name: str, link_target, solver, chain_to_full, model: tuple
-) -> None:
+def _pyroki_cache_put(identity, link_target, solver, chain_to_full, model: tuple) -> None:
     if link_target is None or solver is None or chain_to_full is None:
         return
     key = (identity, link_target[0])
-    _pyroki_cache[key] = (solver, chain_to_full, rig_name, model)
+    _pyroki_cache[key] = (solver, chain_to_full, model)
     _pyroki_cache.move_to_end(key)
     while len(_pyroki_cache) > _PYROKI_CACHE_LIMIT:
         _pyroki_cache.popitem(last=False)
@@ -554,8 +559,8 @@ def _model_signature(rig) -> tuple:
     return tuple(rig.get(prop) for prop in _MODEL_RIG_PROPS), bones
 
 
-def recheck(rigs) -> list[str]:
-    """Drop what was built for ``rigs`` as they no longer are; the names of those rigs.
+def recheck(rigs) -> list:
+    """Drop what was built for ``rigs`` as they no longer are; returns those rigs.
 
     For undo and redo, which put a rig's bones back without running the operators
     that call :func:`invalidate`. A rig still as it was keeps everything, so undoing
@@ -564,9 +569,7 @@ def recheck(rigs) -> list[str]:
     changed = []
     for rig in rigs:
         identity = rig_identity(rig)
-        cached = _cache.get(rig.name)
-        if cached is not None and cached.identity != identity:
-            cached = None
+        cached = _cache.get(identity)
         built = [key for key in _pyroki_cache if key[0] == identity]
         if cached is None and not built:
             continue
@@ -575,15 +578,15 @@ def recheck(rigs) -> list[str]:
         if built or (cached is not None and cached._pyroki_failed):
             model = _model_signature(rig)
             for key in built:
-                if _pyroki_cache[key][3] != model:
+                if _pyroki_cache[key][2] != model:
                     del _pyroki_cache[key]
                     stale = True
             if cached is not None and cached._pyroki_failed and cached._failed_model != model:
                 stale = True
             refresh_limits(rig)
         if stale:
-            _cache.pop(rig.name, None)
-            changed.append(rig.name)
+            _cache.pop(identity, None)
+            changed.append(rig)
     return changed
 
 
@@ -747,11 +750,10 @@ def build_solver(rig, ik_bone: str, tip: str | None = None) -> RigSolver | None:
     if chain is None:
         return None
     return RigSolver(
-        rig_name=rig.name,
+        identity=rig_identity(rig),
         chain=chain,
         ik_bone=ik_bone,
         tip_bone=tip,
-        identity=rig_identity(rig),
         link_target=_link_target_for(rig, tip),
     )
 
@@ -766,12 +768,9 @@ def get_solver(rig, ik_bone: str | None = None) -> RigSolver | None:
     # so it can change between two solves with nothing else about the rig
     # having moved, and a cached solver would then drive the wrong chain.
     tip = tip_bone(rig)
-    cached = _cache.get(rig.name)
+    cached = _cache.get(rig_identity(rig))
     if (
         cached is not None
-        # Same object, not merely the same name: deleting a rig frees its name
-        # for the next import, which would otherwise inherit its solver.
-        and cached.identity == rig_identity(rig)
         and cached.ik_bone == ik_bone
         and cached.tip_bone == tip
         and tip in rig.pose.bones
@@ -785,7 +784,7 @@ def get_solver(rig, ik_bone: str | None = None) -> RigSolver | None:
 
     solver = build_solver(rig, ik_bone, tip)
     if solver is not None:
-        _cache[rig.name] = solver
+        _cache[solver.identity] = solver
     return solver
 
 
@@ -856,24 +855,25 @@ def find_solutions(rig, solver: RigSolver, seeds: int = 0, seed_value: int = 0):
 #: Rigs whose PyRoki build is put off: their model is still being edited, and each
 #: edit would pay a fresh JAX compile. They solve on NumPy meanwhile -- no compile,
 #: and good enough to keep the arm on its target while the edit goes on.
-_deferred: set[str] = set()
+_deferred: set[int | str] = set()
 
 
-def defer(rig_name: str) -> None:
-    """Put off building PyRoki for ``rig_name``'s live solves until :func:`release`.
+def defer(rig) -> None:
+    """Put off building PyRoki for ``rig``'s live solves until :func:`release`.
 
     A solver already compiled for it is still used: only the build is put off.
     """
-    _deferred.add(rig_name)
+    _deferred.add(rig_identity(rig))
 
 
-def release(rig_name: str) -> None:
-    """Let ``rig_name`` build PyRoki again, on its next solve."""
-    _deferred.discard(rig_name)
+def release(identity: int | str) -> None:
+    """Let the rig of ``identity`` build PyRoki again, on its next solve. By identity
+    since it may be gone, and an undo can bring it back."""
+    _deferred.discard(identity)
 
 
-def deferred(rig_name: str) -> bool:
-    return rig_name in _deferred
+def deferred(rig) -> bool:
+    return rig_identity(rig) in _deferred
 
 
 def has_compiled(rig, link: str | None) -> bool:
@@ -881,8 +881,8 @@ def has_compiled(rig, link: str | None) -> bool:
     return link is not None and (rig_identity(rig), str(link)) in _pyroki_cache
 
 
-def forget_chain(rig_name: str) -> None:
-    """Drop ``rig_name``'s solver state but keep its compiled PyRoki solvers.
+def forget_chain(rig) -> None:
+    """Drop ``rig``'s solver state but keep its compiled PyRoki solvers.
 
     For an edit that changes the chain or the tool but not the model -- a TCP moved
     or re-offset, an IK target removed. The compiled solver depends only on the
@@ -891,17 +891,17 @@ def forget_chain(rig_name: str) -> None:
     rebuilds the cheap part and finds its compiled solver waiting; on another link
     it is a different cache key, so nothing wrong is reused.
     """
-    _cache.pop(rig_name, None)
+    _cache.pop(rig_identity(rig), None)
 
 
-def invalidate(rig_name: str | None = None) -> None:
-    """Drop cached solvers -- after a rig rebuild, or on unregister.
+def invalidate(rig=None) -> None:
+    """Drop cached solvers, ``rig``'s or all of them -- after a rig rebuild, or on unregister.
 
     The rig's PyRoki solvers go too. They are expensive to rebuild, but the
     reasons to invalidate -- the bones changed underneath us -- are exactly the
     reasons a solver for the old bones must not be reused.
 
-    The kernels every solver and optimizer share stay unless ``rig_name`` is
+    The kernels every solver and optimizer share stay unless ``rig`` is
     None: a new file, or unregistering. They are safe to keep across a rebuild
     because they hold nothing of any rig's -- the robot, its bones and limits
     are arguments to them, never values they close over -- and JAX traces them
@@ -910,16 +910,14 @@ def invalidate(rig_name: str | None = None) -> None:
     from . import trajectory
 
     # Optimize Motion's kernels are compiled for the same model.
-    trajectory.forget(rig_name)
-    if rig_name is None:
+    identity = None if rig is None else rig_identity(rig)
+    trajectory.forget(identity)
+    if identity is None:
         _cache.clear()
         _pyroki_cache.clear()
         _deferred.clear()
         pyroki_backend.forget()
     else:
-        _cache.pop(rig_name, None)
-        # Matched on the stored name rather than the key, which is now an
-        # identity: callers only ever have a name to give.
-        for key, entry in list(_pyroki_cache.items()):
-            if entry[2] == rig_name:
-                del _pyroki_cache[key]
+        _cache.pop(identity, None)
+        for key in [key for key in _pyroki_cache if key[0] == identity]:
+            del _pyroki_cache[key]

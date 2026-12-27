@@ -144,12 +144,12 @@ class TestLocating:
         with pytest.raises(manager.SolverError, match="missing.*Locate Description"):
             manager._load_source_urdf(rig)
 
-        manager._cache[rig.name] = object()
+        manager._cache[rig.session_uid] = object()
         target = fixture_dir / "arm6.urdf"
         assert bpy.ops.kinema.locate_description(filepath=str(target)) == {"FINISHED"}
         assert rig[builder.PROP_SOURCE] == str(target)
         assert not locate.description_missing(rig)
-        assert rig.name not in manager._cache, "the solver built from the missing file stays"
+        assert rig.session_uid not in manager._cache, "the solver built from the missing file stays"
         assert manager._load_source_urdf(rig) is not None
 
     def test_another_robot_is_refused(self, modules, fixture_dir, clean_scene, moved):

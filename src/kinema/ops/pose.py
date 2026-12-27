@@ -571,7 +571,7 @@ class KINEMA_OT_set_tcp(KinemaRigOperator):
         # The link it rides: the Flange's is its joint's.
         link = builder.ridden_link(source.bone)
         needs_compile = aims_at_tcp(rig) and not manager.has_compiled(rig, link)
-        deferred_here = needs_compile and not manager.deferred(rig.name)
+        deferred_here = needs_compile and not manager.deferred(rig)
         if needs_compile:
             deferral.defer(rig)
 
@@ -727,8 +727,8 @@ class KINEMA_OT_set_tcp(KinemaRigOperator):
         #
         # Only the chain, though: the compiled solver depends on the model and the
         # link, not the tool offset, and throwing it away cost a compile per edit.
-        manager.forget_chain(rig.name)
-        handlers.reset(rig.name)
+        manager.forget_chain(rig)
+        handlers.reset(rig)
         # Redefining the tool does not move the robot: the goal comes to the TCP.
         snap_goal_to_tcp(rig)
 

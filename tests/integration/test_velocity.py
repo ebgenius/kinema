@@ -582,7 +582,7 @@ class TestLiveIk:
         scene.frame_set(11)
         if not cached:
             manager.invalidate()
-        assert (manager._cache.get(live.name) is not None) == cached, "precondition"
+        assert (manager._cache.get(live.session_uid) is not None) == cached, "precondition"
 
         readings = _by_joint(velocity, live)
         assert readings["joint5"].speed == pytest.approx(0.5 * FPS, rel=1e-5)

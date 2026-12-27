@@ -40,18 +40,19 @@ from .solver import manager
 
 #: Guards against the handler re-entering itself via its own scene writes.
 _solving = False
-#: rig name -> the problem we last solved: (tip bone, IK target matrix, elbow
+#: rig identity (``manager.rig_identity``: a name can change, or pass to another
+#: rig) -> the problem we last solved: (tip bone, IK target matrix, elbow
 #: signature, held-joint signature). The tip is part of it because it is
 #: keyframable: handing the goal from the wrist to the elbow mid-shot changes the
 #: chain while the goal matrix stays exactly where it was, and comparing the
 #: matrix alone would call that "nothing moved". The swivel and the held joints
 #: are part of it for the mirror-image reason -- see :func:`_swivel_signature`
 #: and :func:`_held_signature`.
-_last_target: dict[str, tuple[str, np.ndarray, np.ndarray | None, np.ndarray]] = {}
-#: rig name -> seconds the last solve took.
-_last_duration: dict[str, float] = {}
-#: rig name -> consecutive live updates skipped for being over budget.
-_skipped: dict[str, int] = {}
+_last_target: dict[int | str, tuple[str, np.ndarray, np.ndarray | None, np.ndarray]] = {}
+#: rig identity -> seconds the last solve took.
+_last_duration: dict[int | str, float] = {}
+#: rig identity -> consecutive live updates skipped for being over budget.
+_skipped: dict[int | str, int] = {}
 #: Solve at least one update in every _MAX_SKIPS + 1, so a slow rig still
 #: tracks (laggily) and its timing is re-measured rather than assumed.
 _MAX_SKIPS = 4
@@ -80,7 +81,7 @@ def _budget_seconds() -> float:
     return (prefs.solve_timeout_ms / 1000.0) if prefs else 0.033
 
 
-def _over_budget(rig_name: str, budget: float) -> bool:
+def _over_budget(identity: int | str, budget: float) -> bool:
     """Throttle a rig whose solves are too slow, without latching it off.
 
     Skipping purely on "the last solve was slow" is a trap: once skipped, the
@@ -89,13 +90,13 @@ def _over_budget(rig_name: str, budget: float) -> bool:
     the session. Instead, drop at most ``_MAX_SKIPS`` updates in a row and then
     solve anyway, which both keeps the viewport responsive and re-measures.
     """
-    if _last_duration.get(rig_name, 0.0) <= budget:
-        _skipped[rig_name] = 0
+    if _last_duration.get(identity, 0.0) <= budget:
+        _skipped[identity] = 0
         return False
-    if _skipped.get(rig_name, 0) >= _MAX_SKIPS:
-        _skipped[rig_name] = 0
+    if _skipped.get(identity, 0) >= _MAX_SKIPS:
+        _skipped[identity] = 0
         return False
-    _skipped[rig_name] = _skipped.get(rig_name, 0) + 1
+    _skipped[identity] = _skipped.get(identity, 0) + 1
     return True
 
 
@@ -171,11 +172,12 @@ def solve_rig(rig: bpy.types.Object, *, force: bool = False, live: bool = False)
     if not ik_bone or ik_bone not in rig.pose.bones:
         return False
 
+    identity = manager.rig_identity(rig)
     target = _np4(rig.pose.bones[ik_bone].matrix)
     tip = manager.tip_bone(rig)
     elbow = _swivel_signature(rig)
     held = _held_signature(rig)
-    if not force and _same_problem(_last_target.get(rig.name), tip, target, elbow, held):
+    if not force and _same_problem(_last_target.get(identity), tip, target, elbow, held):
         return False
 
     solver = manager.get_solver(rig, ik_bone)
@@ -194,7 +196,7 @@ def solve_rig(rig: bpy.types.Object, *, force: bool = False, live: bool = False)
     # convince the budget check that this rig is hopelessly slow and throttle
     # every later update, when in fact warm solves run in ~10 ms.
     if not first_solve:
-        _last_duration[rig.name] = elapsed
+        _last_duration[identity] = elapsed
 
     if result is None:
         return False
@@ -202,15 +204,15 @@ def solve_rig(rig: bpy.types.Object, *, force: bool = False, live: bool = False)
     if live and getattr(rig, "kinema_auto_configuration", False):
         from .ops import ik as ik_ops
 
-        previous = _last_target.get(rig.name)
+        previous = _last_target.get(identity)
         if previous is not None and not (
             previous[3].shape == held.shape and np.allclose(held, previous[3], atol=1e-7)
         ):
             # A held joint moved: a search that found nothing was for another
             # problem than this one. Holding or letting go resets, as below.
-            ik_ops.forget_auto_search(rig.name)
+            ik_ops.forget_auto_search(rig)
         if result.converged:
-            ik_ops.forget_auto_search(rig.name)
+            ik_ops.forget_auto_search(rig)
         elif ik_ops.reconfigure(rig, solver):
             # Solved once more from the configuration found, which reaches the
             # goal: what the panel reports is the solve the arm now stands in.
@@ -218,7 +220,7 @@ def solve_rig(rig: bpy.types.Object, *, force: bool = False, live: bool = False)
 
     # Record the goal we actually solved for, not the one we may have been
     # asked for a moment ago, so the next update compares against reality.
-    _last_target[rig.name] = (tip, target, elbow, held)
+    _last_target[identity] = (tip, target, elbow, held)
     return True
 
 
@@ -236,7 +238,7 @@ def on_depsgraph_update(scene: bpy.types.Scene, depsgraph=None) -> None:
     _solving = True
     try:
         for rig in rigs:
-            if _over_budget(rig.name, budget):
+            if _over_budget(manager.rig_identity(rig), budget):
                 continue
             solve_rig(rig, live=True)
     finally:
@@ -307,8 +309,8 @@ def on_undone(*_args) -> None:
 
     collision.note_undo()
     playback.forget()
-    for name in manager.recheck([obj for obj in bpy.data.objects if builder.is_kinema_rig(obj)]):
-        reset(name)
+    for rig in manager.recheck([obj for obj in bpy.data.objects if builder.is_kinema_rig(obj)]):
+        reset(rig)
 
 
 @persistent
@@ -394,25 +396,26 @@ def suspended():
 
 
 def last_solve_ms(rig: bpy.types.Object) -> float | None:
-    duration = _last_duration.get(rig.name)
+    duration = _last_duration.get(manager.rig_identity(rig))
     return duration * 1000.0 if duration is not None else None
 
 
-def reset(rig_name: str | None = None) -> None:
-    """Forget cached targets so the next update re-solves."""
-    if rig_name is None:
+def reset(rig: bpy.types.Object | None = None) -> None:
+    """Forget cached targets, ``rig``'s or all, so the next update re-solves."""
+    if rig is None:
         _last_target.clear()
         _last_duration.clear()
         _skipped.clear()
     else:
-        _last_target.pop(rig_name, None)
-        _last_duration.pop(rig_name, None)
-        _skipped.pop(rig_name, None)
+        identity = manager.rig_identity(rig)
+        _last_target.pop(identity, None)
+        _last_duration.pop(identity, None)
+        _skipped.pop(identity, None)
         # A problem changed -- a joint held or let go, the tip moved -- so a search
         # that found nothing was for another one.
         from .ops import ik as ik_ops
 
-        ik_ops.forget_auto_search(rig_name)
+        ik_ops.forget_auto_search(rig)
 
 
 #: Order matters within each list: Blender calls handlers in list order, and

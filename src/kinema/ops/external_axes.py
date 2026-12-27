@@ -610,8 +610,8 @@ def add_axis(rig, spec: ext.AxisSpec) -> str:
 
     if previous_active is not None:
         bpy.context.view_layer.objects.active = previous_active
-    manager.invalidate(rig.name)
-    handlers.reset(rig.name)
+    manager.invalidate(rig)
+    handlers.reset(rig)
     bpy.context.view_layer.update()
     return name
 
@@ -726,8 +726,8 @@ def remove_axis(rig, name: str) -> None:
 
     if previous_active is not None and previous_active.name in bpy.data.objects:
         bpy.context.view_layer.objects.active = previous_active
-    manager.invalidate(rig.name)
-    handlers.reset(rig.name)
+    manager.invalidate(rig)
+    handlers.reset(rig)
     bpy.context.view_layer.update()
 
 

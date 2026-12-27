@@ -451,14 +451,14 @@ class TestAutoConfiguration:
             return None
 
         monkeypatch.setattr(manager.RigSolver, "pyroki", pyroki)
-        manager.defer(arm6.name)
+        manager.defer(arm6)
         try:
             self._miss_once(manager, monkeypatch)
             handlers.solve_rig(arm6, force=True, live=True)
             assert search == [], "no search while the build is put off"
             assert True not in builds, "nothing built"
         finally:
-            manager.release(arm6.name)
+            manager.release(manager.rig_identity(arm6))
         self._miss_once(manager, monkeypatch)
         handlers.solve_rig(arm6, force=True, live=True)
         assert search == [ik_ops.AUTO_SEEDS], "released: the miss is searched"
@@ -550,23 +550,23 @@ class TestAutoConfiguration:
             bpy.context.view_layer.update()
             handlers.solve_rig(arm6, force=True, live=True)
             assert len(search) == 1, "too soon"
-            retry = first = ik_ops._auto_retry.get(arm6.name)
+            retry = first = ik_ops._auto_retry.get(arm6.session_uid)
             assert retry is not None and bpy.app.timers.is_registered(retry)
             handlers.solve_rig(arm6, force=True, live=True)
-            assert ik_ops._auto_retry[arm6.name] is retry, "one timer, however many updates"
+            assert ik_ops._auto_retry[arm6.session_uid] is retry, "one timer, however many updates"
             monkeypatch.setattr(ik_ops, "AUTO_INTERVAL", 0.0)
             assert ik_ops._playing_or_rendering() is False, "nothing plays here"
             monkeypatch.setattr(ik_ops, "_playing_or_rendering", lambda: True)
             retry()
             assert len(search) == 1, "not while frames play: a search is for a drag"
-            ik_ops._search_later(arm6.name, 0.0)
-            retry = ik_ops._auto_retry[arm6.name]
+            ik_ops._search_later(arm6.session_uid, 0.0)
+            retry = ik_ops._auto_retry[arm6.session_uid]
             monkeypatch.setattr(ik_ops, "_playing_or_rendering", lambda: False)
             retry()
             assert len(search) == 2, "searched when the timer ran"
-            assert arm6.name not in ik_ops._auto_retry
+            assert arm6.session_uid not in ik_ops._auto_retry
         finally:
-            pending = ik_ops._auto_retry.pop(arm6.name, None)
+            pending = ik_ops._auto_retry.pop(arm6.session_uid, None)
             for timer in (first, retry, pending):
                 if timer is not None and bpy.app.timers.is_registered(timer):
                     bpy.app.timers.unregister(timer)

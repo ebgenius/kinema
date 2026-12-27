@@ -254,12 +254,12 @@ def test_live_ik_does_not_replace_authored_fk(teach, arm6):
     assert teach.pose.live_ik_warning(arm6)
     bpy.context.scene.frame_set(5)
     before = _snapshot(teach, arm6)
-    teach.ik._auto_switched.add(arm6.name)
+    teach.ik._auto_switched.add(arm6.session_uid)
     try:
         assert "FINISHED" in bpy.ops.kinema.waypoints_from_selected_keys()
         assert teach.ik.switched_since_recorded(arm6)
     finally:
-        teach.ik.forget_switch(arm6.name)
+        teach.ik.forget_switch(arm6)
     assert _snapshot(teach, arm6) == before
     assert _q(arm6.kinema_waypoints[0]) == pytest.approx(A)
     assert _q(arm6.kinema_waypoints[1]) == pytest.approx(B)
