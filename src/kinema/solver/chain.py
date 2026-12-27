@@ -23,6 +23,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..rig.trace import rotation_vector
+
 #: Bone-local axis of motion. Guaranteed by the rig builder.
 LOCAL_AXIS = np.array([0.0, 1.0, 0.0])
 
@@ -328,36 +330,7 @@ def pose_error(current: np.ndarray, target: np.ndarray) -> np.ndarray:
     error[:3] = target[:3, 3] - current[:3, 3]
 
     relative = target[:3, :3] @ current[:3, :3].T
-    # Axis-angle from a rotation matrix. The angle from both its sine (the skew
-    # part's length) and cosine (the trace), not the cosine alone: near zero an
-    # arccos of the trace is only as good as the square root of the matrix's
-    # error, and a goal read off Blender's float32 matrices pushed it past 1,
-    # reading a turn of 4e-4 rad as none.
-    skew = 0.5 * np.array(
-        [
-            relative[2, 1] - relative[1, 2],
-            relative[0, 2] - relative[2, 0],
-            relative[1, 0] - relative[0, 1],
-        ]
-    )
-    sin_angle = float(np.linalg.norm(skew))
-    cos_angle = float((np.trace(relative) - 1.0) * 0.5)
-    angle = float(np.arctan2(sin_angle, cos_angle))
-    if angle < 1e-12:
-        error[3:] = 0.0
-        return error
-    if angle > np.pi - 1e-6:
-        # Near 180 degrees: recover the axis from the symmetric part instead.
-        axis = np.sqrt(np.clip(np.diag(relative) * 0.5 + 0.5, 0.0, None))
-        largest = int(np.argmax(axis))
-        axis = axis / (np.linalg.norm(axis) or 1.0)
-        # Sign is ambiguous at exactly pi; pick one consistently.
-        if relative[(largest + 1) % 3, largest] < 0:
-            axis = -axis
-        error[3:] = axis * angle
-        return error
-
-    error[3:] = skew / sin_angle * angle
+    error[3:] = rotation_vector(relative)
     return error
 
 

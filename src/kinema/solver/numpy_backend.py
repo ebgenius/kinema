@@ -1,9 +1,7 @@
 """Damped least squares IK -- the always-available fallback.
 
-This backend exists so Kinema is never dead in the water. It needs only NumPy
-and the rig itself, so it answers while JAX is still importing in the
-background, on a machine where JAX failed to load, and whenever the user picks
-"NumPy" explicitly for a lighter, more predictable solve.
+This solver needs only the rig and NumPy. It runs when selected, when a
+live solve defers compilation, or when PyRoki cannot solve.
 
 The method is Levenberg-Marquardt on the pose error, better known in robotics
 as damped least squares:

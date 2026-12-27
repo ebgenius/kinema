@@ -399,6 +399,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Robot imports** now apply nested MJCF frames and preserve a URDF mimic
+  multiplier of zero. Missing meshes no longer trigger a recursive search
+  for unrelated files with the same name (#246).
+- **IK** handles half-turns about axes with mixed signs and retries PyRoki
+  after a temporary failure. A refused bake leaves the comparison playing.
+  Baking over dense keys and drawing the Bones list do less work (#246).
 - **Renaming a robot no longer leaves an old solver behind** (#243). If its axes were
   changed after a rename, PyRoki kept solving for the old ones and reported success with
   the tool far from the target. A rename also no longer pulls an arm posed by hand back

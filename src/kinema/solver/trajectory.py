@@ -1,172 +1,16 @@
-"""Trajectory optimisation: every frame of a job solved at once, within the robot's limits.
+"""Solve a motion job jointly over all its frames with PyRoki and jaxls.
 
-Generate Motion keys a job the way a robot program reads: joint moves
-interpolate the joints, linear moves drive the tool along a line. Nothing in
-that knows how fast a joint may turn or how hard it may speed up; the Motion
-Check is where that shows. **Optimize Motion** takes the job as it plays and
-solves all of its frames as one least-squares problem over the joint values:
+The Blender operator samples the job into arrays. The solver follows taught
+waypoints, lines and blend radii while penalising joint motion, acceleration,
+jerk and deviation from the original job. Joint limits, TCP speed and obstacle
+clearance are soft costs. Motion Check must verify the result independently.
 
-- the tool at each waypoint, in the configuration it was taught in;
-- on a linear move, the tool on its line, turned as its place on it says, at a
-  pace of the solve's own, going forward and under the TCP Speed Limit;
-- where a linear move meets the moves either side, as little acceleration of
-  the tool as that leaves room for (:data:`CORNER_WEIGHT`);
-- where a motion blends into the next, the tool within the blend's radius of
-  the waypoint between them on its frame, and, wherever it is within that
-  radius, held to no line but kept to the slower move's mean speed: it cuts
-  the corner instead of slowing for it;
-- every joint inside its range;
-- every joint under its top speed, and its acceleration limit where it has one;
-- every capsule of the robot clear of every obstacle, given both;
-- as little acceleration and jerk as that leaves room for;
-- otherwise, close to the job it started from.
+A solve can restart from an improving pass. With obstacles it also tries a
+second schedule of clearance penalties. Both starts are scored at the same
+saturation so a weaker penalty cannot win just by changing the scale.
 
-**Clearance is a cost too**, a hinge like the limits': nothing where a
-capsule keeps far enough away, and a pull out where it doesn't. It measures
-what the Motion Check measures, exactly, each capsule's segment against each
-box, sphere or floor (:func:`segment_clearance`), placed by PyRoki's
-kinematics on every frame. The pull is weak, :data:`COLLISION_WEIGHT`, and
-levels off past :data:`SATURATION` deep, because it is only ever wanted where
-nothing else is:
-- Where there is room to go round, nothing much holds the arm where it was,
-  and even a weak pull takes it all the way clear: on arm6, out of a post
-  72 mm into the forearm to 12 mm clear, within every limit.
-- Where there isn't, because a waypoint, a line or the job's pinned ends run
-  into an obstacle, a strong pull wrecks the job instead of clearing it. At
-  the weight of a waypoint, a post across a KR210's line moved the waypoints
-  89 mm and took a joint to 136 times its acceleration limit. A weak one
-  leaves the job close to what it was, the waypoints within 0.1 mm, and the
-  Motion Check names the hit.
-- Between the two, where going round would take more than a move's frames
-  allow, it gets as close to clear as the limits leave room for.
-- **A hit it can't avoid makes it hurry.** The cost is summed frame by
-  frame, so where a capsule can't get clear, fewer frames near the obstacle
-  are all that's left to lower it. The solver changes the move's timing: it
-  winds back, crosses at full speed and passes the next waypoint before coming
-  back. More frames don't help. On a KR120 at 24 fps, a joint move swinging
-  past a 1.2 m cube: the arm went over the cube, but the turret's one capsule,
-  then fitted as a cylinder with its ends rounded, reached 27 mm into it
-  whenever the base faced it, while the turret's meshes stood 337 mm clear, and
-  the base can't swing the other way round. At 100, 150, 200 and 300 frames the
-  base still wound back by up to 0.43 rad and crossed at its top speed. Fitted
-  as a capsule (``rig/collision.py``), the turret stands 227 mm clear. With
-  Keep Clear By at 10, 20, 30 and 50 mm, on that one scene, the same move came
-  out 12, 22, 32 and 51 mm clear within every limit, with neither the wind-up
-  nor the overshoot. The base still holds back, then crosses faster than
-  taught: at 50 mm it peaks at 0.33 of its speed limit, against 0.29 as taught.
-  Where a capsule can't get clear at all, the hurry is all there: on arm6, a
-  lug on joint 1 swept through a post winds back 0.28 rad and overshoots 0.07
-  (issue #98). A start or an end pinned inside an obstacle does the same.
-  So where a solve leaves a pair short on a move, and no further out than
-  taught, the job is solved once more with that pair asked on that move for
-  no more than it had (:func:`conceded`, from ``ops/optimize.py``). The lug
-  then keeps its taught path, at 0.43 of the speed limit, and on arm6 a
-  waypoint taught 8.7 mm from a post, asked for 50 mm, is left at the pace it
-  has with obstacles off, where solved once the arm left it 3.5 times as
-  fast. Where the solve did bring the pair further out elsewhere on the move,
-  nothing is conceded: the KR120 job above, its last frame 57 mm from the
-  cube, still winds back 0.09 rad asked for 100 mm.
-  Weighting the depth by how far a capsule moves that frame stopped the
-  wind-up, but left the arm 350-410 mm in, or still crossing at twice the
-  taught speed (issue #93).
-Only with capsules and obstacles both: a kernel without them has no clearance
-cost.
-
-It runs on PyRoki's solver, jaxls, over the PyRoki model the rig's IK already
-uses, limits included (``manager.bone_limits``). Deliberately free of ``bpy``:
-the job is read off the rig in ``ops/optimize.py``.
-
-**Every limit is a cost, not a constraint.** jaxls meets a constraint by
-raising a penalty on it pass after pass, and two things go wrong with that here:
-- A job that can't keep within its limits in the frames it has is the common
-  case for this tool, and there the penalty never stops rising. In float32 the
-  cost soon grows past telling a better step from a worse one. On a job asking
-  1.9 times a joint's top speed, every step was rejected and the job came back
-  as it went in. Asked of one move in three, the waypoints ended 24 mm out.
-- A constrained solve ends only once its constraints have settled, never on
-  finding no better step, so one already finished ran on to the iteration cap:
-  100 iterations, where the same job with its ranges as costs stopped at 11.
-
-As costs:
-- a joint's speed and acceleration cost :data:`LIMIT_WEIGHT` per whole limit
-  past it, measured as the Motion Check measures them, and aim
-  :data:`LIMIT_MARGIN` inside the limit. They land within it where the frames
-  allow: 97.4% of a top speed, on a job that needed a joint near it;
-- its range costs :data:`RANGE_WEIGHT` per radian or metre past it;
-- where the frames don't allow, the job comes out over its limits by as little
-  as the waypoints leave room for, with the waypoints within hundredths of a
-  millimetre, and the Motion Check says by how much.
-
-**Each step is solved closely enough to reach across a move.** Conjugate
-gradient takes each step inexactly, stopping by default once it has cut its
-residual to 1% of where it started. The pose costs dominate that residual, so
-it stops once the waypoints are met. What eases a joint move into a linear
-one is spread thinly over every frame of the move, and is all still in the
-last 1%. So it was never taken: the steps shrank until jaxls took the solve
-as finished, with the joint over its limit where the move meets the line. On
-a KR210's 400-frame job at 24 fps, joint 3 was left at 3.3 times its
-acceleration limit, a move with 150 frames was said to need 244, and the
-waypoints were 0.2 mm out. At :data:`STEP_TOLERANCE` every move was within its
-limits, at 26-78% of one, with the waypoints within 0.002 mm, in 3.2 s where
-the inexact steps took 0.3.
-
-**A solve that stops short is solved again.** The limit and clearance costs
-are hinges, nothing on one side of a corner and a slope on the other. jaxls
-predicts a step's gain from the slope where it stands, so a step that takes a
-frame across a corner gains less than predicted, or costs, and is thrown away.
-After enough of those its damping is at its ceiling and the steps it takes are
-tiny, and it ends on the size of a step, the iteration cap, or no step left to
-take, with the cost still falling. Two things answer that:
-- each hinge's corner is rounded (:func:`hinge`): over :data:`CLEARANCE_BAND`
-  short of a clearance, :data:`LIMIT_BAND` of a limit past it;
-- a solve that ended on neither jaxls's cost rule nor its gradient rule, and
-  cut the cost by more than :data:`RESTART_GAIN`, is solved again from where
-  it ended, its damping reset, up to :data:`RESTARTS` times.
-
-Each alone left jobs inside an obstacle. On a KR120 job past a 1.2 m cube,
-Keep Clear By 10, 20, 30 and 50 mm came out 62 mm in, 22 mm clear, 34 mm in
-and 52 mm clear in one solve, and 12, 23, 31 and 52 mm clear with both, the
-solve taking 4-8 s where it took 2-4. Rounded but solved once, 20 mm
-ended 45 mm in; solved again with plain corners, the arm6 crate in
-``tests/integration/test_optimize.py`` ended 63 mm in. ``Pending.passes``
-reads back how each pass ended: jaxls's own iteration count is one per
-damping it tries, and its cost history holds the steps it threw away.
-
-**Solved two ways, the cheaper kept.** Even so, a solve could settle with the
-arm deep in an obstacle: on arm6, a crate the arm swings 160 mm into, 16 of 64
-jobs (crate height x Keep Clear By x frames) ended inside, and a frame more or
-a waypoint moved 1 mm sent one from 8 mm clear to 91 mm in. One such solve,
-started again from where it ended with its damping reset, went nowhere: every
-step was thrown away up to the damping's ceiling, with the cost where it was.
-A local minimum, where the pull has levelled off (:data:`SATURATION`). So with
-obstacles there are two starts from the job as it plays, one after the other,
-and the one that ends at the lower cost is kept:
-- the solve above;
-- a pass at each of :data:`SATURATION_SCHEDULE` first, the pull from deep in
-  stronger, then the solve above from there.
-Every pass of either start is kept only where it lowers the cost at
-:data:`SATURATION`, and a start goes on only while its passes stop short and
-gain, as restarts do; a pass that settles at a saturation of the schedule
-hasn't settled the problem judged, so it doesn't end the start. Taking the
-schedule's passes whatever they cost, or always taking all of them, changed
-none of the 64 but the time.
-Either alone left jobs inside: the first 16 or 17 of the 64, depending on how
-it was compiled; the schedule 11 to 26, depending on its values, among them 6
-to 13 that the first had brought clear. Kept by cost, 3 end inside, and none
-that the first brought clear. Run apart, wherever one start was clear and the
-other inside, the clear one had ended at the lower cost. The strong pull is
-why the saturation exists, and keeping by cost keeps it in hand: a lug on
-joint 1 that can't get clear winds back as much as before, 0.28 rad, and the
-KR120 job above comes out 12, 22, 32 and 51 mm clear.
-Both starts run in one kernel, ``jax.lax.map`` over :func:`saturations`, so it
-compiles once, and a solve takes longer: 7-10 s on the KR120 job, where it
-took 4-8.
-``Pending.kept`` says which start was kept, and ``Pending.passes`` reads either.
-
-**One compile per robot and length.** A job is padded to the next of
-:data:`BUCKETS`, with the padding held still, so jobs of 90 and 121 frames share
-a kernel, and an edit to the waypoints only changes the arrays. A kernel holds
-100-200 MB, so only :data:`KEEP` is kept.
+Jobs are padded to a frame bucket to reuse compiled kernels across retimes.
+The padding holds the end pose still. This module has no Blender dependency.
 """
 
 from __future__ import annotations
@@ -1492,17 +1336,6 @@ def optimizer(identity, link: str, frames: int,
     while len(_optimizers) > KEEP:
         _optimizers.popitem(last=False)
     return made
-
-
-def compiled_for(identity, link: str, frames: int,
-                 shape: tuple[int, int] | None = None) -> bool:
-    """Whether a compiled kernel is kept for a job of ``frames`` frames on this model."""
-    try:
-        size = bucket(frames + 2 * REST_FRAMES)
-    except SolverError:
-        return False
-    kept = _optimizers.get((identity, str(link), size, shape))
-    return kept is not None and kept.compiled
 
 
 def forget(identity=None) -> None:

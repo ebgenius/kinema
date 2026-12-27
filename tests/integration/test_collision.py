@@ -1065,19 +1065,19 @@ class TestThePanel:
         bpy.context.view_layer.objects.active = arm6
         assert "FINISHED" in bpy.ops.kinema.check_motion()
         scene = bpy.context.scene
-        assert collision.closest_approach(arm6, scene).clearance_obstacle == "FarAway"
+        assert collision.closest_with_reason(arm6, scene)[0].clearance_obstacle == "FarAway"
 
         scene.render.fps += 1
         try:
             closest, reason = collision.closest_with_reason(arm6, scene)
             assert closest is None
             assert "Playback changed" in reason
-            assert collision.closest_approach(arm6, scene) is None
+            assert collision.closest_with_reason(arm6, scene)[0] is None
         finally:
             scene.render.fps -= 1
 
         _retime(arm6, arm6.kinema_waypoints[1], 41)
-        assert collision.closest_approach(arm6, scene) is None
+        assert collision.closest_with_reason(arm6, scene)[0] is None
 
     def test_a_check_with_nothing_to_measure_is_never_out_of_date(self, arm6, builder, modules):
         """Nor one stored before checks kept a fingerprint of what they measured."""
@@ -1166,7 +1166,7 @@ class TestThePanel:
         bpy.context.view_layer.objects.active = arm6
         assert "FINISHED" in bpy.ops.kinema.check_motion()
         scene = bpy.context.scene
-        assert collision.closest_approach(arm6, scene) is not None
+        assert collision.closest_with_reason(arm6, scene)[0] is not None
         if change == "moved":
             far.location.x = 4.0
         elif change == "removed":
@@ -1196,7 +1196,7 @@ class TestThePanel:
             bpy.context.view_layer.update()
             # Where it stands now is no change: the drivers' settings are.
             assert far.location.z == pytest.approx(5.0)
-            assert collision.closest_approach(arm6, scene) is not None
+            assert collision.closest_with_reason(arm6, scene)[0] is not None
             far.animation_data.drivers[0].driver.variables[0].targets[0].id = climber
             bpy.context.view_layer.update()
             assert far.location.z == pytest.approx(5.0)
@@ -1209,7 +1209,7 @@ class TestThePanel:
             scene.frame_set(1)
             bpy.context.view_layer.update()
             assert far.location.x == pytest.approx(5.0)
-            assert collision.closest_approach(arm6, scene) is not None
+            assert collision.closest_with_reason(arm6, scene)[0] is not None
             (_track, _strip, curves), = collision._strip_curves(far)
             x = next(curve for curve in curves if curve.array_index == 0)
             x.keyframe_points[-1].co.y = 7.0
@@ -1232,7 +1232,7 @@ class TestThePanel:
             if change == "scrubbed through an NLA strip":
                 assert 5.1 < far.location.x < 5.9
         bpy.context.view_layer.update()
-        found = collision.closest_approach(arm6, scene)
+        found = collision.closest_with_reason(arm6, scene)[0]
         stays = (
             "scrubbed", "constraint folded", "scrubbed past a driven one",
             "scrubbed through an NLA strip",
@@ -1297,7 +1297,7 @@ class TestThePanel:
         bpy.context.view_layer.update()
         assert waypoints.job_signature(arm6) == job
         assert not collision.check_measured_this(arm6, scene)
-        assert collision.closest_approach(arm6, scene) is None
+        assert collision.closest_with_reason(arm6, scene)[0] is None
 
     def test_resizing_an_empty_obstacle_outdates_the_check(self, arm6, builder, modules):
         """An empty is measured by its display size, which its bounds don't follow."""
@@ -1314,10 +1314,10 @@ class TestThePanel:
         bpy.context.view_layer.objects.active = arm6
         assert "FINISHED" in bpy.ops.kinema.check_motion()
         scene = bpy.context.scene
-        assert collision.closest_approach(arm6, scene).clearance_obstacle == "Post"
+        assert collision.closest_with_reason(arm6, scene)[0].clearance_obstacle == "Post"
         post.empty_display_size = 3.0
         bpy.context.view_layer.update()
-        assert collision.closest_approach(arm6, scene) is None
+        assert collision.closest_with_reason(arm6, scene)[0] is None
 
     def test_stale_capsules_outdate_the_motion_check(self, arm6, builder, modules):
         """Its clearances were measured with capsules that no longer fit the links."""
@@ -1462,3 +1462,25 @@ class TestOpeningAFile:
         assert panel._shown
         handlers.on_load_post()
         assert not panel._shown
+
+
+def test_mesh_cache_uses_identity_and_evicts_old_entries(modules, monkeypatch):
+    from types import SimpleNamespace
+
+    collision = modules("ops.collision")
+    monkeypatch.setattr(collision, "_MAX_MESH_HASHES", 2)
+    reads = []
+
+    def digest(mesh):
+        reads.append(mesh.session_uid)
+        return bytes([mesh.session_uid])
+
+    monkeypatch.setattr(collision, "_shape_digest", digest)
+    collision.forget()
+    try:
+        for uid in (1, 2, 1, 3, 2):
+            mesh = SimpleNamespace(name="Link", session_uid=uid)
+            assert collision._mesh_digest(mesh) == bytes([uid])
+        assert reads == [1, 2, 3, 2]
+    finally:
+        collision.forget()

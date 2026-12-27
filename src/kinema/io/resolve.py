@@ -354,12 +354,8 @@ def make_mesh_resolver(
             result = candidate if candidate.is_absolute() else (relative_base / candidate)
 
         result = Path(os.path.normpath(result))
-        if not result.is_file():
-            # Last resort: match by basename anywhere under the description.
-            matches = list(base_dir.rglob(result.name))
-            if len(matches) == 1:
-                result = matches[0]
-
+        # Preserve a missing path for the importer to report. A basename
+        # elsewhere in the tree does not identify the requested geometry.
         cache[filename] = result
         return str(result)
 

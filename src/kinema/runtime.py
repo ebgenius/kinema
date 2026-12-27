@@ -1,38 +1,11 @@
 """Runtime bootstrap for Kinema's heavy dependencies.
 
-Everything in this module exists to make the JAX/PyRoki stack behave inside a
-DCC application, which is not what it was written for. The findings encoded
-here came out of the M0 feasibility spike against Blender 5.2.0 LTS.
+The first request for PyRoki loads the stack synchronously. Registration
+and NumPy solves need no JAX imports. A failed load leaves NumPy available.
 
-Design rules:
-
-* **Nothing heavy is imported at add-on registration time.** Importing JAX costs
-  roughly 2-5 s and Blender registers add-ons during startup. The solver stack
-  is imported on first use; until then the NumPy fallback backend answers every
-  solve.
-* **Nothing here runs on a thread, writes to the environment, or touches
-  ``sys.path``.** Blender's extension policy forbids all three, and enforces the
-  last two itself: ``addon_utils`` walks ``sys.modules`` and flags every module
-  whose file sits inside the extension but whose name is not under
-  ``bl_ext.<repo>.<addon>``, plus any ``sys.path`` entry inside the extension.
-  JAX's 64-bit mode is set through ``jax.config`` after the import instead of
-  ``JAX_ENABLE_X64`` before it, and the CPU pin is gone -- only the CPU
-  ``jaxlib`` wheels are bundled, so there is no other backend to pin away from.
-* **The vendored solver imports as part of this package.** ``pyroki`` and
-  ``jaxls`` are vendored rather than bundled as wheels because neither is
-  installable from PyPI (see ``tools/vendor.py``), and they are imported as
-  ``.vendor.pyroki`` and ``.vendor.jaxls`` so their modules are named under the
-  add-on. ``tools/vendor.py`` rewrites their seven absolute self-imports to
-  relative ones to make that possible, and refuses to stage a tree where one
-  survives.
-* **jaxls logs at INFO through loguru on every ``analyze()``.** In a live
-  viewport handler that is several lines of console spam per mouse move, so its
-  records are disabled unless the user turns on debug logging.
-* **Compiled solvers are kept on disk,** in JAX's persistent compilation cache
-  under the add-on's own user folder. The first solve of a session otherwise
-  compiles from scratch every time, seconds per robot; kept, the solver loads
-  back in a fraction of that. It only hits because ``tools/vendor.py`` patches
-  jaxls to trace the same program in every process -- see its "Patched lines".
+Import vendored modules under the extension namespace. Configure precision
+through JAX, silence solver logs unless debugging, and keep the compilation
+cache under the extension user directory.
 """
 
 from __future__ import annotations
@@ -271,12 +244,7 @@ def solver_error() -> str | None:
 def load_solver_stack(debug: bool = False) -> dict[str, ModuleType] | None:
     """Import JAX + jaxls + PyRoki. Returns the modules, or None on failure.
 
-    Safe to call repeatedly; the work happens once. Costs 2-5 s the first time,
-    which is why it is not done at registration. Failure is not fatal -- the
-    caller falls back to the NumPy backend, which is why this returns None
-    rather than raising.
-
-    There is no lock, because there is no longer a second thread to race with.
+    Successful loads are cached. A later request retries a failed import.
     """
     global _load_error
     if _stack:

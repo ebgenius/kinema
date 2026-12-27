@@ -642,6 +642,9 @@ def active_bone(rig: bpy.types.Object) -> bpy.types.PoseBone | None:
     return bones[index] if 0 <= index < len(bones) else None
 
 
+_ATTACHED = 1
+
+
 class KINEMA_UL_bones(UIList):
     """One row per bone: aim IK at it, and hang something off it.
 
@@ -650,11 +653,12 @@ class KINEMA_UL_bones(UIList):
     walking the whole list once, not opening a dialog per link.
     """
 
+    # UIList reserves the high bits for filtering. Carry attachment state
+    # in a low bit from the single children scan in filter_items.
     def draw_item(
-        self, context, layout, data, item, icon, active_data, active_propname, index
+        self, context, layout, data, item, icon, active_data, active_propname, index, flt_flag
     ):
         rig = item.id_data
-        attachment = builder.bone_attachment(rig, item.name)
         index = tip_index_of(rig, item)
 
         split = layout.split(factor=0.42, align=True)
@@ -685,7 +689,7 @@ class KINEMA_UL_bones(UIList):
         else:
             right.prop(item, "kinema_attach_object", text="")
         remove = right.row(align=True)
-        remove.enabled = attachment is not None
+        remove.enabled = bool(flt_flag & _ATTACHED)
         remove.operator(
             "kinema.detach_from_bone", text="", icon="X", emboss=False
         ).bone = item.name
@@ -704,6 +708,10 @@ class KINEMA_UL_bones(UIList):
                 self.filter_name, self.bitflag_filter_item, bones, "name"
             )
             flags = [f & m for f, m in zip(flags, matched, strict=True)]
+        attached = {child.parent_bone for child in builder.attachments(rig)}
+        for index, bone in enumerate(bones):
+            if flags[index] and bone.name in attached:
+                flags[index] |= _ATTACHED
         return flags, []
 
 
@@ -1637,8 +1645,7 @@ class KINEMA_PT_status(KinemaPanelBase, Panel):
             column.label(text=runtime.solver_error()[:48], icon="BLANK1")
             column.label(text="Using NumPy fallback", icon="BLANK1")
         else:
-            column.label(text="Solver loading…", icon="SORTTIME")
-            column.label(text="Using NumPy fallback", icon="BLANK1")
+            column.label(text="PyRoki loads on first use", icon="INFO")
 
         layout.operator("kinema.check_dependencies", text="Re-check", icon="FILE_REFRESH")
 
@@ -1743,10 +1750,10 @@ def _on_meshes_at_file_origin(rig, context) -> None:
 
 
 def register_props() -> None:
+    from ..solver import manager
+
     bpy.types.Scene.kinema = PointerProperty(type=KinemaSceneProps)
-    # Registered on Object rather than kept as raw custom properties so the
-    # panel can draw a real checkbox and dropdown, and so the values round-trip
-    # through a saved .blend.
+    # Each rig stores its own live IK switch and solver selection.
     bpy.types.Object.kinema_ik_enabled = BoolProperty(
         name="Live IK",
         description="Solve continuously as the IK target moves",
@@ -1756,16 +1763,13 @@ def register_props() -> None:
         name="Solver",
         description="Which IK backend drives this rig",
         items=[
-            ("PYROKI", "PyRoki", "Limit- and singularity-aware nonlinear solver"),
-            ("NUMPY", "NumPy", "Lightweight damped least squares"),
-            ("OFF", "Off", "No IK; pose the joints directly"),
+            (manager.MODE_PYROKI, "PyRoki", "Limit- and singularity-aware nonlinear solver"),
+            (manager.MODE_NUMPY, "NumPy", "Lightweight damped least squares"),
+            (manager.MODE_OFF, "Off", "No IK; pose the joints directly"),
         ],
-        default="PYROKI",
+        default=manager.MODE_PYROKI,
     )
-    # An index into builder.joint_bones(), not a bone name, because this has to
-    # be keyframable: Blender animates integers and does not animate strings.
-    # -1 means "the TCP marker", which is where every rig starts and how it
-    # behaved before the tip could be moved at all.
+    # Blender can animate a joint index. The TCP uses the sentinel -1.
     bpy.types.Object.kinema_ik_tip = IntProperty(
         name="IK Target Bone",
         description=(
@@ -1777,17 +1781,14 @@ def register_props() -> None:
         min=-1,
         update=_on_ik_tip_changed,
     )
-    # UI state, so it belongs to the rig rather than the scene: two rigs in one
-    # file each remember their own highlighted row.
+    # Each rig remembers its own highlighted Bones row.
     bpy.types.Object.kinema_active_bone_index = IntProperty(
         name="Active Bone",
         description="Row highlighted in the Bones list",
         default=0,
         min=0,
     )
-    # Saved with the .blend on purpose: a file closed in this state opens in it,
-    # and a tick that silently lied about where the meshes are would be worse
-    # than one that persists.
+    # Save the checkbox with the placement of the meshes it describes.
     bpy.types.Object.kinema_meshes_at_file_origin = BoolProperty(
         name="Meshes at File Origin",
         description=(
@@ -1799,8 +1800,6 @@ def register_props() -> None:
         default=False,
         update=_on_meshes_at_file_origin,
     )
-    # Which of the found configurations is showing. An index rather than the
-    # values themselves, so the arrows can cycle and the list can highlight.
     bpy.types.Object.kinema_auto_configuration = BoolProperty(
         name="Auto Configuration",
         description=(
@@ -1811,6 +1810,7 @@ def register_props() -> None:
         ),
         default=False,
     )
+    # Index of the displayed solution, shared by the arrows and the list.
     bpy.types.Object.kinema_active_solution = IntProperty(
         name="Solution",
         description="Which of the configurations found is currently applied",
@@ -1849,11 +1849,8 @@ def register_props() -> None:
         description="Bone the tool centre point rides: the Flange, or a joint bone",
         default="",
     )
-    # Expressed from the mounting flange the description defines -- tool0, Z out
-    # of the face -- so a TCP from a tool's CAD goes in unchanged, and the numbers
-    # match a URDF <origin rpy="..."> for the same tool. On a joint with no flange,
-    # or a rig built before it was recorded, from the joint's link frame instead:
-    # see builder.tool_zero_frame.
+    # Both tool offsets use the mounting flange when available, otherwise
+    # the parent link frame. See builder.tool_zero_frame.
     bpy.types.Object.kinema_tcp_offset = FloatVectorProperty(
         name="Tool Offset",
         description=(

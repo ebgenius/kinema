@@ -174,13 +174,6 @@ class PyrokiSolver:
         poses = np.asarray(self.robot.forward_kinematics(stack["jnp"].array(q, dtype="float32")))
         return _wxyz_xyz_to_matrix(poses[self.target_link_index])
 
-    def warm_up(self) -> None:
-        """Trigger JIT compilation ahead of the first interactive solve."""
-        identity = np.eye(4)
-        identity[:3, 3] = (0.3, 0.0, 0.3)
-        self.solve(np.zeros(self.dof), identity)
-
-
 #: The IK kernels, shared by every solver: (manipulability, elbow goal, the
 #: jax_dataclasses module it was made with) ->
 #: (jitted solve, jnp). One function for every robot, so JAX traces it once per

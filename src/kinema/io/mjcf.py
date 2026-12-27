@@ -4,11 +4,6 @@ Some robots ship MJCF only. Producing a :class:`~..rig.kinematics.RobotModel`
 -- the same IR the URDF path builds -- means the rig builder, solver and panels
 all work unchanged.
 
-**Why not just bundle ``mujoco``?** It would be more faithful, but the wheel is
-~50 MB per platform on top of an already 118 MB payload, for a parser we only
-need the kinematic subset of. If ``mujoco`` happens to be importable it is not
-used either -- one code path is easier to trust than two.
-
 MJCF and URDF disagree in ways that matter:
 
 * **Joints live on bodies, not between them.** A body may carry zero joints
@@ -30,7 +25,8 @@ MJCF and URDF disagree in ways that matter:
   to a fixed attachment, because Blender's Root bone already *is* a freely
   movable control -- six IK joints there would be a control no animator wants.
 
-Only the kinematic subset is read: bodies, joints, geoms, meshes and defaults.
+Nested frames transform the bodies, joint axes, pivots and geometry they
+contain. Their child classes apply only inside the frame.
 Actuators, contacts, sensors and physics parameters are ignored by design.
 
 ``tests/unit/test_mjcf.py`` holds the joints' axes, anchors and limits, the
@@ -365,18 +361,33 @@ class _Builder:
         self._anonymous += 1
         return f"{prefix}_{self._anonymous}"
 
-    def walk(self, body: ElementTree.Element, parent_link: str, defaults: Defaults) -> None:
+    def _contents(self, parent, defaults, offset):
+        """Expand frames in document order without adding links or joints.
+
+        A frame changes coordinates and can set a child class. A body starts
+        its own coordinates, so stop there until the body itself is built.
+        """
+        for child in parent:
+            if child.tag == "frame":
+                inherited = self.classes.get(child.get("childclass"), defaults)
+                transform = offset @ _frame_of(child.attrib, self.compiler)
+                yield from self._contents(child, inherited, transform)
+            else:
+                yield child, defaults, offset
+
+    def walk(self, body, parent_link: str, defaults: Defaults, offset: np.ndarray) -> None:
         """Add ``body`` and the bodies in it under ``parent_link``. ``defaults`` are
         the ones where it stands; its ``childclass`` replaces them in it."""
         defaults = self.classes.get(body.get("childclass"), defaults)
         body_name = body.get("name") or self.unique("body")
-        body_frame = _frame_of(body.attrib, self.compiler)
-
-        found = [
-            (element.tag, _attributes(element, defaults, "joint", self.classes))
-            for element in body.findall("joint") + body.findall("freejoint")
-        ]
-        joints = [attributes for tag, attributes in found if not _is_free(tag, attributes)]
+        body_frame = offset @ _frame_of(body.attrib, self.compiler)
+        contents = list(self._contents(body, defaults, np.eye(4)))
+        joints = []
+        for element, inherited, frame in contents:
+            if element.tag in ("joint", "freejoint"):
+                attrs = _attributes(element, inherited, "joint", self.classes)
+                if not _is_free(element.tag, attrs):
+                    joints.append((attrs, frame))
         # A body with no joints is welded to its parent. So is a floating base:
         # a <freejoint> means the robot is not attached to the world, which
         # every legged MJCF model uses, and in Blender that is exactly what the
@@ -392,8 +403,8 @@ class _Builder:
                     origin=body_frame, axis=np.array([1.0, 0.0, 0.0]),
                 )
             )
-            self._add_geoms(body, body_name, np.eye(4), defaults)
-            self._recurse(body, body_name, defaults)
+            self._add_geoms(contents, body_name)
+            self._recurse(contents, body_name)
             return
 
         # One URDF joint per MJCF joint. Several on one body become a chain of
@@ -413,7 +424,7 @@ class _Builder:
         last = len(joints) - 1
         last_pivot = np.eye(4)
 
-        for index, joint_attributes in enumerate(joints):
+        for index, (joint_attributes, frame) in enumerate(joints):
             joint_type = joint_attributes.get("type", "hinge")
             if joint_type not in _JOINT_TYPES:
                 # "ball" is the realistic remainder: a 3-DoF spherical joint
@@ -428,7 +439,9 @@ class _Builder:
             # joint always pivots about the child origin -- so put the child
             # frame on the pivot and shift the body's contents back by it.
             pivot = np.eye(4)
-            pivot[:3, 3] = _floats(joint_attributes.get("pos"), 3, (0.0, 0.0, 0.0))
+            pos = _floats(joint_attributes.get("pos"), 3, (0.0, 0.0, 0.0))
+            axis = _floats(joint_attributes.get("axis"), 3, (0.0, 0.0, 1.0))
+            pivot[:3, 3] = frame[:3, :3] @ pos + frame[:3, 3]
             origin = accumulated @ pivot
 
             # Every joint gets its own link; the real body frame is added
@@ -454,7 +467,7 @@ class _Builder:
                     parent_link=current_parent,
                     child_link=child_name,
                     origin=origin,
-                    axis=normalize(_floats(joint_attributes.get("axis"), 3, (0.0, 0.0, 1.0))),
+                    axis=normalize(frame[:3, :3] @ axis),
                     lower=lower,
                     upper=upper,
                     effort=_actuator_force(joint_attributes),
@@ -478,24 +491,15 @@ class _Builder:
             )
         )
 
-        self._add_geoms(body, body_name, np.eye(4), defaults)
-        self._recurse(body, body_name, defaults)
+        self._add_geoms(contents, body_name)
+        self._recurse(contents, body_name)
 
-    def _add_geoms(self, body, link_name: str, offset: np.ndarray, defaults: Defaults) -> None:
-        """Sort a body's geoms into visual and collision.
-
-        MJCF has no visual/collision distinction in the format -- ``group`` is
-        a convention, and 3 to 5 is the one MuJoCo Menagerie and most published
-        models follow. Anything else is treated as visual, which is the only
-        safe default: a model that groups nothing would otherwise import as a
-        robot with no geometry at all.
-
-        These used to be dropped. Keeping them costs nothing -- the collision
-        collection starts hidden -- and losing a model's hulls silently was the
-        worse trade.
-        """
+    def _add_geoms(self, contents, link_name: str) -> None:
+        """Keep groups 3–5 as collision geometry and other groups as visuals."""
         link = self.links[link_name]
-        for element in body.findall("geom"):
+        for element, defaults, offset in contents:
+            if element.tag != "geom":
+                continue
             attributes = _attributes(element, defaults, "geom", self.classes)
             geometry = _visual_for(attributes, self.compiler, self.meshes, offset)
             if geometry is None:
@@ -505,11 +509,10 @@ class _Builder:
             target = link.collisions if is_collision else link.visuals
             target.append(geometry)
 
-    def _recurse(self, body, link_name: str, defaults: Defaults) -> None:
-        # The child body's own frame is relative to this body's frame, which
-        # after a jointed body means relative to the last pivot.
-        for child in body.findall("body"):
-            self.walk(child, link_name, defaults)
+    def _recurse(self, contents, link_name: str) -> None:
+        for child, defaults, offset in contents:
+            if child.tag == "body":
+                self.walk(child, link_name, defaults, offset)
 
 
 def model_from_mjcf(path: str | Path) -> RobotModel:
@@ -538,8 +541,9 @@ def model_from_mjcf(path: str | Path) -> RobotModel:
     builder = _Builder(compiler, meshes, classes)
     root_name = "world"
     builder.links[root_name] = LinkSpec(name=root_name)
-    for body in worldbody.findall("body"):
-        builder.walk(body, root_name, defaults)
+    contents = list(builder._contents(worldbody, defaults, np.eye(4)))
+    builder._add_geoms(contents, root_name)
+    builder._recurse(contents, root_name)
 
     if not builder.joints:
         raise MjcfError(f"{path.name} contains no bodies under <worldbody>")

@@ -575,8 +575,8 @@ def model_from_urdf(urdf, mesh_resolver=None) -> RobotModel:
                 velocity=_positive(getattr(limit, "velocity", None)),
                 effort=_positive(getattr(limit, "effort", None)),
                 mimic_joint=getattr(mimic, "joint", None) if mimic is not None else None,
-                mimic_multiplier=float(getattr(mimic, "multiplier", None) or 1.0)
-                if mimic is not None else 1.0,
+                mimic_multiplier=float(mimic.multiplier)
+                if getattr(mimic, "multiplier", None) is not None else 1.0,
                 mimic_offset=float(getattr(mimic, "offset", None) or 0.0)
                 if mimic is not None else 0.0,
             )

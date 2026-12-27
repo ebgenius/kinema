@@ -1,16 +1,7 @@
 """Common types for Kinema's IK backends.
 
-Two backends implement the same tiny interface:
-
-* :mod:`.numpy_backend` -- damped least squares. Always available, needs
-  nothing but NumPy and the rig itself, and is what answers while JAX is still
-  importing or when JAX is unavailable.
-* :mod:`.pyroki_backend` -- PyRoki's nonlinear least squares. Handles joint
-  limits as real constraints and behaves far better near singularities, which
-  is the whole reason Kinema bundles it.
-
-Keeping the interface this small is what makes the fallback honest: the panel
-can switch backends mid-session and nothing else in the add-on has to care.
+NumPy provides damped least squares for explicit NumPy solves, deferred
+compiles and failures. PyRoki handles joint limits in the nonlinear solve.
 """
 
 from __future__ import annotations

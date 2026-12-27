@@ -31,7 +31,6 @@ class LoadResult:
     #: description later: ("file", path) or ("mjcf", path).
     source: tuple[str, str] | None = None
     error: str | None = None
-    cancelled: bool = False
     #: yourdfpy's own mesh-path resolver, when the model came from a URDF.
     resolver: Callable[[str], str] | None = None
 
@@ -52,22 +51,15 @@ def looks_like_mjcf(path: Path) -> bool:
     return "<mujoco" in head
 
 
-def _cancelled_result() -> LoadResult:
-    return LoadResult(cancelled=True, error="Import cancelled")
-
-
 def load_file(
     filepath: str | Path,
     *,
-    should_cancel: Callable[[], bool] | None = None,
     xacro_args: dict[str, str] | None = None,
     extra_search_paths: list[str] | None = None,
 ) -> LoadResult:
     """Parse a local URDF, xacro or MJCF file.
 
-    No network, but the parse alone is slow enough on a large robot to be worth
-    keeping off the main thread -- and it puts both import routes through the
-    same operator.
+    Both import routes parse synchronously before building the rig.
 
     ``xacro_args`` are substitution arguments, as ``xacro name:=value`` takes
     them; ignored for a plain URDF. ``extra_search_paths`` are additional

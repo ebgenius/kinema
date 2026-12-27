@@ -447,3 +447,26 @@ def test_legacy_and_changed_fps(arm6, api, checked):
     assert "Check Again" in checked()
     assert "FINISHED" in bpy.ops.kinema.check_motion()
     assert not checked()
+
+
+@pytest.mark.parametrize("edit", [False, True])
+def test_dense_curve_cache_is_bounded(addon, api, arm6, checked, monkeypatch, edit):
+    playback = importlib.import_module(f"{addon.__name__}.ops.playback")
+    assert api.generate(arm6).done
+    monkeypatch.setattr(playback, "_DENSE_KEYS", 1)
+    monkeypatch.setattr(playback, "_MAX_DENSE_CURVES", 2)
+    playback.forget()
+    try:
+        first = _curve(addon, arm6, 0)
+        before = playback._curve_signature(first)
+        playback._curve_signature(_curve(addon, arm6, 1))
+        if edit:
+            first.keyframe_points.insert(31, 0.1)
+        after = playback._curve_signature(first)
+        assert (after != before) == edit
+        playback._curve_signature(_curve(addon, arm6, 2))
+        assert {key[1] for key in playback._dense} == {
+            _curve(addon, arm6, i).as_pointer() for i in (0, 2)
+        }
+    finally:
+        playback.forget()

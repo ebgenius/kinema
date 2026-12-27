@@ -117,6 +117,15 @@ class TestPoseError:
         error = chain_mod.pose_error(frame @ twist, noisy)
         assert np.linalg.norm(error[3:]) == pytest.approx(turn, rel=0.01)
 
+    def test_half_turn_about_a_mixed_sign_axis(self):
+        for direction in ([1, -1, 0], [-1, 2, -3]):
+            axis = direction / np.linalg.norm(direction)
+            target = np.eye(4)
+            target[:3, :3] = 2 * np.outer(axis, axis) - np.eye(3)
+            turn = chain_mod.pose_error(np.eye(4), target)[3:]
+            assert np.isclose(np.linalg.norm(turn), np.pi)
+            assert np.isclose(abs(turn @ axis), np.pi)
+
     def test_near_180_degrees_does_not_blow_up(self):
         """The usual axis-angle formula divides by sin(angle); guard the pole."""
         target = np.eye(4)

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import time
+from collections import OrderedDict
 
 import bpy
 import numpy as np
@@ -384,42 +385,45 @@ def _deformed(obj) -> bool:
     )
 
 
-#: Bumped whenever Blender reports a mesh's geometry has changed, by
-#: :func:`note_updates`. Hashing every vertex of a robot takes about 10 ms, and
-#: the panel asks on every redraw, through playback too; a mesh's hash is only
-#: worked out again once some mesh has changed.
-_generation = 0
-#: Mesh name -> (the generation it was hashed in, its hash).
-_mesh_hashes: dict[str, tuple[int, bytes]] = {}
-#: Bumped on every change Blender reports to the scene, and on frame changes,
-#: undo and redo: what's worked out for a redraw holds until it moves on.
+#: Session IDs distinguish identically named meshes in linked libraries.
+_MAX_MESH_HASHES = 1024
+_mesh_hashes = OrderedDict()
+#: Rig session ID -> (capsule source, whether stale) until the scene changes.
+_stale: dict[int, tuple[str, bool]] = {}
 _epoch = 0
-#: Rig session uid -> ((epoch, generation, the capsules' source), whether stale).
-_stale: dict[int, tuple[tuple, bool]] = {}
+
+
+def scene_revision() -> int:
+    """Revision of the scene used by the viewport obstacle outlines."""
+    return _epoch
+
+
+def _cached_digest(key, compute):
+    if key in _mesh_hashes:
+        _mesh_hashes.move_to_end(key)
+        return _mesh_hashes[key]
+    found = compute()
+    _mesh_hashes[key] = found
+    if len(_mesh_hashes) > _MAX_MESH_HASHES:
+        _mesh_hashes.popitem(last=False)
+    return found
 
 
 def _mesh_digest(mesh) -> bytes:
-    cached = _mesh_hashes.get(mesh.name)
-    if cached is not None and cached[0] == _generation:
-        return cached[1]
-    found = _shape_digest(mesh)
-    _mesh_hashes[mesh.name] = (_generation, found)
-    return found
+    return _cached_digest(("mesh", mesh.session_uid), lambda: _shape_digest(mesh))
 
 
 def _evaluated_digest(obj) -> bytes:
-    key = f"evaluated|{obj.name}"
-    cached = _mesh_hashes.get(key)
-    if cached is not None and cached[0] == _generation:
-        return cached[1]
+    return _cached_digest(("evaluated", obj.session_uid), lambda: _evaluated_shape(obj))
+
+
+def _evaluated_shape(obj) -> bytes:
     evaluated = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
     mesh = evaluated.to_mesh()
     try:
-        found = _shape_digest(mesh)
+        return _shape_digest(mesh)
     finally:
         evaluated.to_mesh_clear()
-    _mesh_hashes[key] = (_generation, found)
-    return found
 
 
 def _shape_digest(mesh) -> bytes:
@@ -450,8 +454,7 @@ def note_updates(depsgraph) -> None:
     object as the object updated. Moving, posing and playing don't change a
     mesh's geometry, only where it is.
     """
-    global _generation, _epoch
-    _epoch += 1
+    note_change()
     for update in depsgraph.updates:
         if not update.is_updated_geometry:
             continue
@@ -466,7 +469,7 @@ def note_updates(depsgraph) -> None:
             and changed.type == "MESH"
             and _deformed(changed)
         ):
-            _generation += 1
+            _mesh_hashes.clear()
             return
 
 
@@ -474,22 +477,18 @@ def note_change() -> None:
     """The scene may have changed without a depsgraph update: a frame set."""
     global _epoch
     _epoch += 1
+    _stale.clear()
 
 
 def note_undo() -> None:
-    """An undo or a redo: any mesh may be back to a shape it had, and nothing says which."""
-    global _epoch, _generation
-    _epoch += 1
-    _generation += 1
+    """Any mesh can revert to an earlier shape on undo or redo."""
+    forget()
 
 
 def forget() -> None:
-    """A new file: its meshes share names, not shapes, with the last one's."""
-    global _generation, _epoch
-    _generation += 1
-    _epoch += 1
+    """Drop cached geometry and fit checks on file changes and undo."""
     _mesh_hashes.clear()
-    _stale.clear()
+    note_change()
 
 
 def capsules_of(rig) -> list[geometry.Capsule]:
@@ -801,17 +800,6 @@ def check_measured_this(rig, scene) -> bool:
     return rig.kinema_motion_check_collision == collision_state(rig, scene)
 
 
-def closest_approach(rig, scene):
-    """The stored check's closest approach to an obstacle over the job, if it is current.
-
-    None when no move was measured, while the Before Optimize take plays, or
-    when playback, waypoints, obstacles or capsules have changed since the check.
-    None too while the capsules are stale: measured with capsules that no
-    longer fit the robot, it isn't the robot's clearance.
-    """
-    return closest_with_reason(rig, scene)[0]
-
-
 def closest_with_reason(rig, scene):
     """Return the clearance and any warning for the Collision panel together."""
     from . import playback
@@ -845,7 +833,7 @@ def capsules_stale(rig) -> bool:
     """
     if not len(rig.kinema_capsules):
         return False
-    key = (_epoch, _generation, rig.kinema_capsules_source)
+    key = rig.kinema_capsules_source
     cached = _stale.get(rig.session_uid)
     if cached is not None and cached[0] == key:
         return cached[1]

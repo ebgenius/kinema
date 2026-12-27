@@ -178,6 +178,29 @@ class TestLiveSolving:
         assert solver.last_result.backend == "PyRoki"
 
 
+def test_transient_pyroki_failure_only_affects_one_solve(rig, manager, monkeypatch):
+    import bpy
+
+    bpy.ops.kinema.add_ik()
+    solver = manager.get_solver(rig)
+    backend = solver.pyroki(rig)
+    original = backend.solve
+    calls = 0
+
+    def flaky(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("temporary failure")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(backend, "solve", flaky)
+    assert solver.solve(rig).backend == "NumPy"
+    assert solver.pyroki_error == "temporary failure"
+    assert solver.solve(rig).backend == "PyRoki"
+    assert solver.pyroki_error is None
+
+
 class TestAPosedRoot:
     """Root carries the whole robot, and the IK target with it. Posing it must not
     throw the tool off its target: the solvers work with Root at rest, so the goal
@@ -1375,3 +1398,50 @@ def _all_fcurves(action):
             for channelbag in getattr(strip, "channelbags", ()):
                 curves.extend(channelbag.fcurves)
     return curves
+
+
+def test_retry_build_after_temporary_failure(rig, manager, monkeypatch):
+    import bpy
+
+    rig.kinema_solver_mode = manager.MODE_NUMPY
+    bpy.ops.kinema.add_ik()
+    solver = manager.get_solver(rig)
+    now = 10.0
+    monkeypatch.setattr(manager, "monotonic", lambda: now)
+    calls = []
+
+    def build(robot):
+        calls.append(robot)
+        if len(calls) == 1:
+            raise RuntimeError("offline")
+        solver._chain_to_full = np.arange(solver.chain.dof)
+        return object()
+
+    monkeypatch.setattr(solver, "_build_pyroki", build)
+    try:
+        assert solver.pyroki(rig) is None
+        assert solver.pyroki_error == "offline"
+        assert solver.pyroki(rig) is None
+        assert len(calls) == 1
+        now += 10
+        assert solver.pyroki(rig) is not None
+        assert solver.pyroki_error is None
+    finally:
+        manager.invalidate(rig)
+
+
+def test_clear_dense_bake_keys(addon, rig):
+    ik = importlib.import_module(f"{addon.__name__}.ops.ik")
+    rig.keyframe_insert("location", index=0, frame=0)
+    curve = next(ik.own_fcurve_containers(rig))[0]
+    points = curve.keyframe_points
+    points.add(7999)
+    points.foreach_set("co", np.repeat(np.arange(8000, dtype=np.float32), 2))
+    curve.update()
+    ik._remove_keys(points, 0, 7999)
+    assert len(points) == 0
+    for frame in (0.5, 1, 2, 2.5):
+        points.insert(frame, frame)
+    ik._remove_keys(points, 1, 2)
+    curve.update()
+    assert [point.co.x for point in points] == [0.5, 2.5]

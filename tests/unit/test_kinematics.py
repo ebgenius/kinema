@@ -274,3 +274,12 @@ class TestMimicSources:
         assert owners["finger_b"] == "grip_mirror"
         assert owners["tip_b"] == "grip_tip"
         assert owners["tool0"] == "lift"
+
+
+def test_zero_mimic_multiplier(fixture_dir, tmp_path):
+    yourdfpy = pytest.importorskip("yourdfpy")
+    source = (fixture_dir / "continuous_and_mimic.urdf").read_text()
+    path = tmp_path / "constant.urdf"
+    path.write_text(source.replace('multiplier="-1.0"', 'multiplier="0"'))
+    model = kin.model_from_urdf(yourdfpy.URDF.load(str(path)))
+    assert next(j for j in model.joints if j.name == "grip_mirror").mimic_multiplier == 0
