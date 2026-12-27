@@ -153,8 +153,27 @@ class KINEMA_OT_key_joints(KinemaRigOperator):
     bl_description = "Insert a keyframe on every joint channel at the current frame"
 
     def execute(self, context: bpy.types.Context) -> set[str]:
+        from . import playback, takes
+
         rig = active_rig(context)
         frame = context.scene.frame_current
+        reason = takes.key_refusal(rig, frame)
+        if reason:
+            self.report({"WARNING"}, reason)
+            return {"CANCELLED"}
+        with takes.key_destination(rig):
+            keyed = self._insert(rig, frame)
+        playback.forget()
+        message = f"Keyed {keyed} joint{'s' if keyed != 1 else ''} at frame {frame}"
+        warning = live_ik_warning(rig)
+        if warning:
+            self.report({"WARNING"}, f"{message}. {warning}")
+        else:
+            self.report({"INFO"}, message)
+        return {"FINISHED"}
+
+    @staticmethod
+    def _insert(rig, frame):
         keyed = 0
         for pose_bone in builder.joint_bones(rig):
             is_prismatic = (
@@ -167,16 +186,7 @@ class KINEMA_OT_key_joints(KinemaRigOperator):
             )
             if pose_bone.keyframe_insert(data_path=path, index=index, frame=frame):
                 keyed += 1
-        from . import playback
-
-        playback.forget()
-        message = f"Keyed {keyed} joint{'s' if keyed != 1 else ''} at frame {frame}"
-        warning = live_ik_warning(rig)
-        if warning:
-            self.report({"WARNING"}, f"{message}. {warning}")
-        else:
-            self.report({"INFO"}, message)
-        return {"FINISHED"}
+        return keyed
 
 
 class KINEMA_OT_reset_link_meshes(KinemaRigOperator):

@@ -61,6 +61,7 @@ as strips is then put back in its active action on the next Generate.
 from __future__ import annotations
 
 import math
+from collections import Counter, defaultdict
 from contextlib import contextmanager
 
 import bpy
@@ -129,6 +130,78 @@ def _baked_tracks(rig) -> list:
     ]
 
 
+_MUTE_ACTIONS = "kinema_kept_mute_actions"
+
+
+def _strip_source(strip, actions):
+    """The same part of an Action still identifies a renamed or moved strip."""
+    # Older snapshots used Action names. New ones keep Blender references
+    # separately, so a rename or reuse of the old name cannot change identity.
+    key = strip.action.name_full if actions is None else actions.get(strip.action)
+    return (strip.action_slot_handle, key,
+            strip.action_frame_start, strip.action_frame_end)
+
+
+def mute_tracks(tracks, owner):
+    """Remember each track by its strips before muting it.
+
+    Blender 5.2 exposes neither persistent track IDs nor track custom
+    properties. Strip names are unique within the object's NLA stack and
+    survive track renames, reordering and reload. Record every strip so
+    removing one from a multi-strip track doesn't lose its mute state.
+    """
+    actions = {}
+    for track in tracks:
+        for strip in track.strips:
+            actions.setdefault(strip.action, str(len(actions)))
+    if actions:
+        owner[_MUTE_ACTIONS] = {key: action for action, key in actions.items()}
+    saved = {
+        strip.name: (_strip_source(strip, actions), track.mute, strip.frame_start, strip.frame_end)
+        for track in tracks for strip in track.strips
+    }
+    for track in tracks:
+        track.mute = True
+    return saved
+
+
+def restore_tracks(tracks, saved, owner):
+    """Restore surviving matches only. Leave new or ambiguous tracks alone."""
+    actions = None
+    if _MUTE_ACTIONS in owner:
+        actions = {action: key for key, action in owner[_MUTE_ACTIONS].items()}
+        del owner[_MUTE_ACTIONS]
+    # Track order and names are editable. A strip can also be renamed.
+    # Repeated uses of the same Action frames can be told apart by their
+    # scene frames. Older saves only recorded the source and mute flag.
+    by_source = defaultdict(list)
+    current = Counter()
+    for source, mute, *frames in saved.values():
+        by_source[tuple(source)].append(mute)
+        if frames:
+            by_source[(*source, *frames)].append(mute)
+    for track in tracks:
+        for strip in track.strips:
+            source = _strip_source(strip, actions)
+            current[source] += 1
+            current[(*source, strip.frame_start, strip.frame_end)] += 1
+    for track in tracks:
+        flags = set()
+        for strip in track.strips:
+            source = _strip_source(strip, actions)
+            placed = (*source, strip.frame_start, strip.frame_end)
+            if len(by_source[source]) == current[source] == 1:
+                flags.add(by_source[source][0])
+            elif strip.name in saved and tuple(saved[strip.name][0]) == source:
+                flags.add(saved[strip.name][1])
+            elif len(by_source[placed]) == current[placed] == 1:
+                # Only fall back to timing for renamed strips. Two uses of
+                # the same source can trade places without trading names.
+                flags.add(by_source[placed][0])
+        if len(flags) == 1:
+            track.mute = flags.pop()
+
+
 def _new_track(anim, name):
     track = anim.nla_tracks.new()
     track.name = name
@@ -159,9 +232,21 @@ def _slot(rig):
             return slot
     anim = rig.animation_data
     job = getattr(rig, "kinema_job_action", None)
+    if job is not None and PROP_SLOT in rig:
+        # All tracks may have been deleted, leaving another slot active.
+        recorded = next((s for s in job.slots if s.handle == rig[PROP_SLOT]), None)
+        if recorded is not None:
+            return recorded
     if anim is not None and job is not None and anim.action == job:
         return getattr(anim, "action_slot", None)
     return None
+
+
+def active_is_job(rig):
+    """A second slot in the job Action can itself be a hand overlay."""
+    anim = rig.animation_data
+    return (anim is not None and anim.action is not None and anim.action == rig.kinema_job_action
+            and anim.action_slot == _slot(rig))
 
 
 def _curves(action, slot):
@@ -464,23 +549,27 @@ def editing(rig, context=None):
     if anim.use_tweak_mode and not leave_tweak(rig):
         yield False
         return
+    from . import takes
+
+    takes.keep_overlay(rig)
     job = rig.kinema_job_action
     slot = _slot(rig)
+    hand, hand_slot = anim.action, getattr(anim, "action_slot", None)
+    if active_is_job(rig):
+        hand = None
     if not enabled(context):
         if job is not None:
             # Back to the active action, as it was before strips. The NLA
             # switch is left as it is: the active action plays either way.
             for track in _job_tracks(rig):
                 anim.nla_tracks.remove(track)
-            hand, hand_slot = anim.action, getattr(anim, "action_slot", None)
             _activate(rig, job, slot)
             slot = getattr(anim, "action_slot", None) or slot
-            if hand is not None and hand != job:
+            if hand is not None:
                 _merge(hand, hand_slot, job, slot)
             rig.kinema_job_action = None
         yield False
         return
-    hand, hand_slot = anim.action, getattr(anim, "action_slot", None)
     if job is None:
         # The first time: the active action, job and hand keys alike, is the job's.
         job = hand or bpy.data.actions.new(f"{rig.name} Job")
@@ -489,7 +578,7 @@ def editing(rig, context=None):
     job[PROP_JOB] = rig.name
     _activate(rig, job, slot or hand_slot)
     slot = getattr(anim, "action_slot", None) or slot
-    if hand is not None and hand != job:
+    if hand is not None:
         # Keyed by hand since the last Generate: into the job, so it plays. The
         # hand action itself is left unassigned, not deleted.
         _merge(hand, hand_slot, job, slot)
@@ -951,7 +1040,7 @@ def baking(rig, first: int, last: int, context=None):
     job = rig.kinema_job_action
     slot = _slot(rig)
     hand, hand_slot = anim.action, getattr(anim, "action_slot", None)
-    if hand == job:
+    if active_is_job(rig):
         hand = None
     baked = job.copy()
     baked.name = f"{rig.name} Baked"
@@ -961,6 +1050,9 @@ def baking(rig, first: int, last: int, context=None):
     # A copy has slots of its own: the one standing for the same rig.
     baked_slot = _same_slot(baked, slot)
     if hand is not None:
+        from . import takes
+
+        hand_settings = takes.capture(rig, hand)
         _merge(hand, hand_slot, baked, baked_slot)
     # The copy plays in the job's place: the job's track muted, the copy active
     # on top, at full strength. The NLA stays on, so any track of the user's
@@ -993,6 +1085,7 @@ def baking(rig, first: int, last: int, context=None):
                 _enter(anim, *tweaked)
     if state.keep:
         if hand is not None:
+            takes.retain(rig, "Authored", hand, hand_slot, settings=hand_settings)
             _merge(hand, hand_slot, job, slot)
             _cover(rig, slot)
         _place_bake(rig, baked, baked_slot, float(first), float(last))

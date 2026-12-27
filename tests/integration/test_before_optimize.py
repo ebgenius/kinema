@@ -644,8 +644,13 @@ class TestPlayingBefore:
         assert "FINISHED" in bpy.ops.kinema.play_before_optimize()
         jobs = modules("ops.strips")._job_tracks(arm6)
         assert jobs and all(job.mute for job in jobs), "precondition: muted"
+        positions = before.kept(arm6)[before.PROP_MUTED]
+        assert list(map(int, positions.split(","))) == list(range(len(jobs)))
+        arm6.kinema_job_action.name += " renamed"
         for job in jobs:
             job.name += " renamed"
+            for strip in job.strips:
+                strip.name += " renamed"
         assert "FINISHED" in bpy.ops.kinema.play_before_optimize()
         assert not any(job.mute for job in modules("ops.strips")._job_tracks(arm6))
         _assert_same(_played(modules, builder, arm6), optimized)

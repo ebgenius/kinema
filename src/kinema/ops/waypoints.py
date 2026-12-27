@@ -1368,6 +1368,10 @@ class KINEMA_OT_generate_motion(KinemaWaypointOperator):
 
     def invoke(self, context, event):
         rig = active_rig(context)
+        from . import takes
+
+        if takes.editing(rig):
+            return self.execute(context)
         plan = _preview_spans(rig)
         affected = replacement_range(rig, plan)
         if affected is None:
@@ -1405,10 +1409,10 @@ class KINEMA_OT_generate_motion(KinemaWaypointOperator):
         first, last = affected
         message = f"Replace animation in frames {first}–{last}?"
         if before_optimize.kept(rig) is not None:
-            message += " This discards the entire copy from before Optimize."
-        message += " Cancel to teach edited poses first in Joints (FK)."
+            message += " This ends the comparison with the job from before Optimize."
+        message += " Edited takes stay in Motions. Cancel to teach poses first in Joints (FK)."
         return context.window_manager.invoke_confirm(
-            self, event, title="Hand edits may be lost",
+            self, event, title="Replace keys in the working job?",
             message=message, confirm_text="Replace Keys",
         )
 
@@ -1422,6 +1426,12 @@ def generate_job(context, rig) -> Outcome:
     caught up first all the same (see :func:`job_plan`). Play Before Optimize is
     turned off first, and the job kept from before Optimize is dropped once
     nothing is refused: a job generated again is a new job."""
+    from . import takes
+
+    if not rig.is_editable:
+        return Outcome(False, "ERROR", "Make the robot local to generate motion")
+    if takes.editing(rig):
+        return Outcome(False, "WARNING", takes.RETURN)
     before_optimize.play_optimized(rig)
     job, failed = _plan(rig)
     if job is None:
@@ -1437,6 +1447,7 @@ def generate_job(context, rig) -> Outcome:
     # Only now, with nothing refused: a cancelled operator leaves no undo
     # step, so a change made before a refusal could not be taken back.
     before_optimize.drop(rig)
+    takes.before_generate(rig, plan)
     strips.retime(rig, job.retimes)
     # Stored as Update stores a pose, so the waypoint *is* where its marker
     # is: Go To restores it there, and the next generation starts from it.
@@ -1500,6 +1511,7 @@ def generate_job(context, rig) -> Outcome:
         _shape_joint_keys(rig, plan, placement)
         muted = strips.lay_out(rig, plan)
     rig.kinema_generated_range = owned
+    takes.record_job(rig)
     rig.kinema_generated_keys = written_keys(rig, *owned)
     # What was generated, so Optimize Motion can tell when the keys no
     # longer follow the waypoints.
@@ -2646,6 +2658,10 @@ def check_motion(context, rig) -> Outcome:
     """Play ``rig``'s job through once, solving as playback does, and check each
     move: what Check Motion does. The optimized job, with Play Before Optimize
     turned off first."""
+    from . import takes
+
+    if takes.editing(rig):
+        return Outcome(False, "WARNING", takes.RETURN)
     before_optimize.play_optimized(rig)
     job, failed = _plan(rig)
     if job is None:
