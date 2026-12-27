@@ -390,6 +390,12 @@ _MAX_MESH_HASHES = 1024
 _mesh_hashes = OrderedDict()
 #: Rig session ID -> (capsule source, whether stale) until the scene changes.
 _stale: dict[int, tuple[str, bool]] = {}
+_epoch = 0
+
+
+def scene_revision() -> int:
+    """Revision of the scene used by the viewport obstacle outlines."""
+    return _epoch
 
 
 def _cached_digest(key, compute):
@@ -469,6 +475,8 @@ def note_updates(depsgraph) -> None:
 
 def note_change() -> None:
     """The scene may have changed without a depsgraph update: a frame set."""
+    global _epoch
+    _epoch += 1
     _stale.clear()
 
 
@@ -480,7 +488,7 @@ def note_undo() -> None:
 def forget() -> None:
     """Drop cached geometry and fit checks on file changes and undo."""
     _mesh_hashes.clear()
-    _stale.clear()
+    note_change()
 
 
 def capsules_of(rig) -> list[geometry.Capsule]:

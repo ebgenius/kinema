@@ -106,9 +106,10 @@ def _obstacles_now(context) -> tuple[list, list]:
 
     scene = context.scene
     shapes = tuple(
-        (obj.name, obj.kinema_obstacle_shape) for obj in collision.obstacle_objects(scene)
+        (obj.session_uid, obj.name, obj.kinema_obstacle_shape)
+        for obj in collision.obstacle_objects(scene)
     )
-    key = (collision._epoch, collision._generation, scene.name, scene.frame_current, shapes)
+    key = (collision.scene_revision(), scene.session_uid, scene.frame_current, shapes)
     if _obstacles_drawn[0] != key:
         found = collision.obstacles(context)
         outlines = [np.array(obstacle_lines(o)).reshape(-1, 2, 3) for o in found]
