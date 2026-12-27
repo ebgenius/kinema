@@ -607,7 +607,9 @@ def test_track_order_changes_during_take(tiled, modules):
     last.strips[0].name = "Renamed last"
     for track in tiled.animation_data.nla_tracks:
         track.select = track == first
-    # A preceding file reload can leave a background test without an active window.
+    # Deleting a tweaked rig in an earlier test can leave the scene editor
+    # locked even though this job has no strip in tweak mode.
+    strips._scene_flag(tiled, False)
     window = bpy.context.window or bpy.context.window_manager.windows[0]
     area = next(a for a in window.screen.areas if a.type == "VIEW_3D")
     try:

@@ -838,13 +838,15 @@ def find_solutions(rig, solver: RigSolver, seeds: int = 0, seed_value: int = 0):
                     full, link_goal, elbow=elbow,
                     held=(mask, full) if mask is not None else None,
                 )
-            except Exception:  # noqa: BLE001 - one bad seed must not end the search
+            except Exception as exc:  # noqa: BLE001 - retry this seed on NumPy
+                solver._pyroki_failed = str(exc)
+            else:
+                solver._pyroki_failed = None
+                if mask is not None:
+                    solved[mask] = full[mask]
+                candidates.append(solved[solver._chain_to_full])
                 continue
-            if mask is not None:
-                solved[mask] = full[mask]
-            candidates.append(solved[solver._chain_to_full])
-        else:
-            candidates.append(numpy_backend.solve(chain, q_seed, goal, held=held).q)
+        candidates.append(numpy_backend.solve(chain, q_seed, goal, held=held).q)
 
     # Include where the arm already is, so the configuration the user is
     # looking at is in the list rather than conspicuously missing from it.

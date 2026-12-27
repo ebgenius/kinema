@@ -595,3 +595,31 @@ def test_report_uses_default_seed_count(arm6, builder, ik_ops, monkeypatch):
     bpy.ops.kinema.snap_ik()
     monkeypatch.setattr(ik_ops.branches, "DEFAULT_SEEDS", 30)
     assert "from 30 seeds" in ik_ops.search_solutions(bpy.context, arm6).message
+
+
+def test_search_retries_failed_seeds_and_clears_recovered_error(arm6, manager, monkeypatch):
+    solver = manager.get_solver(arm6)
+    backend = solver.pyroki(arm6)
+    original = backend.solve
+    fallback = manager.numpy_backend.solve
+    attempts, retries = [], []
+
+    def fail(seed, *args, **kwargs):
+        attempts.append(seed.copy())
+        raise RuntimeError("seed failed")
+
+    def count(chain, seed, *args, **kwargs):
+        retries.append(seed.copy())
+        return fallback(chain, seed, *args, **kwargs)
+
+    monkeypatch.setattr(backend, "solve", fail)
+    monkeypatch.setattr(manager.numpy_backend, "solve", count)
+    manager.find_solutions(arm6, solver, seeds=3)
+    assert solver.pyroki_error == "seed failed"
+    assert len(attempts) == len(retries) == 3
+    assert np.allclose(np.array(attempts)[:, solver._chain_to_full], retries)
+
+    monkeypatch.setattr(backend, "solve", original)
+    manager.find_solutions(arm6, solver, seeds=1)
+    assert solver.pyroki_error is None
+    assert len(retries) == 3
