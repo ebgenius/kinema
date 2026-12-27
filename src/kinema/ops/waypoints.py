@@ -1,6 +1,7 @@
 """Teach a robot a job: record poses, put them on the timeline, generate motion.
 
-A waypoint records a pose. A motion joins two waypoints and owns the timing.
+A waypoint stores a pose and the taught joint values that identify its IK
+branch. It has no time. A motion joins two waypoints and owns the timing.
 Set the motion frames in the list or retime its NLA strip. Moving generated
 keys alone changes playback until the next Generate. Older files with timing
 on waypoints are converted by convert_saved_before_motions.

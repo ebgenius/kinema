@@ -41,10 +41,9 @@ def _curve_signature(curve):
         cached = _dense.get(key)
         if cached is None or cached[0] != count:
             cached = _dense[key] = count, references._curve(curve)
-            if len(_dense) > _MAX_DENSE_CURVES:
-                _dense.popitem(last=False)
-        else:
-            _dense.move_to_end(key)
+        _dense.move_to_end(key)
+        if len(_dense) > _MAX_DENSE_CURVES:
+            _dense.popitem(last=False)
         data = cached[1]
     return (*data, curve.auto_smoothing)
 

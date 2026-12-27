@@ -449,14 +449,19 @@ def test_legacy_and_changed_fps(arm6, api, checked):
     assert not checked()
 
 
-def test_dense_curve_cache_is_bounded(addon, api, arm6, checked, monkeypatch):
+@pytest.mark.parametrize("edit", [False, True])
+def test_dense_curve_cache_is_bounded(addon, api, arm6, checked, monkeypatch, edit):
     playback = importlib.import_module(f"{addon.__name__}.ops.playback")
     assert api.generate(arm6).done
     monkeypatch.setattr(playback, "_DENSE_KEYS", 1)
     monkeypatch.setattr(playback, "_MAX_DENSE_CURVES", 2)
     playback.forget()
     try:
-        for index in (0, 1, 0, 2):
+        for index in (0, 1):
+            playback._curve_signature(_curve(addon, arm6, index))
+        if edit:
+            _curve(addon, arm6, 0).keyframe_points.insert(31, 0.1)
+        for index in (0, 2):
             playback._curve_signature(_curve(addon, arm6, index))
         assert {key[1] for key in playback._dense} == {
             _curve(addon, arm6, i).as_pointer() for i in (0, 2)
