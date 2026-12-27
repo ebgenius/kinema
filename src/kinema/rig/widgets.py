@@ -160,7 +160,7 @@ def _flange_widget() -> bpy.types.Object:
 
 
 def _ik_target_widget() -> bpy.types.Object:
-    """A cube outline: the movable IK goal (populated in M5)."""
+    """A cube outline: the movable IK goal."""
     s = 0.35
     corners = [
         (x * s, y * s + 0.5, z * s)

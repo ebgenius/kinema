@@ -848,3 +848,39 @@ class TestEveryButtonHasAHome:
             calls = []
             button.draw(_Layout(calls), bpy.context, arm6)
             assert controls(calls) <= in_panels, key
+
+
+def test_idle_solver_status(panel, arm6, monkeypatch):
+    from types import SimpleNamespace
+
+    import bpy
+
+    monkeypatch.setattr(panel.runtime, "solver_available", lambda: False)
+    monkeypatch.setattr(panel.runtime, "solver_error", lambda: None)
+    calls = []
+    panel.KINEMA_PT_status.draw(SimpleNamespace(layout=_Layout(calls)), bpy.context)
+    labels = [kwargs["text"] for kind, _, kwargs in calls if kind == "label"]
+    assert labels == ["PyRoki loads on first use"]
+
+
+def test_bones_scan_attachments_once_per_list(panel, arm6, monkeypatch):
+    from types import SimpleNamespace
+
+    import bpy
+
+    scans = []
+
+    def attachments(rig):
+        scans.append(rig)
+        return [SimpleNamespace(parent_bone="joint3")]
+
+    monkeypatch.setattr(panel.builder, "attachments", attachments)
+    monkeypatch.setattr(panel.builder, "bone_attachment", lambda *args: pytest.fail("row scan"))
+    listing = SimpleNamespace(bitflag_filter_item=1 << 30, filter_name="")
+    bones = panel.KINEMA_UL_bones
+    flags, _ = bones.filter_items(listing, bpy.context, arm6.pose, "bones")
+    for i, bone in enumerate(arm6.pose.bones):
+        assert bool(flags[i] & panel._ATTACHED) == (bone.name == "joint3")
+        bones.draw_item(listing, bpy.context, _Layout([]), arm6.pose, bone, 0, arm6,
+                        "kinema_active_bone_index", i, flags[i])
+    assert scans == [arm6]

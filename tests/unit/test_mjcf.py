@@ -386,3 +386,37 @@ class TestInheritedDefaults:
             </default><asset><mesh name="m" file="m.stl" {attributes}/></asset>
             <worldbody><body name="a"><geom type="mesh" mesh="m"/></body></worldbody></mujoco>"""))
         assert np.allclose(model.links["a"].visuals[0].scale, scale)
+
+
+def test_nested_frames_transform_bodies_joints_and_geoms(tmp_path):
+    path = tmp_path / "frames.xml"
+    path.write_text("""
+    <mujoco>
+      <default><default class="slides"><joint type="slide" axis="1 0 0"/>
+        <geom group="3"/></default></default>
+      <worldbody>
+        <frame pos="3 0 0" euler="0 0 90"><frame pos="1 0 0">
+          <geom type="sphere" size=".1" pos="1 0 0"/>
+          <body name="base" pos="0 0 2">
+            <frame pos="0 1 0" euler="0 0 90" childclass="slides">
+              <joint name="rail" pos="1 0 0"/>
+              <geom type="box" pos="2 0 0" size=".1 .1 .1"/>
+              <body name="tip" pos="3 0 0"/>
+            </frame>
+            <geom type="sphere" size=".1"/>
+          </body>
+        </frame></frame>
+      </worldbody>
+    </mujoco>""")
+    model = mjcf.model_from_mjcf(path)
+    assert np.allclose(model.links["world"].visuals[0].origin[:3, 3], [3, 2, 0])
+    rail = model.joints[0]
+    assert rail.joint_type == "prismatic"
+    assert np.allclose(rail.axis, [0, 1, 0])
+    assert np.allclose(rail.origin[:3, 3], [1, 1, 2])
+    frames = model.link_frames()
+    assert np.allclose(frames["base"][:3, 3], [3, 1, 2])
+    assert np.allclose(frames["tip"][:3, 3], [-1, 1, 2])
+    base = model.links["base"]
+    assert np.allclose(base.collisions[0].origin[:3, 3], [0, 3, 0])
+    assert np.allclose(base.visuals[0].origin, np.eye(4))

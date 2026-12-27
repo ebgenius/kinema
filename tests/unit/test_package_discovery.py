@@ -306,3 +306,16 @@ def test_search_root_is_cheap_at_any_depth(tmp_path, depth):
     assert root != Path(root.anchor)
     assert tmp_path in root.parents or root == tmp_path or root == directory
 
+
+
+def test_missing_mesh_never_searches_by_basename(tmp_path, monkeypatch):
+    robot = tmp_path / "robot.urdf"
+    robot.touch()
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "link.stl").touch()
+    resolver = resolve.make_mesh_resolver(robot)
+    monkeypatch.setattr(Path, "rglob", lambda *args: pytest.fail("unexpected tree scan"))
+    for name in ("link.stl", "missing.stl"):
+        assert Path(resolver(name)) == tmp_path / name
+    assert Path(resolver("other/link.stl")) == other / "link.stl"

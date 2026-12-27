@@ -1341,7 +1341,13 @@ class TestCollisionGeometry:
             result.collision_collection.name,
         ]
 
+        meshes = {obj.data.name for obj in result.mesh_objects}
+        shared = result.mesh_objects[0].data
+        survivor = bpy.data.objects.new("Shared mesh", shared)
+        bpy.context.scene.collection.objects.link(survivor)
         builder.discard_rig(result)
+        assert survivor.data == shared
+        assert meshes.intersection(bpy.data.meshes.keys()) == {shared.name}
         for name in names:
             assert name not in bpy.data.collections, name
 

@@ -82,6 +82,10 @@ def _differs(a, b) -> float:
     return max(abs(x - y) for frame in a for x, y in zip(a[frame], b[frame], strict=True))
 
 
+def _kept_containers(before, copy):
+    return before.strips._curves(copy, before._slot(copy, copy.get(before.PROP_SLOT)))
+
+
 def _keys(action):
     """Every key of ``action``, by channel: value, handles, interpolation."""
     from itertools import chain
@@ -147,7 +151,7 @@ class TestKeeping:
         assert wp.replacement_range(arm6) is None
         path, index = wp.joint_channel(builder.joint_bones(arm6)[0])
         curve = next(
-            c for bag in before.kept_containers(copy) for c in bag
+            c for bag in _kept_containers(before, copy) for c in bag
             if (c.data_path, c.array_index) == (path, index)
         )
         curve.keyframe_points.insert(11, 0.5)

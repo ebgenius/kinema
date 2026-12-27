@@ -7,6 +7,7 @@ import pytest
 
 from ..conftest import requires_bpy
 from . import test_joint_keys, test_references, test_strips
+from .test_before_optimize import _kept_containers
 from .test_joint_keys import A, B, _curve
 
 api, arm6, prefs = test_joint_keys.api, test_joint_keys.arm6, test_strips.prefs
@@ -187,7 +188,7 @@ def test_whole_copy_is_at_risk(arm6, wp, api, edit):
         copy = before.kept(arm6)
         if edit != "before":
             assert wp.replacement_range(arm6) is None
-        bag = before.kept_containers(copy)[0]
+        bag = _kept_containers(before, copy)[0]
         if edit == "delete":
             for curve in list(bag):
                 bag.remove(curve)
@@ -325,7 +326,7 @@ def test_key_in_offset_strip(arm6, wp, api, repeat, animated, end):
         try:
             assert wp.replacement_range(arm6) is None
             copy = before.kept(arm6)
-            curve = next(iter(before.kept_containers(copy)[0]))
+            curve = next(iter(_kept_containers(before, copy)[0]))
             curve.keyframe_points.insert(11, 0.7)
             assert wp.replacement_range(arm6) == (101, 129)
         finally:
@@ -454,7 +455,7 @@ def test_group_changes(arm6, wp, api, addon, retained):
     try:
         if retained:
             before.keep(arm6, 1, 61, [])
-            bag = before.kept_containers(before.kept(arm6))[0]
+            bag = _kept_containers(before, before.kept(arm6))[0]
             curve = bag.find(curve.data_path, index=curve.array_index)
         assert wp.replacement_range(arm6) is None
         group = curve.group

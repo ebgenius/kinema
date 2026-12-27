@@ -8,10 +8,9 @@ exists: live IK falls back to NumPy, and Optimize Motion is refused.
 This finds it again. The chosen file is read as an import reads it -- with the
 rig's xacro arguments, and ``package://`` and meshes resolved from where the
 file now is -- and accepted only if it describes the same robot
-(``rig/same_robot.py``). Accepting it drops the cached solver and Optimize's
-kernels, so the next solve builds from the new file. Nothing else in the file
-changes: waypoints, keys, capsules, limits and the TCP stay as they are; a
-description whose limits differ is accepted, and the rig keeps its own.
+(``rig/same_robot.py``). The next solve rebuilds the rig solver from the new file.
+Waypoints, keys, capsules and the TCP stay as they are. If the description
+specifies different limits, the rig keeps its own.
 
 A rig with an external axis describes itself from its bones, and a rig linked
 from a library is the library's to fix: neither has anything to locate here.
@@ -106,8 +105,6 @@ def relink(rig, path: str) -> tuple[bool, str]:
     if description_path.PROP_SOURCE_RELATIVE in rig:
         del rig[description_path.PROP_SOURCE_RELATIVE]
     description_path.remember(rig, bpy.data.filepath)
-    # The solver and Optimize's kernels were built, or refused, from the file
-    # that was missing: the next solve builds from this one.
     manager.invalidate(rig)
     message = f"Located the description of '{rig.get(builder.PROP_ROBOT_NAME, rig.name)}'"
     if comparison.limits:

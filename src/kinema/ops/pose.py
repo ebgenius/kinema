@@ -724,7 +724,7 @@ class KINEMA_OT_set_tcp(KinemaRigOperator):
 
             pose_bone.custom_shape = widgets.ensure_widgets()["tcp"]
             pose_bone.use_custom_shape_bone_size = True
-            # A marker, not a control: M5 adds a separate movable IK target.
+            # Add IK creates a movable target separate from this marker.
             pose_bone.lock_location = (True, True, True)
             pose_bone.lock_rotation = (True, True, True)
             pose_bone.lock_rotation_w = True

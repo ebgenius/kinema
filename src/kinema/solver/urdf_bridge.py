@@ -1,10 +1,7 @@
 """Synthesise a minimal URDF from a :class:`RobotModel`.
 
-PyRoki builds its robot model from a ``yourdfpy.URDF``, so an MJCF-sourced rig
-would otherwise be stuck with the NumPy fallback -- and MJCF is 60 of the
-catalog's 186 robots, a third of everything Kinema can import. Rather than
-teach PyRoki a second input format, the kinematic tree Kinema already parsed is
-written back out as URDF.
+PyRoki reads URDF. Convert the kinematic tree of an MJCF rig so it can use
+the same solver as a robot imported from URDF.
 
 Only kinematics is emitted: links, joints, axes and limits. Visual geometry is
 deliberately omitted, because PyRoki never looks at it and mesh paths would

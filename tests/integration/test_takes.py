@@ -788,3 +788,29 @@ def test_blended_strip_refuses_composite_pose(tiled, modules, mode):
     strip.blend_in = strip.blend_out = 0
     _key(tiled, modules, 31, B)
     assert _at(tiled, modules, 31) == pytest.approx(B)
+
+
+def test_refused_bake_preserves_comparison(job, modules, api):
+    import bpy
+
+    assert api.generate(job).done
+    strips = modules("ops.strips")
+    before = modules("ops.before_optimize")
+    with strips.editing(job, bpy.context) as laid_out:
+        before.keep(job, 1, 121, [])
+        if laid_out:
+            job.animation_data.action = None
+    action = strips.job_action(job)
+    curve = next(c for c in action.layers[0].strips[0].channelbags[0].fcurves
+                 if "joint1" in c.data_path and c.array_index == 1)
+    curve.lock = True
+    assert before.play_before(job).done
+    try:
+        for first, last, message in [(30, 20, "before start"), (10, 40, "locked")]:
+            with pytest.raises(RuntimeError, match=message):
+                bpy.ops.kinema.bake_ik(frame_start=first, frame_end=last)
+            assert before.playing_before(job)
+            assert all(t.mute for t in strips._job_tracks(job))
+    finally:
+        before.play_optimized(job)
+        before.drop(job)

@@ -12,6 +12,8 @@ the file renders anywhere, on a farm, with the add-on absent.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import bpy
 import numpy as np
 from bpy.props import BoolProperty, IntProperty, StringProperty
@@ -246,9 +248,7 @@ def _turn_between(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.arccos(np.clip(turn, -1.0, 1.0)))
 
 
-#: Auto Configuration's search. Fewer seeds than Find Solutions' 40, since it runs
-#: in the middle of a drag: on arm6, on PyRoki, 8 seeds took 87 ms and found two to
-#: four configurations, 16 took 194 ms.
+#: Use a smaller search during live dragging than in Find Solutions.
 AUTO_SEEDS = 12
 #: How far the target moves, and how long goes by, before a search that found
 #: nothing is tried again: out of reach, each drag update would otherwise search.
@@ -547,7 +547,7 @@ def search_solutions(context, rig, seeds: int = 0) -> Outcome:
         True,
         "INFO",
         f"Found {len(found)} configuration{'s' if len(found) != 1 else ''} "
-        f"(from {seeds or 40} seeds; more seeds may find more)",
+        f"(from {seeds or branches.DEFAULT_SEEDS} seeds; more seeds may find more)",
     )
 
 
@@ -952,6 +952,36 @@ def solution_count(rig) -> int:
     return len(_read_solutions(rig))
 
 
+@contextmanager
+def _bake_destination(rig, first, last, context):
+    """Check the actual job curves and resume a comparison on refusal."""
+    from . import before_optimize
+
+    comparing = before_optimize.playing_before(rig)
+    before_optimize.play_optimized(rig)
+    bake = None
+    try:
+        with strips.baking(rig, first, last, context) as bake:
+            yield bake
+    finally:
+        # The temporary bake strip and overlay must be gone before replay.
+        if comparing and (bake is None or not bake.keep):
+            before_optimize.play_before(rig)
+
+
+def _remove_keys(points, first, last):
+    """Clear a covered curve in bulk. Recalculate handles once for partial clears."""
+    if not points:
+        return
+    if first <= points[0].co[0] and points[-1].co[0] <= last:
+        points.clear()
+        return
+    for index in range(len(points) - 1, -1, -1):
+        point = points[index]
+        if first <= point.co[0] <= last:
+            points.remove(point, fast=True)
+
+
 class KINEMA_OT_bake_ik(KinemaRigOperator):
     bl_idname = "kinema.bake_ik"
     bl_label = "Bake IK to Keyframes"
@@ -982,7 +1012,7 @@ class KINEMA_OT_bake_ik(KinemaRigOperator):
 
     def execute(self, context: bpy.types.Context) -> set[str]:
         rig = active_rig(context)
-        from . import before_optimize, takes
+        from . import takes
 
         if not rig.is_editable:
             self.report({"ERROR"}, "Make the robot local to bake motion")
@@ -990,8 +1020,6 @@ class KINEMA_OT_bake_ik(KinemaRigOperator):
         if takes.editing(rig):
             self.report({"WARNING"}, takes.RETURN)
             return {"CANCELLED"}
-        # The job as optimized, not the one kept from before.
-        before_optimize.play_optimized(rig)
         ik_name = rig.get(builder.PROP_IK_BONE)
         if not ik_name or ik_name not in rig.pose.bones:
             self.report({"ERROR"}, "This rig has no IK target to bake")
@@ -1033,7 +1061,7 @@ class KINEMA_OT_bake_ik(KinemaRigOperator):
         # above it over the baked range: see ops/strips.py. Refused inside it,
         # where the copy plays as what is baked, and a refusal there changes
         # nothing.
-        with strips.baking(rig, self.frame_start, self.frame_end, context) as bake:
+        with _bake_destination(rig, self.frame_start, self.frame_end, context) as bake:
             with handlers.suspended():
                 bones = self._bones_over_range(rig, scene, frames, ik_name)
                 if not bones:
@@ -1185,9 +1213,7 @@ class KINEMA_OT_bake_ik(KinemaRigOperator):
             for curve in list(curves):
                 if not any(curve.data_path.startswith(prefix) for prefix in wanted):
                     continue
-                for point in reversed(list(curve.keyframe_points)):
-                    if first <= point.co[0] <= last:
-                        curve.keyframe_points.remove(point)
+                _remove_keys(curve.keyframe_points, first, last)
                 if not len(curve.keyframe_points):
                     curves.remove(curve)
                 else:
@@ -1397,9 +1423,7 @@ def _key_switch_off(rig, first: int, last: int) -> None:
             kept = float(curve.evaluate(before)), float(curve.evaluate(after))
             # The range only: a key on a subframe just outside it is the job's,
             # and stays.
-            for point in reversed(list(curve.keyframe_points)):
-                if low <= point.co[0] <= high:
-                    curve.keyframe_points.remove(point)
+            _remove_keys(curve.keyframe_points, low, high)
             curve.keyframe_points.insert(before, kept[0])
             curve.keyframe_points.insert(low, 0.0)
             curve.keyframe_points.insert(after, kept[1])

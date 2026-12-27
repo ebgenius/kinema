@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import OrderedDict
 
 from ..rig import builder
 from . import before_optimize, references
@@ -11,7 +12,8 @@ from . import before_optimize, references
 # Cache only the expensive part. Track settings, slot bindings and short
 # hand-keyed curves are read on every draw. Never keep Blender RNA objects
 # across an undo or a file change.
-_dense = {}
+_MAX_DENSE_CURVES = 256
+_dense = OrderedDict()
 _DENSE_KEYS = 256
 
 
@@ -22,8 +24,10 @@ def forget():
 def note_updates(depsgraph):
     """Graph Editor edits tag the Action. Ordinary scrubbing needn't rehash it."""
     if _dense and depsgraph.id_type_updated("ACTION"):
-        for update in depsgraph.updates:
-            _dense.pop(update.id.original.session_uid, None)
+        changed = {update.id.original.session_uid for update in depsgraph.updates}
+        for key in list(_dense):
+            if key[0] in changed:
+                del _dense[key]
 
 
 def _curve_signature(curve):
@@ -33,11 +37,14 @@ def _curve_signature(curve):
         data = references._curve(curve)
     else:
         uid = curve.id_data.session_uid
-        curves = _dense.setdefault(uid, {})
-        key = curve.as_pointer()
-        cached = curves.get(key)
+        key = uid, curve.as_pointer()
+        cached = _dense.get(key)
         if cached is None or cached[0] != count:
-            cached = curves[key] = count, references._curve(curve)
+            cached = _dense[key] = count, references._curve(curve)
+            if len(_dense) > _MAX_DENSE_CURVES:
+                _dense.popitem(last=False)
+        else:
+            _dense.move_to_end(key)
         data = cached[1]
     return (*data, curve.auto_smoothing)
 

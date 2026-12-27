@@ -445,7 +445,7 @@ def _setup_collections(armature: bpy.types.Armature, result: RigBuildResult) -> 
     if result.flange_bone:
         groups[COLLECTION_TCP].assign(armature.bones[result.flange_bone])
 
-    # IK starts empty and hidden; M5 populates it.
+    # Add IK populates this initially hidden collection.
     groups[COLLECTION_IK].is_visible = False
     groups[COLLECTION_MECHANISM].is_visible = False
 
@@ -559,7 +559,7 @@ def _setup_pose_bones(
         tcp.custom_shape = shapes["tcp"]
         tcp.use_custom_shape_bone_size = True
         # The TCP marker reports where the tool *is*; it is not a control.
-        # M5 adds a separate, movable IK target.
+        # Add IK creates a separate movable target.
         tcp.lock_location = (True, True, True)
         tcp.lock_rotation = (True, True, True)
         tcp.lock_rotation_w = True
@@ -706,11 +706,6 @@ def _attach_visuals_iter(
 ):
     """Load link geometry, yielding ``(done, total)`` per element loaded.
 
-    This is the seam that lets an operator spread mesh loading over several
-    modal ticks. Mesh import cannot leave the main thread -- ``bpy`` is not
-    thread-safe -- so keeping Blender's event loop alive means returning to it
-    periodically, and that means the work has to be resumable.
-
     ``kinds`` says which of a link's two geometries to load. Each goes into its
     own collection so an animator can hide the hulls and see the robot, or hide
     the robot and check the hulls. Both are counted into one ``total``, because
@@ -782,8 +777,7 @@ def _attach_visuals_iter(
                         )
                 except mesh_io.MeshLoadError as exc:
                     result.warnings.append(str(exc))
-                    # Yield before continuing: a robot whose meshes are all
-                    # missing would otherwise run the whole loop in one tick.
+                    # Count failed loads in the progress total too.
                     yield done, total
                     continue
 
@@ -794,6 +788,8 @@ def _attach_visuals_iter(
                 # space.
                 world = _to_matrix(link_frames[link_name])
                 origin = _to_matrix(visual.origin)
+                # Own the entire batch before any transform can fail.
+                result.mesh_objects.extend(objects)
                 for obj in objects:
                     if visual.material_color and not obj.data.materials:
                         obj.data.materials.append(
@@ -812,7 +808,6 @@ def _attach_visuals_iter(
                         # the coarse envelope it is rather than as more casing.
                         obj.display_type = "WIRE"
                     pending.append((obj, world, bone_name, link_name))
-                    result.mesh_objects.append(obj)
                 yield done, total
 
     share_materials(result.mesh_objects, given)
@@ -1043,17 +1038,10 @@ def build_rig_iter(
     options: RigBuildOptions | None = None,
     result: RigBuildResult | None = None,
 ):
-    """Generator form of :func:`build_rig`, for building across modal ticks.
+    """Yield progress for each geometry and return the completed rig.
 
-    Yields ``(done, total)`` visuals and returns the :class:`RigBuildResult`
-    (via ``StopIteration.value``). Pass ``result`` to keep a handle on the
-    partial rig while it is being built, so a cancelled build can delete what
-    already exists.
-
-    Only mesh loading is chunked. Bone construction is not: it toggles Edit
-    Mode, and leaving the file in Edit Mode across a tick -- while the operator
-    is passing events through and the user still has control -- is a real
-    corruption path. It touches no files and is fast.
+    Pass a result object so the importer can discard partially built objects
+    if a later step fails.
     """
     options = options or RigBuildOptions()
     result = result if result is not None else RigBuildResult()
@@ -1133,7 +1121,10 @@ def discard_rig(result: RigBuildResult) -> None:
     """
     for obj in list(result.mesh_objects):
         if obj is not None and obj.name in bpy.data.objects:
+            mesh = obj.data if obj.type == "MESH" else None
             bpy.data.objects.remove(obj, do_unlink=True)
+            if mesh is not None and mesh.users == 0:
+                bpy.data.meshes.remove(mesh)
     armature_object = result.armature_object
     if armature_object is not None and armature_object.name in bpy.data.objects:
         armature = armature_object.data
@@ -1318,12 +1309,6 @@ def link_frame_of(bone) -> Matrix | None:
 def is_flange(bone) -> bool:
     """Whether ``bone`` is a rig's Flange bone."""
     return bool(bone is not None and bone.get(PROP_FLANGE))
-
-
-def flange_bone_name(rig) -> str | None:
-    """The name of ``rig``'s Flange bone, or None: a rig built before it has none."""
-    bones = rig.data.bones if getattr(rig, "data", None) is not None else ()
-    return next((bone.name for bone in bones if is_flange(bone)), None)
 
 
 def ridden_link(bone) -> str | None:

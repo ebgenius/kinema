@@ -403,11 +403,6 @@ def copy_changed(copy):
     return copy.get(PROP_SNAPSHOT) != _snapshot(copy)
 
 
-def kept_containers(copy):
-    """The kept slot, without creating any channel bags on a read."""
-    return strips._curves(copy, _slot(copy, copy.get(PROP_SLOT)))
-
-
 def write_containers(rig):
     """What play_optimized and strips.editing will write, without switching."""
     anim = rig.animation_data

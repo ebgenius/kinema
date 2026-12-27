@@ -87,7 +87,7 @@ def _link(builder, rig, bone="joint6") -> np.ndarray:
 class TestTheImport:
     def test_the_flange_is_on_tool0_and_carries_the_tool(self, flange6, builder, kinematics):
         bones = flange6.data.bones
-        assert builder.flange_bone_name(flange6) == builder.FLANGE_BONE
+        assert builder.is_flange(flange6.data.bones[builder.FLANGE_BONE])
         flange = bones[builder.FLANGE_BONE]
         assert flange.parent.name == "joint6"
         assert bones[builder.TCP_BONE].parent.name == builder.FLANGE_BONE
@@ -237,7 +237,7 @@ class TestNotAJoint:
         bpy.ops.object.mode_set(mode="EDIT")
         without.data.edit_bones.remove(without.data.edit_bones[builder.FLANGE_BONE])
         bpy.ops.object.mode_set(mode="OBJECT")
-        assert builder.flange_bone_name(without) is None, "precondition: no Flange"
+        assert not any(map(builder.is_flange, without.data.bones)), "precondition: no Flange"
         np.testing.assert_allclose(
             _frame(builder, without, builder.TCP_BONE),
             _frame(builder, with_flange, builder.TCP_BONE), atol=1e-6,

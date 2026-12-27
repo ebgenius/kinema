@@ -1,32 +1,9 @@
 """Teach a robot a job: record poses, put them on the timeline, generate motion.
 
-Kinema could already rig a robot and solve for it. What it could not do was
-say what the robot should *do* -- the only motion authoring was keyframing the
-IK target by hand, which is the same workflow as animating any Empty, and so
-nothing about it was robot-shaped.
-
-This is the workflow every robot person already knows. Teach a pose and name
-it; then say how the robot moves between two poses, and when: joint-space for
-a fast reposition, linear for a move whose tool path matters.
-
-**A waypoint is a pose; a motion is a move between two, with its own frames.**
-So one waypoint can end one motion and start the next, or be gone back to, and
-a motion is retimed without touching the poses. Motions run in frame order, as
-strips in the NLA do; ``rig/waypoints.py`` lays them out, gaps and all.
-Recording on a later frame than the last waypoint adds a joint motion between
-the two, so teaching a job pose by pose, frame by frame, works as it always
-did. A file saved before motions, whose waypoints carried a frame and a move,
-is converted when it opens (:func:`convert_saved_before_motions`).
-
-Generation writes ordinary keyframes on ordinary channels, which means
-Blender's own graph editor shapes the result afterwards -- and
-``kinema.bake_ik`` still turns the whole thing into plain joint curves that
-render with the add-on gone.
-
-Those generated keys are output, though, not the waypoints themselves: dragging
-them retimes the animation until the next regeneration writes the stored frames
-again. Making a waypoint draggable on the timeline -- a real marker, synced both
-ways -- is a separate piece of work and is not here yet.
+A waypoint records a pose. A motion joins two waypoints and owns the timing.
+Set the motion frames in the list or retime its NLA strip. Moving generated
+keys alone changes playback until the next Generate. Older files with timing
+on waypoints are converted by convert_saved_before_motions.
 
 What each move type keys, and why:
 

@@ -13,7 +13,8 @@ panel says which backend actually answered.
 from __future__ import annotations
 
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from time import monotonic
 
 import numpy as np
 
@@ -64,12 +65,9 @@ class RigSolver:
     tip_bone: str
     #: bone-space goal -> URDF link-space goal, and the link PyRoki should hit.
     link_target: tuple[str, np.ndarray] | None = None
-    #: Deliberately *not* a field. The compiled solver is owned by
-    #: ``_pyroki_cache`` and nothing else, so its size limit is the real bound
-    #: on how many JAX kernels can be alive at once. A reference held here too
-    #: would keep a kernel reachable for as long as this RigSolver sat in
-    #: ``_cache`` -- which is per rig, indefinitely -- and the limit would
-    #: bound nothing.
+    #: Rate-limit rebuilds when a model is missing or fails to load.
+    _retry_build_at: float = 0.0
+    #: A solve error is shown until the next successful solve.
     _pyroki_failed: str | None = None
     #: The model (:func:`_model_signature`) PyRoki couldn't be built for.
     _failed_model: tuple | None = None
@@ -79,7 +77,6 @@ class RigSolver:
     #: How many solves this rig has run. The first PyRoki solve includes
     #: JIT compilation, so callers time it differently.
     solve_count: int = 0
-    _warned: set = field(default_factory=set)
 
     # ---------------------------------------------------------------- PyRoki
     def pyroki(self, rig, build: bool = True) -> pyroki_backend.PyrokiSolver | None:
@@ -94,8 +91,6 @@ class RigSolver:
         ``build=False`` takes a cached solver but never builds one: a build is a
         JAX compile, and a deferred rig's live solves must not pay it.
         """
-        if self._pyroki_failed:
-            return None
         cached = _pyroki_cache_get(self.identity, self.link_target)
         # Length check, not trust: the cached mapping was derived from whatever
         # chain reached this link first. Today that is always this same chain,
@@ -105,14 +100,17 @@ class RigSolver:
         if cached is not None and len(cached[1]) == self.chain.dof:
             self._chain_to_full = cached[1]
             return cached[0]
-        if not build:
+        if not build or monotonic() < self._retry_build_at:
             return None
         try:
             solver = self._build_pyroki(rig)
         except Exception as exc:  # noqa: BLE001 - always falls back to NumPy
             self._pyroki_failed = str(exc)
             self._failed_model = _model_signature(rig)
+            self._retry_build_at = monotonic() + 5.0
             return None
+        self._pyroki_failed = self._failed_model = None
+        self._retry_build_at = 0.0
         _pyroki_cache_put(
             self.identity, self.link_target, solver, self._chain_to_full, _model_signature(rig)
         )
@@ -348,6 +346,7 @@ class RigSolver:
             # Write back only the joints on our chain; anything else PyRoki
             # moved (a gripper finger, say) does not affect the tool.
             result.q = full[self._chain_to_full]
+            self._pyroki_failed = None
             return result
         except Exception as exc:  # noqa: BLE001
             self._pyroki_failed = str(exc)
@@ -575,13 +574,14 @@ def recheck(rigs) -> list:
             continue
 
         stale = cached is not None and not _still_fits(rig, cached)
-        if built or (cached is not None and cached._pyroki_failed):
+        failed_model = cached._failed_model if cached is not None else None
+        if built or failed_model is not None:
             model = _model_signature(rig)
             for key in built:
                 if _pyroki_cache[key][2] != model:
                     del _pyroki_cache[key]
                     stale = True
-            if cached is not None and cached._pyroki_failed and cached._failed_model != model:
+            if failed_model is not None and failed_model != model:
                 stale = True
             refresh_limits(rig)
         if stale:
@@ -909,7 +909,7 @@ def invalidate(rig=None) -> None:
     """
     from . import trajectory
 
-    # Optimize Motion's kernels are compiled for the same model.
+    # Drop the per-rig optimizer while keeping shared kernels on a rig reset.
     identity = None if rig is None else rig_identity(rig)
     trajectory.forget(identity)
     if identity is None:

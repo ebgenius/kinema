@@ -9,13 +9,6 @@ to search: Kinema does not download robots.
 
 Both hand off to :class:`KINEMA_OT_build_robot`, which does the parse and the
 rig build in one blocking call behind a wait cursor.
-
-It did not always. The parse ran on a worker thread and the build was chunked
-across modal timer ticks, so the viewport stayed alive and Esc could cancel a
-long import. Blender's extension guidelines do not allow an extension to start
-threads, and that machinery bought responsiveness and nothing else -- so it is
-gone, and an import now costs a freeze of a second or two for an arm, longer
-for a humanoid, where the time is one Blender mesh-importer call per visual.
 """
 
 from __future__ import annotations
@@ -135,15 +128,6 @@ class KINEMA_OT_build_robot(Operator):
 
     Not exposed in any menu: it is the engine behind the URDF file browser,
     which invokes it with the file already chosen.
-
-    **This blocks.** The parse used to run on a worker thread and the build was
-    chunked across modal timer ticks, which kept the viewport alive and let Esc
-    cancel a long import. Blender's extension guidelines do not permit an
-    extension to start threads, and responsiveness during the import was the
-    only thing the thread bought -- so it is a wait cursor and a blocking call
-    now, which is what Blender's own importers do. Expect a second or two for an
-    arm and longer for a humanoid, where most of the time is one Blender
-    mesh-importer call per visual.
     """
 
     bl_idname = "kinema.build_robot"
