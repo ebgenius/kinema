@@ -7,7 +7,7 @@ import pytest
 
 from ..conftest import requires_bpy
 from . import test_joint_keys, test_mimic, test_nullspace, test_strips
-from .test_joint_keys import A, B, _curve
+from .test_joint_keys import A, B, C, _curve
 
 api, arm6, prefs = test_joint_keys.api, test_joint_keys.arm6, test_strips.prefs
 gripper = test_mimic.gripper
@@ -47,6 +47,51 @@ def test_key_all_recheck_and_generate_have_separate_baselines(addon, arm6, api, 
     assert arm6.kinema_motion_check[0].speed_ratio > 1
     assert arm6.kinema_generated_keys == generated
     assert wp.replacement_range(arm6) == (1, 61)
+
+
+@pytest.mark.parametrize("edit", ["marker", "reference", "key_all", "retime"])
+def test_recheck_flags_both_joint_moves_missing_the_shared_waypoint(
+    addon, arm6, api, checked, edit
+):
+    import bpy
+
+    api.add_waypoint(arm6, "c", C)
+    api.add_motion(arm6, "b", "c", 61, 121)
+    waypoint = arm6.kinema_waypoints["b"]
+    if edit == "reference":
+        table = bpy.data.objects.new("Table", None)
+        bpy.context.scene.collection.objects.link(table)
+        waypoint.reference = table
+    generated = api.generate(arm6)
+    assert generated.done and generated.flagged == 0
+    assert not checked()
+    scene = bpy.context.scene
+    if edit == "marker":
+        waypoint.marker.location.x += 0.02
+    elif edit == "reference":
+        table.keyframe_insert(data_path="location", frame=1)
+        table.location.x += 0.02
+        table.keyframe_insert(data_path="location", frame=61)
+    elif edit == "key_all":
+        scene.frame_set(61)
+        pose = importlib.import_module(f"{addon.__name__}.ops.pose")
+        pose.apply_joint_values(arm6, [B[0], B[1] + 0.15, *B[2:]])
+        assert "FINISHED" in bpy.ops.kinema.key_joints()
+    else:
+        for joint in range(len(B)):
+            curve = _curve(addon, arm6, joint)
+            curve.keyframe_points[1].co_ui.x = 81
+            curve.update()
+
+    scene.frame_set(1)
+    assert checked()
+    report = api.check(arm6)
+    assert report.done and report.flagged == 2
+    assert not checked()
+    for row in arm6.kinema_motion_check:
+        assert row.end_miss > 0.01
+        if edit in {"marker", "reference"}:
+            assert row.end_miss == pytest.approx(0.02, abs=1e-5)
 
 
 @pytest.mark.parametrize("edit", ["value", "time", "interpolation", "handle", "delete", "smooth"])

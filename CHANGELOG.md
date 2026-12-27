@@ -399,6 +399,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Check Again** now flags joint moves that miss a waypoint on its frame after
+  you move the marker or its reference object, edit the pose or retime the keys (#139).
 - **Robot imports** now apply nested MJCF frames and preserve a URDF mimic
   multiplier of zero. Missing meshes no longer trigger a recursive search
   for unrelated files with the same name (#246).
