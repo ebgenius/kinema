@@ -137,13 +137,8 @@ def before_generate(rig, plan):
     action, slot = anim.action, anim.action_slot
     state = rig.kinema_takes
     same = action == state.working and getattr(slot, "handle", -1) == state.working_slot
-    if (action and not state.is_property_set("working_slot") and state.working is None
-            and rig.kinema_generated_job and rig.kinema_generated_keys
-            and not rig.kinema_job_action and not anim.use_tweak_mode
-            and action.is_editable and action.users - int(action.use_fake_user) == 1):
-        # Older files have no working pointer. Recognize only an unchanged,
-        # unshared result. A different or edited Action gets the safe copy.
-        same = wp.written_keys(rig, *rig.kinema_generated_range) == rig.kinema_generated_keys
+    # Older files have no working pointer. Even identical keys could belong
+    # to a hand-assigned copy, so preserve the unknown Action on first use.
     if action and not anim.use_tweak_mode and not rig.kinema_job_action and not same:
         # Keep the original in place for every other user. Start with a
         # copy so unrelated channels and keys outside the job still play.
@@ -173,12 +168,12 @@ def _switch(context, rig, index):
     elif not editing(rig):
         _remember(state.previous, rig, anim.action, anim.action_slot)
         tracks = _tracks(rig)
-        state.muted = json.dumps(strips.mute_tracks(tracks))
+        state.muted = json.dumps(strips.mute_tracks(tracks, state))
     if index < 0:
         take = state.previous
         prior = json.loads(state.muted or "[]")
         if isinstance(prior, dict):
-            strips.restore_tracks(_tracks(rig), prior)
+            strips.restore_tracks(_tracks(rig), prior, state)
         else:
             # Earlier files recorded flags or [name, mute] pairs in order.
             for track, flag in zip(_tracks(rig), prior, strict=False):

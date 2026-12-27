@@ -283,7 +283,9 @@ and the path between poses. Generating later can replace both, even after Update
 **Keeping hand animation.** In **Motions**, the playback label shows which
 Action **Key All** will edit. On the first Generate, Kinema keeps the active
 Action as *Authored* and builds the job in a copy. Assigning a different Action
-or slot later also keeps it as *Authored* on Generate. With a job on NLA strips,
+or slot later also keeps it as *Authored* on Generate. In older files with no
+record of the working Action, the first Generate keeps the active Action even
+if its keys match the last generated job. With a job on NLA strips,
 the hand keys merge into the job slot and the original slot stays available.
 Keys outside the job and unrelated channels still play.
 While tweaking your own NLA strip, Blender keeps that strip as the edit destination.
@@ -297,7 +299,9 @@ While tweaking your own NLA strip, Blender keeps that strip as the edit destinat
   restore the previous Action, slot and track mutes before generating, checking,
   optimizing, reverting or baking. The waypoint plan is shared across takes.
   A shared Action remains shared when you edit it. Use **Edit Copy** for changes
-  local to this robot.
+  local to this robot. Before opening the file in an older Kinema without
+  takes, choose **Return to Job** and save. Otherwise that version can write
+  generated motion into the active take.
 - Generate keeps a copy of edited job curves as *Before Generate*. Optimize
   keeps the previous Action available through **Play Before Optimize**. When
   that comparison ends, a copy with edits becomes a *Before Optimize* take.

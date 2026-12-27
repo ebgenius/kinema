@@ -77,9 +77,10 @@ PROP_OVER_SLOT = "kinema_kept_over_slot"
 #: On the copy, while it plays with live IK's switch set as it was before: the
 #: switch as Optimize left it, to set back.
 PROP_IK_OVER = "kinema_kept_ik_over"
-#: On the copy while it plays over a strip job, the mute states keyed by
-#: the job strips. Older copies stored comma-separated track positions.
+#: Keep unmuted positions readable by older versions. Use strip identity
+#: for restoration here, since the user can reorder or remove tracks.
 PROP_MUTED = "kinema_kept_muted"
+PROP_MUTED_STRIPS = "kinema_kept_muted_strips"
 #: The track the copy plays on, over a job laid out as strips.
 TRACK = "Kinema Before Optimize"
 #: How near a key must be to a boundary frame to be the one Optimize keyed there.
@@ -246,7 +247,8 @@ def play_before(rig) -> Outcome:
         strip.extrapolation = "HOLD"
         # Alone: a channel the copy doesn't key mustn't play the optimised job's.
         jobs = strips._job_tracks(rig)
-        copy[PROP_MUTED] = json.dumps(strips.mute_tracks(jobs))
+        copy[PROP_MUTED] = ",".join(str(i) for i, job in enumerate(jobs) if not job.mute)
+        copy[PROP_MUTED_STRIPS] = json.dumps(strips.mute_tracks(jobs, copy))
     else:
         copy[PROP_OVER] = anim.action
         playing = getattr(anim, "action_slot", None)
@@ -299,9 +301,9 @@ def play_optimized(rig) -> bool:
         rig.kinema_ik_enabled = bool(copy[PROP_IK_OVER])
     if PROP_MUTED in copy:
         jobs = strips._job_tracks(rig)
-        saved = copy[PROP_MUTED]
+        saved = copy.get(PROP_MUTED_STRIPS, copy[PROP_MUTED])
         if saved.startswith("{"):
-            strips.restore_tracks(jobs, json.loads(saved))
+            strips.restore_tracks(jobs, json.loads(saved), copy)
         else:
             # Original comparisons stored the positions of unmuted tracks.
             for place in (int(text) for text in saved.split(",") if text):
@@ -311,7 +313,7 @@ def play_optimized(rig) -> bool:
             # Its track taken off by hand, and the rig played since, with every
             # track of the job muted: see _relink.
             _relink(anim)
-    for prop in (PROP_OVER, PROP_OVER_SLOT, PROP_IK_OVER, PROP_MUTED):
+    for prop in (PROP_OVER, PROP_OVER_SLOT, PROP_IK_OVER, PROP_MUTED, PROP_MUTED_STRIPS):
         if prop in copy:
             del copy[prop]
     return was

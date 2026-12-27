@@ -537,22 +537,46 @@ def tiled(planned, prefs, api):
     return planned
 
 
-def test_delete_track_during_take(tiled, modules, tmp_path):
+@pytest.mark.parametrize("same_source", [False, True])
+def test_delete_track_during_take(tiled, modules, tmp_path, same_source):
     import bpy
 
     strips = modules("ops.strips")
+    _switch(-2)
+    _switch()
     base, first, last = strips._job_tracks(tiled)
+    if same_source:
+        # Two uses of the same frames, at different times in the scene.
+        a, b = first.strips[0], last.strips[0]
+        b.action_frame_start = a.action_frame_start
+        b.action_frame_end = a.action_frame_end
+        assert strips._strip_source(a, None) == strips._strip_source(b, None)
+        assert a.frame_start != b.frame_start
     first.mute = True
     name = tiled.name
-    _switch(-2)
+    _switch(0)
     tiled.animation_data.nla_tracks.remove(first)
     last.strips[0].name = "Renamed during editing"
+    tiled.kinema_job_action.name = "Renamed job"
     path = str(tmp_path / "deleted.blend")
     assert "FINISHED" in bpy.ops.wm.save_as_mainfile(filepath=path, copy=True)
     assert "FINISHED" in bpy.ops.wm.open_mainfile(filepath=path, load_ui=False)
     _switch()
     base, last = strips._job_tracks(bpy.data.objects[name])
     assert not base.mute and not last.mute
+
+
+def test_replacement_strip_reuses_name_and_slot(tiled, modules):
+    strips = modules("ops.strips")
+    _, first, last = strips._job_tracks(tiled)
+    _switch(-2)
+    old = last.strips[0]
+    name, action, slot = old.name, old.action, old.action_slot
+    last.strips.remove(old)
+    replacement = strips._new_strip(last, name, 61, 121, action, slot, action_start=11)
+    assert replacement.name == name and replacement.action_slot == slot
+    _switch()
+    assert last.mute and not first.mute
 
 
 def test_track_order_changes_during_take(tiled, modules):
@@ -624,16 +648,25 @@ def test_authored_slot_of_job_action(tiled, modules, api, operation):
     _switch()
 
 
-def test_legacy_generated_job(planned, prefs, api):
+@pytest.mark.parametrize("replace", [False, True])
+def test_legacy_generated_job(planned, prefs, api, replace):
     prefs.job_as_strips = False
     assert api.generate(planned).done
-    action = planned.animation_data.action
     planned.property_unset("kinema_takes")
     assert planned.kinema_takes.working is None
+    anim = planned.animation_data
+    if replace:
+        anim.action = anim.action.copy()
+    action = anim.action
+    original = _keys_by_slot(action)
+    planned.kinema_waypoints["b"].q[0] += 0.1
     assert api.generate(planned).done
-    assert planned.animation_data.action == action
-    assert not planned.kinema_takes.items_saved
-    assert planned.kinema_takes.working == action
+    assert planned.kinema_takes.items_saved["Authored"].action == action
+    assert _keys_by_slot(action) == original
+    assert _keys_by_slot(anim.action) != original
+    assert planned.kinema_takes.working == anim.action
+    assert api.generate(planned).done
+    assert len(planned.kinema_takes.items_saved) == 1
 
 
 def test_legacy_copy_after_clear(planned, modules, api, prefs):

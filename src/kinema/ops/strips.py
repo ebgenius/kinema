@@ -61,6 +61,7 @@ as strips is then put back in its active action on the next Generate.
 from __future__ import annotations
 
 import math
+from collections import Counter, defaultdict
 from contextlib import contextmanager
 
 import bpy
@@ -129,13 +130,19 @@ def _baked_tracks(rig) -> list:
     ]
 
 
-def _strip_source(strip):
+_MUTE_ACTIONS = "kinema_kept_mute_actions"
+
+
+def _strip_source(strip, actions):
     """The same part of an Action still identifies a renamed or moved strip."""
-    return (strip.action_slot_handle, strip.action.name_full,
+    # Older snapshots used Action names. New ones keep Blender references
+    # separately, so a rename or reuse of the old name cannot change identity.
+    key = strip.action.name_full if actions is None else actions.get(strip.action)
+    return (strip.action_slot_handle, key,
             strip.action_frame_start, strip.action_frame_end)
 
 
-def mute_tracks(tracks):
+def mute_tracks(tracks, owner):
     """Remember each track by its strips before muting it.
 
     Blender 5.2 exposes neither persistent track IDs nor track custom
@@ -143,8 +150,14 @@ def mute_tracks(tracks):
     survive track renames, reordering and reload. Record every strip so
     removing one from a multi-strip track doesn't lose its mute state.
     """
+    actions = {}
+    for track in tracks:
+        for strip in track.strips:
+            actions.setdefault(strip.action, str(len(actions)))
+    if actions:
+        owner[_MUTE_ACTIONS] = {key: action for action, key in actions.items()}
     saved = {
-        strip.name: (_strip_source(strip), track.mute)
+        strip.name: (_strip_source(strip, actions), track.mute, strip.frame_start, strip.frame_end)
         for track in tracks for strip in track.strips
     }
     for track in tracks:
@@ -152,26 +165,36 @@ def mute_tracks(tracks):
     return saved
 
 
-def restore_tracks(tracks, saved):
+def restore_tracks(tracks, saved, owner):
     """Restore surviving matches only. Leave new or ambiguous tracks alone."""
+    actions = None
+    if _MUTE_ACTIONS in owner:
+        actions = {action: key for key, action in owner[_MUTE_ACTIONS].items()}
+        del owner[_MUTE_ACTIONS]
     # Track order and names are editable. A strip can also be renamed.
-    # Match its source when unique, otherwise require the strip name too.
-    by_source = {}
-    for source, mute in saved.values():
-        by_source.setdefault(tuple(source), []).append(mute)
-    current = {}
+    # Repeated uses of the same Action frames can be told apart by their
+    # scene frames. Older saves only recorded the source and mute flag.
+    by_source = defaultdict(list)
+    current = Counter()
+    for source, mute, *frames in saved.values():
+        by_source[tuple(source)].append(mute)
+        if frames:
+            by_source[(*source, *frames)].append(mute)
     for track in tracks:
         for strip in track.strips:
-            source = _strip_source(strip)
-            current[source] = current.get(source, 0) + 1
+            source = _strip_source(strip, actions)
+            current[source] += 1
+            current[(*source, strip.frame_start, strip.frame_end)] += 1
     for track in tracks:
         flags = set()
         for strip in track.strips:
-            source = _strip_source(strip)
-            matches = by_source.get(source, ())
-            if len(matches) == current[source] == 1:
-                flags.add(matches[0])
-            elif strip.name in saved and saved[strip.name][0][0] == strip.action_slot_handle:
+            source = _strip_source(strip, actions)
+            placed = (*source, strip.frame_start, strip.frame_end)
+            if len(by_source[source]) == current[source] == 1:
+                flags.add(by_source[source][0])
+            elif len(by_source[placed]) == current[placed] == 1:
+                flags.add(by_source[placed][0])
+            elif strip.name in saved and tuple(saved[strip.name][0]) == source:
                 flags.add(saved[strip.name][1])
         if len(flags) == 1:
             track.mute = flags.pop()
