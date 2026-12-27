@@ -457,12 +457,14 @@ def test_dense_curve_cache_is_bounded(addon, api, arm6, checked, monkeypatch, ed
     monkeypatch.setattr(playback, "_MAX_DENSE_CURVES", 2)
     playback.forget()
     try:
-        for index in (0, 1):
-            playback._curve_signature(_curve(addon, arm6, index))
+        first = _curve(addon, arm6, 0)
+        before = playback._curve_signature(first)
+        playback._curve_signature(_curve(addon, arm6, 1))
         if edit:
-            _curve(addon, arm6, 0).keyframe_points.insert(31, 0.1)
-        for index in (0, 2):
-            playback._curve_signature(_curve(addon, arm6, index))
+            first.keyframe_points.insert(31, 0.1)
+        after = playback._curve_signature(first)
+        assert (after != before) == edit
+        playback._curve_signature(_curve(addon, arm6, 2))
         assert {key[1] for key in playback._dense} == {
             _curve(addon, arm6, i).as_pointer() for i in (0, 2)
         }
