@@ -452,7 +452,7 @@ def _painted(name):
     for polygon in mesh.polygons:
         polygon.material_index = int(polygon.center.z > 0.01)
         # Smooth round the side, flat on the ends: corners at an edge between
-        # the two keep different normals, which flat shading or welding would lose.
+        # the two keep different normals even when they share a vertex.
         polygon.use_smooth = len(polygon.vertices) == 4
     return mesh
 
@@ -588,6 +588,111 @@ def _gltf_json(path):
 
 
 class TestGltfMeshes:
+    @pytest.mark.parametrize("smooth", [False, True], ids=["sharp", "smooth_uv_seams"])
+    def test_a_cube_welds_without_losing_corner_normals_or_uvs(
+        self, addon, tmp_path, clean_scene, smooth
+    ):
+        import bpy
+
+        meshes = importlib.import_module(f"{addon.__name__}.io.meshes")
+        bpy.ops.mesh.primitive_cube_add(calc_uvs=True)
+        cube = bpy.context.object
+        if smooth:
+            cube.data.shade_smooth()
+        source = cube.data
+        uvs = {}
+        for face in source.polygons:
+            for i in face.loop_indices:
+                point = source.vertices[source.loops[i].vertex_index].co
+                uvs[tuple(face.normal), tuple(point)] = tuple(source.uv_layers.active.data[i].uv)
+        path = tmp_path / "cube.glb"
+        bpy.ops.export_scene.gltf(
+            filepath=str(path), export_format="GLB", use_selection=True, export_yup=False,
+        )
+        document = _gltf_json(path)
+        attributes = document["meshes"][0]["primitives"][0]["attributes"]
+        count = document["accessors"][attributes["POSITION"]]["count"]
+        if smooth:
+            assert count > 8, "precondition: the UV seams split the smooth cube"
+        else:
+            assert count == 24
+
+        (loaded,) = meshes.load_mesh(path, collection=bpy.context.scene.collection, name="cube")
+        mesh = loaded.data
+        assert len(mesh.vertices) == 8
+        assert len(mesh.polygons) == 12  # Six sides, triangulated by glTF.
+        assert mesh.has_custom_normals
+        for face in mesh.polygons:
+            for i in face.loop_indices:
+                point = mesh.vertices[mesh.loops[i].vertex_index].co
+                expected = point.normalized() if smooth else face.normal
+                assert mesh.corner_normals[i].vector.dot(expected) > 0.99999
+                assert tuple(mesh.uv_layers.active.data[i].uv) == pytest.approx(
+                    uvs[tuple(face.normal), tuple(point)]
+                )
+
+    def test_a_shallow_crease_keeps_both_normals_after_welding(self, addon, clean_scene):
+        import bpy
+        from mathutils import Vector
+
+        meshes = importlib.import_module(f"{addon.__name__}.io.meshes")
+        mesh = bpy.data.meshes.new("crease")
+        a, b = (0, 0, 0), (1, 0, 0)
+        mesh.from_pydata([a, b, (0, 1, 0), b, a, (0, -1, 0)], [], [(0, 1, 2), (3, 4, 5)])
+        mesh.shade_smooth()
+        left, right = (Vector((x, 0, 1)).normalized() for x in (-0.003, 0.003))
+        mesh.normals_split_custom_set_from_vertices([left] * 3 + [right] * 3)
+        meshes._weld_gltf(mesh)
+        assert len(mesh.vertices) == 4
+        for face in mesh.polygons:
+            expected = left if face.center.y > 0 else right
+            for i in face.loop_indices:
+                assert (mesh.corner_normals[i].vector - expected).length < 0.001
+
+    def test_a_weld_that_would_drop_a_face_is_skipped(self, addon, clean_scene):
+        import bpy
+
+        meshes = importlib.import_module(f"{addon.__name__}.io.meshes")
+        mesh = bpy.data.meshes.new("two sides")
+        mesh.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)] * 2, [], [(0, 1, 2), (5, 4, 3)])
+        meshes._weld_gltf(mesh)
+        assert len(mesh.vertices) == 6 and len(mesh.polygons) == 2
+
+    def test_a_weld_cannot_discard_point_data(self, addon, clean_scene):
+        import bpy
+
+        meshes = importlib.import_module(f"{addon.__name__}.io.meshes")
+        mesh = bpy.data.meshes.new("point data")
+        a, b = (0, 0, 0), (1, 0, 0)
+        mesh.from_pydata([a, b, (0, 1, 0), b, a, (0, -1, 0)], [], [(0, 1, 2), (3, 4, 5)])
+        ids = mesh.attributes.new("_ID", "INT", "POINT")
+        ids.data.foreach_set("value", range(6))
+        meshes._weld_gltf(mesh)
+        assert [item.value for item in ids.data] == list(range(6))
+        mesh.attributes.remove(ids)
+        meshes._weld_gltf(mesh)
+        assert len(mesh.vertices) == 4 and not mesh.has_custom_normals
+
+    def test_turning_a_z_up_glb_back_keeps_close_points_distinct(
+        self, addon, tmp_path, clean_scene
+    ):
+        """A rounded quarter turn can lose the tiny gap beside the zero plane."""
+        import bpy
+
+        meshes = importlib.import_module(f"{addon.__name__}.io.meshes")
+        mesh = bpy.data.meshes.new("gap")
+        points = [(x, y, z) for y in (0, 1e-16) for x, z in ((0, 1), (1, 1), (0, 2))]
+        mesh.from_pydata(points, [], [(0, 1, 2), (3, 4, 5)])
+        obj = bpy.data.objects.new("gap", mesh)
+        clean_scene.collection.objects.link(obj)
+        obj.select_set(True)
+        path = tmp_path / "gap.glb"
+        bpy.ops.export_scene.gltf(
+            filepath=str(path), export_format="GLB", use_selection=True, export_yup=False,
+        )
+        (loaded,) = meshes.load_mesh(path, collection=clean_scene.collection, name="gap")
+        assert {tuple(v.co) for v in loaded.data.vertices} == {tuple(v.co) for v in mesh.vertices}
+
     @pytest.mark.parametrize("variant", VARIANTS)
     def test_a_glb_lands_where_the_same_mesh_as_stl_does(self, gltf_rig, variant):
         stl = _points_of(gltf_rig, f"{variant}_stl")
@@ -619,6 +724,7 @@ class TestGltfMeshes:
         obj = next(o for o in gltf_rig.mesh_objects if o.name.startswith("plain_glb"))
         mesh = obj.data
         written = gltf_rig.written
+        assert len(mesh.vertices) == len({position for position, _ in written})
         at = np.array([position for position, _ in written])
         normals = np.array([normal for _, normal in written])
         assert np.abs(normals[:, 2]).min() < 0.9, "precondition: some corners lean, not flat"

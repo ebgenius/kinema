@@ -26,7 +26,6 @@ same mesh as ``.stl`` does, if the file was written as the option says.
 from __future__ import annotations
 
 import json
-import math
 import struct
 import xml.etree.ElementTree as ElementTree
 from collections import Counter
@@ -93,6 +92,63 @@ _GLTF_DATA = (
 )
 
 
+def _keep_creases(bm, normals) -> None:
+    """Blender averages nearly equal normals within a smooth fan. Keep the
+    split even at a shallow crease, but allow a smooth UV seam."""
+    for edge in bm.edges:
+        if not edge.is_contiguous:
+            continue
+        # The two faces run along the edge in opposite directions.
+        a, b = edge.link_loops
+        if (a[normals] - b.link_loop_next[normals]).length > 1e-4 or (
+            b[normals] - a.link_loop_next[normals]
+        ).length > 1e-4:
+            edge.smooth = False
+
+
+def _weld_gltf(mesh: bpy.types.Mesh) -> None:
+    """Rejoin vertices split for glTF normals and UVs, keeping both per corner.
+
+    Blender 5.2's Merge Vertices compares normals too, so it leaves sharp edges
+    split. Weld exact positions only. A distance would erase small CAD features.
+    Shape keys and other point attributes can need distinct values at one position.
+    """
+    import bmesh
+    import numpy as np
+
+    if not mesh.polygons or mesh.shape_keys or any(
+        a.domain == "POINT" and not a.is_internal and a.name != "position"
+        for a in mesh.attributes
+    ):
+        return
+    name = None
+    bm = bmesh.new()
+    try:
+        # A weld can reorder faces. Carry the original normals on their corners
+        # and encode them again against the new smoothing fans afterwards.
+        if mesh.has_custom_normals:
+            normals = np.empty(len(mesh.loops) * 3, dtype=np.float32)
+            mesh.corner_normals.foreach_get("vector", normals)
+            layer = mesh.attributes.new(".kinema_normals", "FLOAT_VECTOR", "CORNER")
+            name = layer.name
+            layer.data.foreach_set("vector", normals)
+        bm.from_mesh(mesh)
+        bmesh.ops.remove_doubles(bm, verts=[v for v in bm.verts if v.link_faces], dist=0.0)
+        # Leave coincident faces alone if joining them would drop a side.
+        if len(bm.verts) == len(mesh.vertices) or len(bm.faces) != len(mesh.polygons):
+            return
+        if name is not None:
+            _keep_creases(bm, bm.loops.layers.float_vector[name])
+        bm.to_mesh(mesh)
+        if name is not None:
+            mesh.attributes[name].data.foreach_get("vector", normals)
+            mesh.normals_split_custom_set(normals.reshape(-1, 3))
+    finally:
+        bm.free()
+        if name is not None:
+            mesh.attributes.remove(mesh.attributes[name])
+
+
 def _import_gltf(path: Path, collection, up_axis: str = "Z") -> list[bpy.types.Object]:
     """A glTF file's meshes, each placed as its nodes place it, and nothing else.
 
@@ -107,8 +163,8 @@ def _import_gltf(path: Path, collection, up_axis: str = "Z") -> list[bpy.types.O
     Empties, cameras, lights and armatures go, with their data. A mesh the
     file uses twice is one datablock in Blender, so each object after the
     first gets a copy: baking moves the vertices, and the copies would move
-    together. The file's normals and materials are kept as the importer reads
-    them.
+    together. Before making copies, :func:`_weld_gltf` rejoins the vertices
+    split for normals and UVs, keeping the file's shading and materials.
 
     The importer scales by the scene's unit scale, which the URDF already
     accounts for, so it imports at 1. It is kept from writing the file's scene
@@ -143,10 +199,24 @@ def _import_gltf(path: Path, collection, up_axis: str = "Z") -> list[bpy.types.O
     try:
         created = _import_via_operator(
             bpy.ops.import_scene.gltf, path, collection,
+            # Keep the original normals for _weld_gltf. Blender's own merge
+            # rounds them and leaves sharp edges split.
             import_shading="NORMALS", merge_vertices=False, import_scene_as_collection=False,
             # Left on, the file's scene extras overwrite the user's scene's own properties.
             import_scene_extras=False,
         )
+        if any(
+            obj.type == "ARMATURE"
+            or any(modifier.type == "ARMATURE" for modifier in getattr(obj, "modifiers", ()))
+            for obj in created
+        ):
+            raise MeshLoadError(
+                f"{path.name}: a skinned glTF mesh, deformed by an armature; a link's mesh "
+                "has to be rigid"
+            )
+        meshes = [obj for obj in created if obj.type == "MESH"]
+        for mesh in {obj.data for obj in meshes}:
+            _weld_gltf(mesh)
     except Exception as exc:  # noqa: BLE001 - whatever the add-on raises, one visual fails
         # Failed part-way, it leaves what it had made: take that out again.
         _remove(set(bpy.data.objects) - objects, collections, before)
@@ -155,20 +225,10 @@ def _import_gltf(path: Path, collection, up_axis: str = "Z") -> list[bpy.types.O
         raise MeshLoadError(f"{path.name}: {exc}") from exc
     finally:
         units.scale_length = scale_length
-    skinned = any(
-        obj.type == "ARMATURE"
-        or any(modifier.type == "ARMATURE" for modifier in getattr(obj, "modifiers", ()))
-        for obj in created
-    )
-    if skinned:
-        _remove(created, collections, before)
-        raise MeshLoadError(
-            f"{path.name}: a skinned glTF mesh, deformed by an armature; a link's mesh "
-            "has to be rigid"
-        )
-    meshes = [obj for obj in created if obj.type == "MESH"]
     placed = {obj: _world(obj) for obj in meshes}
-    turn = Matrix.Rotation(math.pi / 2, 4, "X")
+    # Match the importer's exact axis swap. A rounded cosine can turn two
+    # distinct positions on a thin CAD feature into the same float.
+    turn = Matrix(((1, 0, 0, 0), (0, 0, -1, 0), (0, 1, 0, 0), (0, 0, 0, 1)))
     if up_axis == "Z":
         # The importer turned the file from Y-up to Z-up: each vertex by
         # ``turn``, and each node's placement to ``turn @ placed @ turn⁻¹``.

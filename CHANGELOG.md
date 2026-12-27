@@ -399,6 +399,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **GLB and glTF visuals** now join vertices split at sharp edges and UV seams,
+  keeping the corner normals and UVs. Reimporting can change vertex counts and
+  indices, so check any edits or scripts that rely on vertex numbers (#188).
 - **Check Again** now flags joint moves that miss a waypoint on its frame after
   you move the marker or its reference object, edit the pose or retime the keys (#139).
 - **Robot imports** now apply nested MJCF frames and preserve a URDF mimic
