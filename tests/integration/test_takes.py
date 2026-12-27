@@ -607,11 +607,13 @@ def test_track_order_changes_during_take(tiled, modules):
     last.strips[0].name = "Renamed last"
     for track in tiled.animation_data.nla_tracks:
         track.select = track == first
-    area = next(a for a in bpy.context.screen.areas if a.type == "VIEW_3D")
+    # A preceding file reload can leave a background test without an active window.
+    window = bpy.context.window or bpy.context.window_manager.windows[0]
+    area = next(a for a in window.screen.areas if a.type == "VIEW_3D")
     try:
         area.type = "NLA_EDITOR"
         region = next(r for r in area.regions if r.type == "WINDOW")
-        with bpy.context.temp_override(area=area, region=region):
+        with bpy.context.temp_override(window=window, area=area, region=region):
             assert "FINISHED" in bpy.ops.anim.channels_move(direction="UP")
     finally:
         area.type = "VIEW_3D"
