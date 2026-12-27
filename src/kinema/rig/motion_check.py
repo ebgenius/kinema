@@ -5,6 +5,7 @@ can play it. The check steps through the job the way playback does, records
 each frame's joint values and tool pose, and this module reduces them to one
 line per move:
 
+* how far the tool missed either waypoint on its frame, in position and turn;
 * a linear move's worst distance from its straight line, and how far the tool
   turned off the shortest rotation between its two ends;
 * a joint that reached its limit;
@@ -47,11 +48,11 @@ from .velocity import TOLERANCE as SPEED_TOLERANCE
 from .velocity import acceleration
 from .waypoints import MOVE_LINEAR
 
-#: How far the tool may stray from a linear move's line, in metres, before it
-#: is reported. A tenth of a millimetre: the solver holds the line to microns
+#: How far the tool may miss a waypoint or stray from a linear move's line,
+#: in metres. A tenth of a millimetre: the solver holds the line to microns
 #: when it can hold it at all, so anything past this is the arm failing to.
 LINE_TOLERANCE = 1e-4
-#: The same for its orientation against the shortest turn between the ends.
+#: The same for its orientation at a waypoint or along a linear move's turn.
 TWIST_TOLERANCE = math.radians(0.1)
 #: How close to a limit counts as on it: radians for a revolute joint, metres
 #: for a prismatic one. A clamped solve lands exactly on the limit, so this only
@@ -129,8 +130,8 @@ class MoveCheck:
     #: its turn where the line has no length, radians; negative on a joint move.
     went_back: float = -1.0
     turned_back: float = -1.0
-    #: How far a linear move's tool was from its waypoint on its first or last
-    #: frame, metres, and turned from it, radians; negative on a joint move.
+    #: Worst distance (metres) and turn (radians) from a waypoint on its frame.
+    #: Negative when neither end was measured. Blended ends have their own check.
     end_miss: float = -1.0
     end_turn_miss: float = -1.0
     limit_joint: str = ""
@@ -245,13 +246,11 @@ def check_move(
     if not own:
         return result
 
+    _check_endpoints(result, own, start_pose, end_pose, along, blend_start, blend_end)
     if move == MOVE_LINEAR:
-        path = _line_errors(
-            own, start_frame, end_frame, start_pose, end_pose, along, blend_start, blend_end
-        )
+        path = _line_errors(own, start_pose, end_pose, along, blend_start, blend_end)
         result.line_error, result.twist_error = path.line, path.twist
         result.went_back, result.turned_back = path.back, path.back_turn
-        result.end_miss, result.end_turn_miss = path.miss, path.miss_turn
         result.tool_speed_limit = max(float(tool_speed_limit or 0.0), 0.0)
     _tool_peaks(result, samples, fps)
     if blend_end > 0.0:
@@ -595,6 +594,35 @@ def frames_needed(check, samples, joints, fps, starts_job: bool, ends_job: bool)
 # --------------------------------------------------------------------------
 # measuring
 # --------------------------------------------------------------------------
+def _check_endpoints(
+    result: MoveCheck,
+    samples: list[Sample],
+    start_pose: np.ndarray,
+    end_pose: np.ndarray,
+    along: dict | None,
+    blend_start: float,
+    blend_end: float,
+) -> None:
+    """Both joint and linear moves must meet each unblended waypoint on its frame."""
+    ends = (
+        (result.start_frame, start_pose, blend_start),
+        (result.end_frame, end_pose, blend_end),
+    )
+    for index, (frame, pose, radius) in enumerate(ends):
+        if radius > 0.0:
+            continue
+        sample = next((s for s in samples if s.frame == frame and not s.subframe), None)
+        if sample is None:
+            continue
+        if along is not None and frame in along:
+            pose = along[frame][index]
+        tool, taught = _unscaled(sample.tool), _unscaled(pose)
+        distance = float(np.linalg.norm(tool[:3, 3] - taught[:3, 3]))
+        turn = angle_between(quaternion(tool[:3, :3]), quaternion(taught[:3, :3]))
+        result.end_miss = max(result.end_miss, distance)
+        result.end_turn_miss = max(result.end_turn_miss, turn)
+
+
 @dataclass
 class LinePath:
     """How a linear move's tool kept to its path: what :func:`_line_errors` finds."""
@@ -607,16 +635,10 @@ class LinePath:
     #: on a line with no length to go back along.
     back: float = 0.0
     back_turn: float = 0.0
-    #: Worst miss of the waypoint on the move's first or last frame: distance,
-    #: metres, and angle, radians.
-    miss: float = 0.0
-    miss_turn: float = 0.0
 
 
 def _line_errors(
     samples: list[Sample],
-    start_frame: int,
-    end_frame: int,
     start_pose: np.ndarray,
     end_pose: np.ndarray,
     along: dict | None = None,
@@ -628,10 +650,9 @@ def _line_errors(
 
     Where it blends into the move before or after, within ``blend_start`` of its
     start or ``blend_end`` of its end, the tool is free: its line and turn there
-    don't count, and the waypoint it blends past isn't missed. Along the line, a
-    tool inside a blend has got as far as the blend's edge, so going about
-    inside it goes nowhere back, but leaving it backwards does. An end that
-    doesn't blend is measured whether or not the tool is inside the other's.
+    don't count. Along the line, a tool inside a blend has got as far as the
+    blend's edge, so going about inside it goes nowhere back, but leaving it
+    backwards does. See :func:`_check_endpoints` for the waypoints themselves.
 
     About the path, not the timing: a linear move claims where the tool goes,
     and Optimize Motion is free to change when it gets there. So:
@@ -644,12 +665,9 @@ def _line_errors(
       On a segment shorter than that, that's anywhere on the turn: the nearest
       point of it, as for a position the nearest point of the segment.
 
-    The timing is free only between the ends, and only forward:
-    - On the move's first and last frames the tool is at its waypoints, as
-      taught: a turn that stops halfway is on its path, but misses its end.
-    - The path is run once, start to end: how far the tool goes back along
-      the line, or along the turn where the line has no length, is measured.
-      Easing and pausing go nowhere back.
+    The path is run once, start to end. We measure how far the tool goes back
+    along the line, or along the turn where the line has no length. Easing and
+    pausing go nowhere back.
     """
     found = LinePath()
     furthest = None
@@ -664,18 +682,6 @@ def _line_errors(
         point = np.asarray(sample.tool, dtype=float)[:3, 3]
         q_tool = quaternion(np.asarray(sample.tool)[:3, :3])
         q_first, q_last = quaternion(first[:3, :3]), quaternion(last[:3, :3])
-
-        ends = [
-            frame
-            for frame, radius in ((start_frame, blend_start), (end_frame, blend_end))
-            if radius <= 0.0
-        ]
-        if not sample.subframe and int(sample.frame) in ends:
-            taught = first if int(sample.frame) == start_frame else last
-            found.miss = max(found.miss, float(np.linalg.norm(point - taught[:3, 3])))
-            found.miss_turn = max(
-                found.miss_turn, angle_between(q_tool, quaternion(taught[:3, :3]))
-            )
 
         inside = [
             edge

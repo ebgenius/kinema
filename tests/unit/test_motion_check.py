@@ -288,13 +288,45 @@ class TestLinearMoves:
         )
         assert result.twist_error == pytest.approx(0.1, abs=1e-6)
 
+
+class TestJointMoves:
     def test_a_joint_move_has_no_line_to_keep(self):
+        start, end = _pose(), _pose((1, 0, 0))
+        tools = [start, _pose((0, 1, 0), turn=1.5), end]
         result = check.check_move(
-            "pick", "JOINT", 1, 3, _pose(), _pose((1, 0, 0)), _still([1, 2, 3]),
-            [JOINT], FPS,
+            "pick", "JOINT", 1, 3, start, end,
+            _samples([1, 2, 3], [[0.0]] * 3, tools), [JOINT], FPS,
         )
         assert result.line_error < 0.0 and result.twist_error < 0.0
+        assert result.end_miss == result.end_turn_miss == 0.0
         assert check.problems(result) == []
+
+    @pytest.mark.parametrize("frame", [1, 3])
+    def test_a_joint_move_can_miss_only_the_turn_at_either_end(self, frame):
+        samples = _still([1, 2, 3])
+        samples[frame - 1] = replace(samples[frame - 1], tool=_pose(turn=math.radians(5)))
+        result = check.check_move("pick", "JOINT", 1, 3, _pose(), _pose(), samples, [JOINT], FPS)
+        assert result.end_miss == 0.0
+        assert check.problems(result) == ["turned 5.0° from its waypoint at an end"]
+
+    def test_scale_and_small_pose_errors_do_not_flag_a_waypoint(self):
+        taught = _pose(turn=1.0)
+        tool = _pose((0.00005, 0, 0), turn=1.0 + math.radians(0.05))
+        samples = _still([1, 2, 3], tool @ np.diag([2.0, 2.0, 2.0, 1.0]))
+        result = check.check_move("pick", "JOINT", 1, 3, taught, taught, samples, [JOINT], FPS)
+        assert result.end_miss == pytest.approx(0.00005)
+        assert math.degrees(result.end_turn_miss) == pytest.approx(0.05)
+        assert check.problems(result) == []
+
+    @pytest.mark.parametrize("blend", ["blend_start", "blend_end"])
+    def test_only_the_blended_end_of_a_joint_move_can_miss_its_waypoint(self, blend):
+        near, far = _pose((0.002, 0, 0)), _pose((0.01, 0, 0), turn=1.0)
+        start, end = (far, near) if blend == "blend_start" else (near, far)
+        result = check.check_move(
+            "pick", "JOINT", 1, 3, start, end, _still([1, 2, 3]), [JOINT], FPS,
+            **{blend: 0.02},
+        )
+        assert check.problems(result) == ["2.0 mm from its waypoint at an end"]
 
 
 #: Along a 100 mm line on frames 1-8, then cutting the corner at its end to the
