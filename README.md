@@ -1332,6 +1332,11 @@ uv run python tools/dev.py link            # live-link the add-on into Blender
 uv run python tools/dev.py run             # launch Blender with Kinema enabled
 ```
 
+Run `uv run python tools/dev.py link` from another checkout to switch Blender to it.
+Use `uv run python tools/dev.py unlink` to remove the link. Both commands remove
+the junction on Windows or the symlink elsewhere, leaving the checkout intact.
+If the extension directory contains an installed copy, both commands delete that copy.
+
 Set `KINEMA_BLENDER` if Blender is not on `PATH` or you have several builds installed:
 
 ```bash
