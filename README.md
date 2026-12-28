@@ -204,11 +204,12 @@ without teaching it twice, and a motion is retimed without touching the poses.
   holds keep Generate Motion's keys. A new motion starts with the **Blend Radius** in the
   add-on's preferences, 0 unless you set one.
 - Removing a waypoint removes the motions to and from it. **Go To** jumps to the first
-  frame the job is at the waypoint. If no motion uses it, the frame stays the same.
+  frame a motion starts or ends at the waypoint. In a current-format job, **Go To**
+  stays on the current frame if no motion uses the waypoint.
 - When you open a file saved before motions were introduced, each pair of waypoints
-  in frame order becomes a motion with their frames and move. Rigs linked from an
-  older library keep their original timing on the waypoints. **Go To** uses the
-  saved frame on those rigs.
+  in frame order becomes a motion with their frames and move. Rigs linked from a
+  library saved before motions keep their original timing on the waypoints.
+  **Go To** uses the waypoint's saved frame on those rigs.
 
 A waypoint can be taught **relative to an object**, a workpiece or a fixture, set in its
 **Relative To** field under the list. Its marker is then parented to the object without a
