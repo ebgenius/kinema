@@ -164,6 +164,10 @@ def _weld_gltf(mesh: bpy.types.Mesh, source: np.ndarray | None = None) -> None:
     """
     import bmesh
 
+    # Decoded custom normals alone cannot distinguish a smooth UV seam from
+    # a shallow crease. Leave the imported topology intact in that case.
+    if mesh.has_custom_normals and source is None:
+        return
     if not mesh.polygons or mesh.shape_keys or any(
         a.domain == "POINT" and not a.is_internal and a.name != "position"
         for a in mesh.attributes
@@ -174,14 +178,10 @@ def _weld_gltf(mesh: bpy.types.Mesh, source: np.ndarray | None = None) -> None:
     try:
         # A weld can reorder faces. Carry the original normals on their corners
         # and encode them again against the new smoothing fans afterwards.
-        if mesh.has_custom_normals:
-            if source is None:
-                normals = np.empty(len(mesh.loops) * 3, dtype=np.float32)
-                mesh.corner_normals.foreach_get("vector", normals)
-            else:
-                indices = np.empty(len(mesh.loops), dtype=np.int32)
-                mesh.loops.foreach_get("vertex_index", indices)
-                normals = source[indices].ravel()
+        if source is not None:
+            indices = np.empty(len(mesh.loops), dtype=np.int32)
+            mesh.loops.foreach_get("vertex_index", indices)
+            normals = source[indices].ravel()
             layer = mesh.attributes.new(".kinema_normals", "FLOAT_VECTOR", "CORNER")
             name = layer.name
             layer.data.foreach_set("vector", normals)

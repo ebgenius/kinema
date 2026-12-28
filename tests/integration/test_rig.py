@@ -588,9 +588,13 @@ def _gltf_json(path):
 
 
 class TestGltfMeshes:
-    @pytest.mark.parametrize("smooth", [False, True], ids=["sharp", "smooth_uv_seams"])
+    @pytest.mark.parametrize(
+        "smooth, has_source",
+        [(False, True), (True, True), (True, False)],
+        ids=["sharp", "smooth_uv_seams", "no_source_normals"],
+    )
     def test_a_cube_welds_without_losing_corner_normals_or_uvs(
-        self, addon, tmp_path, clean_scene, smooth
+        self, addon, tmp_path, clean_scene, monkeypatch, smooth, has_source
     ):
         import bpy
 
@@ -617,11 +621,13 @@ class TestGltfMeshes:
         else:
             assert count == 24
 
+        if not has_source:
+            monkeypatch.setattr(meshes.GltfNormals, "gather_import_mesh_before_hook", None)
         (loaded,) = meshes.load_mesh(path, collection=bpy.context.scene.collection, name="cube")
         mesh = loaded.data
         assert not any(attr.name.startswith("_KINEMA_") for attr in mesh.attributes)
         assert sum(edge.use_edge_sharp for edge in mesh.edges) == (0 if smooth else 12)
-        assert len(mesh.vertices) == 8
+        assert len(mesh.vertices) == (8 if has_source else count)
         assert len(mesh.polygons) == 12  # Six sides, triangulated by glTF.
         assert mesh.has_custom_normals
         for face in mesh.polygons:
@@ -643,8 +649,9 @@ class TestGltfMeshes:
         mesh.from_pydata([a, b, (0, 1, 0), b, a, (0, -1, 0)], [], [(0, 1, 2), (3, 4, 5)])
         mesh.shade_smooth()
         left, right = (Vector((x, 0, 1)).normalized() for x in (-0.003, 0.003))
-        mesh.normals_split_custom_set_from_vertices([left] * 3 + [right] * 3)
-        meshes._weld_gltf(mesh)
+        normals = np.array([left] * 3 + [right] * 3, dtype=np.float32)
+        mesh.normals_split_custom_set_from_vertices(normals)
+        meshes._weld_gltf(mesh, normals)
         assert len(mesh.vertices) == 4
         for face in mesh.polygons:
             expected = left if face.center.y > 0 else right
@@ -661,9 +668,10 @@ class TestGltfMeshes:
         points = [a, b, (0, 1, tilt), b, a, (0, -1, tilt)]
         mesh.from_pydata(points, [], [(0, 1, 2), (3, 4, 5)])
         mesh.shade_smooth()
-        mesh.normals_split_custom_set_from_vertices([v.normal for v in mesh.vertices])
+        normals = np.array([v.normal for v in mesh.vertices], dtype=np.float32)
+        mesh.normals_split_custom_set_from_vertices(normals)
         assert mesh.corner_normals[0].vector.y < 0 < mesh.corner_normals[3].vector.y
-        meshes._weld_gltf(mesh)
+        meshes._weld_gltf(mesh, normals)
         assert len(mesh.vertices) == 4
         for face in mesh.polygons:
             for i in face.loop_indices:
