@@ -29,6 +29,7 @@ catches the last movement if the drag ends on a skipped update.
 
 from __future__ import annotations
 
+import logging
 from contextlib import contextmanager
 from time import monotonic, perf_counter
 
@@ -185,10 +186,16 @@ def _retry_skipped() -> float | None:
             continue
         del _pending[identity]
         _skipped.pop(identity, None)
-        rig = manager.find_rig(identity)
-        if _live(rig) and rig.users_scene:
-            with suspended():
-                solve_rig(rig, live=True)
+        # An exception escaping this shared timer cancels every remaining retry.
+        label = identity
+        try:
+            rig = manager.find_rig(identity)
+            if _live(rig) and rig.users_scene:
+                label = rig.name
+                with suspended():
+                    solve_rig(rig, live=True)
+        except Exception:
+            logging.getLogger(__name__).exception("Live IK retry failed for rig %r", label)
     if _pending:
         return max(0.0, min(_pending.values()) - monotonic())
     return None

@@ -392,6 +392,38 @@ class TestSolveBudget:
         assert solver.solve_count == before + 1
         assert not handlers._pending, "the solver's own update queued another solve"
 
+    def test_failed_retry_leaves_other_rigs_scheduled(
+        self, slow_drag, rig, builder, handlers, manager, monkeypatch, caplog
+    ):
+        import bpy
+
+        # A singular Root makes the first solve fail. One other rig is due
+        # on that same tick, and a third is still being dragged.
+        now = 0.0
+        monkeypatch.setattr(handlers, "monotonic", lambda: now)
+        slow_drag()
+        ready, later = rig.copy(), rig.copy()
+        with handlers.suspended():
+            for other in (ready, later):
+                bpy.context.scene.collection.objects.link(other)
+            rig.pose.bones[builder.ROOT_BONE].scale = (0, 0, 0)
+            bpy.context.view_layer.update()
+
+        for robot in (ready, later):
+            if robot == later:
+                now += handlers._DRAG_QUIET / 2
+            handlers._last_duration[manager.rig_identity(robot)] = 1.0
+            assert not handlers.solve_rig(robot, live=True, budget=0.033)
+
+        now = handlers._DRAG_QUIET
+        assert handlers._retry_skipped() == pytest.approx(handlers._DRAG_QUIET / 2)
+        assert rig.name in caplog.text and "LinAlgError" in caplog.text
+        assert manager.get_solver(ready).solve_count == 1
+        assert manager.get_solver(later).solve_count == 0
+        now += handlers._DRAG_QUIET
+        assert handlers._retry_skipped() is None
+        assert manager.get_solver(ready).solve_count == manager.get_solver(later).solve_count == 1
+
     def test_continuous_drag_still_throttles(self, slow_drag, rig, handlers, manager):
         solver = manager.get_solver(rig)
         before = solver.solve_count
