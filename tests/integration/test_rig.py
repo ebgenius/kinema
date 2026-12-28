@@ -619,6 +619,8 @@ class TestGltfMeshes:
 
         (loaded,) = meshes.load_mesh(path, collection=bpy.context.scene.collection, name="cube")
         mesh = loaded.data
+        assert not any(attr.name.startswith("_KINEMA_") for attr in mesh.attributes)
+        assert sum(edge.use_edge_sharp for edge in mesh.edges) == (0 if smooth else 12)
         assert len(mesh.vertices) == 8
         assert len(mesh.polygons) == 12  # Six sides, triangulated by glTF.
         assert mesh.has_custom_normals
@@ -648,6 +650,40 @@ class TestGltfMeshes:
             expected = left if face.center.y > 0 else right
             for i in face.loop_indices:
                 assert (mesh.corner_normals[i].vector - expected).length < 0.001
+
+    def test_a_normal_split_below_the_old_cutoff_survives(self, addon, clean_scene):
+        import bpy
+
+        meshes = importlib.import_module(f"{addon.__name__}.io.meshes")
+        mesh = bpy.data.meshes.new("crease")
+        tilt = 4e-5
+        a, b = (0, 0, 0), (1, 0, 0)
+        points = [a, b, (0, 1, tilt), b, a, (0, -1, tilt)]
+        mesh.from_pydata(points, [], [(0, 1, 2), (3, 4, 5)])
+        mesh.shade_smooth()
+        mesh.normals_split_custom_set_from_vertices([v.normal for v in mesh.vertices])
+        assert mesh.corner_normals[0].vector.y < 0 < mesh.corner_normals[3].vector.y
+        meshes._weld_gltf(mesh)
+        assert len(mesh.vertices) == 4
+        for face in mesh.polygons:
+            for i in face.loop_indices:
+                assert (mesh.corner_normals[i].vector - face.normal).length < tilt / 2
+
+    def test_a_weld_keeps_distinct_positions_even_if_the_squared_gap_underflows(
+        self, addon, clean_scene
+    ):
+        import bpy
+
+        meshes = importlib.import_module(f"{addon.__name__}.io.meshes")
+        mesh = bpy.data.meshes.new("small gap")
+        a, b = (0, 0, 0), (1, 0, 0)
+        points = [a, b, (0, 1, 0), b, (0, 0, 1e-25), (0, -1, 0)]
+        mesh.from_pydata(points, [], [(0, 1, 2), (3, 4, 5)])
+        before = {tuple(v.co) for v in mesh.vertices}
+        assert len(before) == 5
+        meshes._weld_gltf(mesh)
+        assert len(mesh.vertices) == 5
+        assert {tuple(v.co) for v in mesh.vertices} == before
 
     def test_a_weld_that_would_drop_a_face_is_skipped(self, addon, clean_scene):
         import bpy
@@ -862,6 +898,11 @@ class TestGltfMeshes:
             meshes.load_mesh(path, collection=target, name="link")
         for kind in kinds:
             assert set(getattr(bpy.data, kind)) == before[kind], kind
+        if fault == "fails after making things":
+            # The next ordinary Blender import must not pick up Kinema's hook.
+            assert "FINISHED" in bpy.ops.import_scene.gltf(filepath=str(path))
+            (mesh,) = set(bpy.data.meshes) - before["meshes"]
+            assert not any(attr.name.startswith("_KINEMA_") for attr in mesh.attributes)
 
     def test_the_file_s_scene_extras_leave_the_scene_alone(self, addon, tmp_path, clean_scene):
         """A GLB written from a scene with ``project_id`` "other", read into one with "mine"."""
