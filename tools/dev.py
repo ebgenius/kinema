@@ -1,6 +1,7 @@
 """Developer entry point for Kinema.
 
-    uv run python tools/dev.py link       # symlink the add-on into Blender
+    uv run python tools/dev.py link       # link the add-on into Blender
+    uv run python tools/dev.py unlink     # remove the link or installed copy
     uv run python tools/dev.py run        # launch Blender with Kinema enabled
     uv run python tools/dev.py debug      # ... and wait for a debugger to attach
     uv run python tools/dev.py test       # run the in-Blender test suite
@@ -117,17 +118,33 @@ def blender_config_dir(blender: Path) -> Path:
 # --------------------------------------------------------------------------
 # Commands
 # --------------------------------------------------------------------------
+def _remove_extension(target: Path) -> bool:
+    """Remove a link or installed copy. Return False only for a missing entry."""
+    try:
+        # Inspect the link itself even if its checkout has gone away.
+        if not target.exists(follow_symlinks=False):
+            return False
+        if target.is_symlink():
+            target.unlink()
+        elif target.is_junction():
+            target.rmdir()  # Remove the junction without touching its contents.
+        elif target.is_dir(follow_symlinks=False):
+            shutil.rmtree(target)
+        else:
+            raise SystemExit(f"Expected an extension link or directory at {target}")
+        if target.exists(follow_symlinks=False):
+            raise SystemExit(f"Could not remove {target}: entry still exists")
+    except OSError as exc:
+        raise SystemExit(f"Could not remove {target}: {exc}") from exc
+    return True
+
+
 def cmd_link(args: argparse.Namespace) -> int:
     blender = find_blender()
     target = blender_config_dir(blender) / "extensions" / EXTENSION_REPO / "kinema"
     target.parent.mkdir(parents=True, exist_ok=True)
 
-    if target.is_symlink() or target.exists():
-        if target.is_symlink():
-            target.unlink()
-        elif target.is_dir():
-            # A junction reports as a dir; rmtree handles both.
-            shutil.rmtree(target, ignore_errors=True)
+    if _remove_extension(target):
         print(f"removed existing {target}")
 
     if platform.system() == "Windows":
@@ -149,11 +166,7 @@ def cmd_link(args: argparse.Namespace) -> int:
 
 def cmd_unlink(args: argparse.Namespace) -> int:
     target = blender_config_dir(find_blender()) / "extensions" / EXTENSION_REPO / "kinema"
-    if target.is_symlink():
-        target.unlink()
-    elif target.exists():
-        shutil.rmtree(target, ignore_errors=True)
-    else:
+    if not _remove_extension(target):
         print("nothing linked")
         return 0
     print(f"unlinked {target}")
@@ -560,7 +573,7 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("link", help="link the add-on into Blender's extensions dir")
-    sub.add_parser("unlink", help="remove the link")
+    sub.add_parser("unlink", help="remove the extension link or installed copy")
 
     run = sub.add_parser("run", help="launch Blender with Kinema enabled")
     run.add_argument("--blend", help="optional .blend file to open")

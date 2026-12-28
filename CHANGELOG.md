@@ -399,6 +399,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Development tools** now remove Windows junctions when you run `dev.py unlink`
+  or switch checkouts with `dev.py link`. Both commands report removal failures (#128).
 - **Go To Waypoint** now jumps to the waypoint's saved frame on a rig linked
   from a library saved before motions were introduced (#135).
 - **GLB and glTF visuals** now join vertices split at sharp edges and UV seams,

@@ -1,9 +1,10 @@
-"""tools/dev.py test: starting and stopping the Blender processes, and how many."""
+"""Development commands in tools/dev.py."""
 
 from __future__ import annotations
 
 import importlib.util
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,89 @@ def dev():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.fixture
+def extension(dev, tmp_path, monkeypatch):
+    """Keep both ends of a real link in the test's temporary directory."""
+    config = tmp_path / "Blender config"
+    source = tmp_path / "checkout"
+    source.mkdir()
+    monkeypatch.setattr(dev, "ADDON_SRC", source)
+    monkeypatch.setattr(dev, "find_blender", lambda: Path("blender"))
+    monkeypatch.setattr(dev, "blender_config_dir", lambda blender: config)
+    monkeypatch.setattr(dev, "blender_version", lambda blender: "5.2")
+    return config / "extensions" / dev.EXTENSION_REPO / "kinema"
+
+
+class TestDevLink:
+    def test_unlink_removes_only_the_link(self, dev, extension, capsys):
+        source = dev.ADDON_SRC / "keep.py"
+        source.write_text("original")
+        assert dev.cmd_link(None) == 0
+        if sys.platform == "win32":
+            assert extension.is_junction()
+        else:
+            assert extension.is_symlink()
+        assert (extension / source.name).samefile(source)
+        assert dev.cmd_unlink(None) == 0
+        assert not extension.exists()
+        assert source.read_text() == "original"
+        capsys.readouterr()
+        assert dev.cmd_unlink(None) == 0
+        assert "nothing linked" in capsys.readouterr().out
+
+    def test_link_can_switch_checkouts(self, dev, extension, tmp_path, monkeypatch):
+        old = dev.ADDON_SRC / "keep.py"
+        old.touch()
+        assert dev.cmd_link(None) == 0
+        other = tmp_path / "other checkout"
+        other.mkdir()
+        monkeypatch.setattr(dev, "ADDON_SRC", other)
+        assert dev.cmd_link(None) == 0
+        assert extension.samefile(other)
+        assert old.is_file()
+
+    def test_unlink_removes_a_dangling_link(self, dev, extension):
+        assert dev.cmd_link(None) == 0
+        dev.ADDON_SRC.rmdir()
+        assert dev.cmd_unlink(None) == 0
+        with pytest.raises(FileNotFoundError):
+            extension.lstat()
+
+    def test_unlink_removes_an_installed_copy(self, dev, extension):
+        extension.mkdir(parents=True)
+        (extension / "installed.py").touch()
+        assert dev.cmd_unlink(None) == 0
+        assert not extension.exists()
+
+    def test_an_unexpected_file_is_left_alone(self, dev, extension, capsys):
+        extension.parent.mkdir(parents=True)
+        extension.write_text("keep")
+        with pytest.raises(SystemExit, match="Expected an extension"):
+            dev.cmd_link(None)
+        assert extension.read_text() == "keep"
+        assert capsys.readouterr().out == ""
+
+    def test_a_removal_that_does_nothing_is_not_success(self, dev, extension, monkeypatch, capsys):
+        extension.mkdir(parents=True)
+        monkeypatch.setattr(dev.shutil, "rmtree", lambda path: None)
+        with pytest.raises(SystemExit, match="still exists"):
+            dev.cmd_unlink(None)
+        assert capsys.readouterr().out == ""
+
+    @pytest.mark.parametrize("command", ["cmd_link", "cmd_unlink"])
+    def test_a_failed_removal_stops_the_command(self, dev, extension, command, monkeypatch, capsys):
+        extension.mkdir(parents=True)
+
+        def locked(path):
+            raise PermissionError("locked")
+
+        monkeypatch.setattr(dev.shutil, "rmtree", locked)
+        with pytest.raises(SystemExit, match="locked"):
+            getattr(dev, command)(None)
+        assert extension.is_dir()
+        assert capsys.readouterr().out == ""
 
 
 class FakeBlender:
