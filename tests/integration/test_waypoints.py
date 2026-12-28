@@ -215,6 +215,16 @@ class TestRecording:
         assert bpy.context.scene.frame_current == 1
         assert np.allclose(_q(builder, arm6), Q0, atol=1e-6)
 
+    def test_go_to_stays_on_the_current_frame_for_an_unused_waypoint(self, arm6, builder):
+        import bpy
+
+        point = _teach(builder, arm6, 21, Q1, "JOINT", "pick")
+        point.frame = 21
+        assert not arm6.kinema_motions
+        bpy.context.scene.frame_set(50)
+        assert "FINISHED" in bpy.ops.kinema.goto_waypoint(index=0)
+        assert bpy.context.scene.frame_current == 50
+
     def test_update_re_records_from_the_current_pose(self, arm6, builder):
         import bpy
 
@@ -1877,6 +1887,15 @@ class TestMotions:
             plan = wp_ops.job_plan(rig)
             spans = [(s.label, s.start_frame, s.end_frame) for s in plan.spans]
             assert spans == [("pick", 1, 21)]
+
+            scene = bpy.context.scene
+            scene.collection.objects.link(rig)
+            bpy.context.view_layer.objects.active = rig
+            scene.frame_set(50)
+            assert bpy.context.object == rig
+            assert "FINISHED" in bpy.ops.kinema.goto_waypoint(index=1)
+            assert scene.frame_current == 21
+            assert rig.kinema_job_version == 0 and not rig.kinema_motions
         finally:
             # The library goes, and every datablock linked from it, so nothing
             # linked is left for the tests after this one.

@@ -399,6 +399,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Go To Waypoint** now jumps to the waypoint's saved frame on a rig linked
+  from a library saved before motions were introduced (#135).
 - **GLB and glTF visuals** now join vertices split at sharp edges and UV seams,
   keeping the corner normals and UVs. Meshes with custom normals stay split
   when the source normals are unavailable. Reimporting can change vertex counts and

@@ -764,8 +764,8 @@ class KINEMA_OT_goto_waypoint(KinemaWaypointOperator):
         # the waypoint is comes from its frame of reference.
         lost = references.sync(rig, waypoint) if rig.library is None else None
 
-        # The first frame a motion starts or ends there; where none does, the
-        # robot is posed on the frame it is on.
+        # Use the first visit. A linked rig saved before motions still carries
+        # its timing on the waypoints, as in job_plan.
         frames = [
             int(frame)
             for motion in rig.kinema_motions
@@ -774,6 +774,8 @@ class KINEMA_OT_goto_waypoint(KinemaWaypointOperator):
         ]
         if frames:
             context.scene.frame_set(min(frames))
+        elif rig.kinema_job_version < JOB_VERSION:
+            context.scene.frame_set(waypoint.frame)
         # The stored joint vector, not the pose: a pose has up to eight
         # solutions and re-solving would be free to pick a different one. On
         # an object that has moved since, walked there from it.
