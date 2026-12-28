@@ -23,13 +23,14 @@ moved and the control did nothing at all -- see :func:`_swivel_signature` and
 There is also a time budget. A rig whose solves run over the user's configured
 limit has some updates dropped, so a 30-DoF humanoid degrades to a laggy but
 usable viewport rather than freezing it -- while still solving at least one
-update in five, so it keeps tracking and its timing gets re-measured.
+update in five, so it keeps tracking and its timing gets re-measured. A timer
+catches the last movement if the drag ends on a skipped update.
 """
 
 from __future__ import annotations
 
-import time
 from contextlib import contextmanager
+from time import monotonic, perf_counter
 
 import bpy
 import numpy as np
@@ -56,22 +57,28 @@ _skipped: dict[int | str, int] = {}
 #: Solve at least one update in every _MAX_SKIPS + 1, so a slow rig still
 #: tracks (laggily) and its timing is re-measured rather than assumed.
 _MAX_SKIPS = 4
+#: A quiet interval after the last skipped update, in seconds. A drag can
+#: stop without Blender ever sending another depsgraph update.
+_DRAG_QUIET = 0.1
+#: Rig identity -> earliest retry time. Never hold Blender objects across undo.
+_pending: dict[int | str, float] = {}
 
 
 def _np4(matrix) -> np.ndarray:
     return np.array([[matrix[r][c] for c in range(4)] for r in range(4)])
 
 
+def _live(rig) -> bool:
+    return (
+        builder.is_kinema_rig(rig)
+        and getattr(rig, "kinema_ik_enabled", False)
+        and getattr(rig, "kinema_solver_mode", manager.MODE_PYROKI) != manager.MODE_OFF
+    )
+
+
 def _live_rigs(scene: bpy.types.Scene) -> list[bpy.types.Object]:
     """Rigs in this scene with live IK switched on."""
-    return [
-        obj
-        for obj in scene.objects
-        if obj.type == "ARMATURE"
-        and obj.get(builder.PROP_IS_RIG)
-        and getattr(obj, "kinema_ik_enabled", False)
-        and getattr(obj, "kinema_solver_mode", manager.MODE_PYROKI) != manager.MODE_OFF
-    ]
+    return [obj for obj in scene.objects if _live(obj)]
 
 
 def _budget_seconds() -> float:
@@ -163,21 +170,56 @@ def _same_problem(previous, tip: str, target: np.ndarray, elbow, held) -> bool:
     return previous[3].shape == held.shape and np.allclose(held, previous[3], atol=1e-7)
 
 
-def solve_rig(rig: bpy.types.Object, *, force: bool = False, live: bool = False) -> bool:
+def _retry_skipped() -> float | None:
+    """Solve the latest goal once the drag stops, even if the viewport is idle."""
+    from .ops import deferral, ik
+
+    if not _pending:
+        return None
+    if _solving or deferral.interface_locked() or ik._playing_or_rendering():
+        return _DRAG_QUIET
+
+    now = monotonic()
+    for identity, due in list(_pending.items()):
+        if due > now:
+            continue
+        del _pending[identity]
+        _skipped.pop(identity, None)
+        rig = manager.find_rig(identity)
+        if _live(rig) and rig.users_scene:
+            with suspended():
+                solve_rig(rig, live=True)
+    if _pending:
+        return max(0.0, min(_pending.values()) - monotonic())
+    return None
+
+
+def solve_rig(
+    rig: bpy.types.Object, *, force: bool = False, live: bool = False, budget: float | None = None
+) -> bool:
     """Solve one rig if its goal changed. Returns True if it wrote anything.
 
-    ``live`` for a viewport update: see ``RigSolver.solve``.
+    ``live`` for a viewport update: see ``RigSolver.solve``. Only the depsgraph
+    handler passes a budget. A timer retry has already waited its turn.
     """
+    identity = manager.rig_identity(rig)
+    # This request supersedes a pending one, even if the drag returned to
+    # the last solved position or a frame change already caught it up.
+    _pending.pop(identity, None)
     ik_bone = rig.get(builder.PROP_IK_BONE)
     if not ik_bone or ik_bone not in rig.pose.bones:
         return False
 
-    identity = manager.rig_identity(rig)
     target = _np4(rig.pose.bones[ik_bone].matrix)
     tip = manager.tip_bone(rig)
     elbow = _swivel_signature(rig)
     held = _held_signature(rig)
     if not force and _same_problem(_last_target.get(identity), tip, target, elbow, held):
+        return False
+    if budget is not None and _over_budget(identity, budget):
+        _pending[identity] = monotonic() + _DRAG_QUIET
+        if not bpy.app.timers.is_registered(_retry_skipped):
+            bpy.app.timers.register(_retry_skipped, first_interval=_DRAG_QUIET)
         return False
 
     solver = manager.get_solver(rig, ik_bone)
@@ -185,11 +227,11 @@ def solve_rig(rig: bpy.types.Object, *, force: bool = False, live: bool = False)
         return False
 
     first_solve = solver.solve_count == 0
-    started = time.perf_counter()
+    started = perf_counter()
     result = solver.solve(
         rig, getattr(rig, "kinema_solver_mode", manager.MODE_PYROKI), live=live
     )
-    elapsed = time.perf_counter() - started
+    elapsed = perf_counter() - started
 
     # The first PyRoki solve for a rig pays JAX's JIT compilation -- on the
     # order of ten seconds, once. Recording that as "the solve time" would
@@ -238,9 +280,7 @@ def on_depsgraph_update(scene: bpy.types.Scene, depsgraph=None) -> None:
     _solving = True
     try:
         for rig in rigs:
-            if _over_budget(manager.rig_identity(rig), budget):
-                continue
-            solve_rig(rig, live=True)
+            solve_rig(rig, live=True, budget=budget)
     finally:
         _solving = False
 
@@ -328,9 +368,7 @@ def on_load_post(_dummy=None) -> None:
     )
     from .ui import collision_overlay, panel
 
-    _last_target.clear()
-    _last_duration.clear()
-    _skipped.clear()
+    reset()
     from .ops import ik as ik_ops
 
     ik_ops.forget_auto_search()
@@ -406,8 +444,12 @@ def reset(rig: bpy.types.Object | None = None) -> None:
         _last_target.clear()
         _last_duration.clear()
         _skipped.clear()
+        _pending.clear()
+        if bpy.app.timers.is_registered(_retry_skipped):
+            bpy.app.timers.unregister(_retry_skipped)
     else:
         identity = manager.rig_identity(rig)
+        _pending.pop(identity, None)
         _last_target.pop(identity, None)
         _last_duration.pop(identity, None)
         _skipped.pop(identity, None)

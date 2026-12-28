@@ -130,8 +130,8 @@ class KinemaPreferences(AddonPreferences):
     solve_timeout_ms: IntProperty(
         name="Solve Budget (ms)",
         description=(
-            "Skip a live IK update if the previous solve took longer than this, to "
-            "keep the viewport responsive on very high-DoF rigs"
+            "If the last solve took longer than this, solve less often during a drag "
+            "and catch up when the target stops moving"
         ),
         default=33, min=4, max=1000,
     )

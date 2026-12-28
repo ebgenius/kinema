@@ -399,6 +399,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Live IK** now follows the last movement of a drag even when a slow robot
+  skipped that update to keep the viewport responsive (#244).
 - **Motion Check** now marks its report outdated when you change joint limits, move
   or reparent the tool, or edit a pose bone constraint. **Optimize Motion** also
   discards the old count of flagged moves after these edits (#234).
