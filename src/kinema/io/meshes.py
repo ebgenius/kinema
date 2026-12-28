@@ -26,13 +26,15 @@ same mesh as ``.stl`` does, if the file was written as the option says.
 from __future__ import annotations
 
 import json
-import math
 import struct
 import xml.etree.ElementTree as ElementTree
 from collections import Counter
+from contextvars import ContextVar
 from pathlib import Path
+from uuid import uuid4
 
 import bpy
+import numpy as np
 from mathutils import Matrix
 
 from . import dae
@@ -93,6 +95,124 @@ _GLTF_DATA = (
 )
 
 
+_normal_attribute = ContextVar("kinema_gltf_normal_attribute", default=None)
+
+
+class GltfNormals:
+    """Blender's glTF import hook, active only during Kinema's own import.
+
+    Blender encodes normals relative to each smoothing fan. Two copies of the
+    same normal across a UV seam can therefore decode to different floats.
+    Ask the importer to carry the source vectors as a temporary point attribute
+    too, using its own mapping from glTF indices to Blender vertices.
+    """
+
+    def gather_import_mesh_before_hook(self, mesh, gltf):
+        name = _normal_attribute.get()
+        if name is None:
+            return
+        for prim in mesh.primitives:
+            index = prim.attributes.get("NORMAL")
+            if (
+                index is None
+                or gltf.data.accessors[index].component_type != 5126  # FLOAT
+                or gltf.data.accessors[index].type != "VEC3"
+                or "KHR_draco_mesh_compression" in (prim.extensions or {})
+            ):
+                return
+        for prim in mesh.primitives:
+            prim.attributes[name] = prim.attributes["NORMAL"]
+
+
+def _source_normals(mesh, attribute):
+    """Take back the temporary point attribute, if the importer provided it."""
+    layer = mesh.attributes.get(attribute)
+    if layer is None:
+        return None
+    source = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
+    layer.data.foreach_get("vector", source)
+    mesh.attributes.remove(layer)
+    # Like the importer, take (x, y, z) to (x, -z, y).
+    source = source.reshape(-1, 3)[:, [0, 2, 1]]
+    source[:, 1] *= -1
+    return source
+
+
+def _keep_creases(bm, normals) -> None:
+    """Blender averages nearly equal normals within a smooth fan. Keep the
+    split even at a shallow crease, but allow a smooth UV seam."""
+    for edge in bm.edges:
+        if not edge.is_contiguous:
+            continue
+        # The two faces run along the edge in opposite directions.
+        a, b = edge.link_loops
+        # Compare components exactly. Even a small tolerance can erase a
+        # shallow crease, and mathutils vector equality is approximate.
+        if (
+            tuple(a[normals]) != tuple(b.link_loop_next[normals])
+            or tuple(b[normals]) != tuple(a.link_loop_next[normals])
+        ):
+            edge.smooth = False
+
+
+def _weld_gltf(mesh: bpy.types.Mesh, source: np.ndarray | None = None) -> None:
+    """Rejoin vertices split for glTF normals and UVs, keeping both per corner.
+
+    Blender 5.2's Merge Vertices compares normals too, so it leaves sharp edges
+    split. Weld exact positions only. A distance would erase small CAD features.
+    Shape keys and other point attributes can need distinct values at one position.
+    """
+    import bmesh
+
+    # Decoded custom normals alone cannot distinguish a smooth UV seam from
+    # a shallow crease. Leave the imported topology intact in that case.
+    if mesh.has_custom_normals and source is None:
+        return
+    if not mesh.polygons or mesh.shape_keys or any(
+        a.domain == "POINT" and not a.is_internal and a.name != "position"
+        for a in mesh.attributes
+    ):
+        return
+    name = None
+    bm = bmesh.new()
+    try:
+        # A weld can reorder faces. Carry the original normals on their corners
+        # and encode them again against the new smoothing fans afterwards.
+        if source is not None:
+            indices = np.empty(len(mesh.loops), dtype=np.int32)
+            mesh.loops.foreach_get("vertex_index", indices)
+            normals = source[indices].ravel()
+            layer = mesh.attributes.new(".kinema_normals", "FLOAT_VECTOR", "CORNER")
+            name = layer.name
+            layer.data.foreach_set("vector", normals)
+        bm.from_mesh(mesh)
+        # Even with dist=0, remove_doubles can round a squared gap to zero.
+        # Group by the stored coordinates without computing a distance.
+        first = {}
+        targets = {}
+        for vertex in bm.verts:
+            if vertex.link_faces:
+                target = first.setdefault(tuple(vertex.co), vertex)
+                if vertex is not target:
+                    targets[vertex] = target
+        if not targets:
+            return
+        bmesh.ops.weld_verts(bm, targetmap=targets)
+        # Leave coincident faces alone if joining them would drop a side.
+        if len(bm.faces) != len(mesh.polygons):
+            return
+        if name is not None:
+            _keep_creases(bm, bm.loops.layers.float_vector[name])
+        bm.to_mesh(mesh)
+        if name is not None:
+            mesh.attributes[name].data.foreach_get("vector", normals)
+            mesh.normals_split_custom_set(normals.reshape(-1, 3))
+    finally:
+        bm.free()
+        if name is not None:
+            mesh.attributes.remove(mesh.attributes[name])
+
+
 def _import_gltf(path: Path, collection, up_axis: str = "Z") -> list[bpy.types.Object]:
     """A glTF file's meshes, each placed as its nodes place it, and nothing else.
 
@@ -107,8 +227,8 @@ def _import_gltf(path: Path, collection, up_axis: str = "Z") -> list[bpy.types.O
     Empties, cameras, lights and armatures go, with their data. A mesh the
     file uses twice is one datablock in Blender, so each object after the
     first gets a copy: baking moves the vertices, and the copies would move
-    together. The file's normals and materials are kept as the importer reads
-    them.
+    together. Before making copies, :func:`_weld_gltf` rejoins the vertices
+    split for normals and UVs, keeping the file's shading and materials.
 
     The importer scales by the scene's unit scale, which the URDF already
     accounts for, so it imports at 1. It is kept from writing the file's scene
@@ -139,14 +259,30 @@ def _import_gltf(path: Path, collection, up_axis: str = "Z") -> list[bpy.types.O
     before["scenes"] = set(bpy.data.scenes)
     units = bpy.context.scene.unit_settings
     scale_length = units.scale_length
-    units.scale_length = 1.0
+    attribute = "_KINEMA_" + uuid4().hex
+    token = _normal_attribute.set(attribute)
     try:
+        units.scale_length = 1.0
         created = _import_via_operator(
             bpy.ops.import_scene.gltf, path, collection,
+            # Keep the original normals for _weld_gltf. Blender's own merge
+            # rounds them and leaves sharp edges split.
             import_shading="NORMALS", merge_vertices=False, import_scene_as_collection=False,
             # Left on, the file's scene extras overwrite the user's scene's own properties.
             import_scene_extras=False,
         )
+        if any(
+            obj.type == "ARMATURE"
+            or any(modifier.type == "ARMATURE" for modifier in getattr(obj, "modifiers", ()))
+            for obj in created
+        ):
+            raise MeshLoadError(
+                f"{path.name}: a skinned glTF mesh, deformed by an armature; a link's mesh "
+                "has to be rigid"
+            )
+        meshes = [obj for obj in created if obj.type == "MESH"]
+        for mesh in {obj.data for obj in meshes}:
+            _weld_gltf(mesh, _source_normals(mesh, attribute))
     except Exception as exc:  # noqa: BLE001 - whatever the add-on raises, one visual fails
         # Failed part-way, it leaves what it had made: take that out again.
         _remove(set(bpy.data.objects) - objects, collections, before)
@@ -154,21 +290,12 @@ def _import_gltf(path: Path, collection, up_axis: str = "Z") -> list[bpy.types.O
             raise
         raise MeshLoadError(f"{path.name}: {exc}") from exc
     finally:
+        _normal_attribute.reset(token)
         units.scale_length = scale_length
-    skinned = any(
-        obj.type == "ARMATURE"
-        or any(modifier.type == "ARMATURE" for modifier in getattr(obj, "modifiers", ()))
-        for obj in created
-    )
-    if skinned:
-        _remove(created, collections, before)
-        raise MeshLoadError(
-            f"{path.name}: a skinned glTF mesh, deformed by an armature; a link's mesh "
-            "has to be rigid"
-        )
-    meshes = [obj for obj in created if obj.type == "MESH"]
     placed = {obj: _world(obj) for obj in meshes}
-    turn = Matrix.Rotation(math.pi / 2, 4, "X")
+    # Match the importer's exact axis swap. A rounded cosine can turn two
+    # distinct positions on a thin CAD feature into the same float.
+    turn = Matrix(((1, 0, 0, 0), (0, 0, -1, 0), (0, 1, 0, 0), (0, 0, 0, 1)))
     if up_axis == "Z":
         # The importer turned the file from Y-up to Z-up: each vertex by
         # ``turn``, and each node's placement to ``turn @ placed @ turn⁻¹``.

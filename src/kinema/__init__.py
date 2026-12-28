@@ -15,6 +15,7 @@ from __future__ import annotations
 import bpy
 
 from . import handlers, prefs, runtime
+from .io.meshes import GltfNormals as glTF2ImportUserExtension  # noqa: F401
 from .ops import (
     attach,
     before_optimize,
