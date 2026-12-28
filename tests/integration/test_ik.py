@@ -337,6 +337,132 @@ class TestAPosedRoot:
 
 
 class TestSolveBudget:
+    @pytest.fixture
+    def slow_drag(self, rig, builder, handlers, manager):
+        """One depsgraph notification per movement, independent of viewport timing."""
+        import bpy
+
+        handlers.reset()
+        _add_ik_uncompiled(rig)
+        handlers.solve_rig(rig, force=True)
+        bpy.context.view_layer.update()
+        goal = rig.pose.bones[rig[builder.PROP_IK_BONE]]
+        identity = manager.rig_identity(rig)
+
+        def drag(distance=0.03):
+            with handlers.suspended():
+                matrix = goal.matrix.copy()
+                matrix.translation.z -= distance
+                goal.matrix = matrix
+                bpy.context.view_layer.update()
+            handlers._last_duration[identity] = 1.0
+            handlers.on_depsgraph_update(bpy.context.scene)
+
+        yield drag
+        handlers.reset()
+
+    def test_tool_reaches_the_last_skipped_target(
+        self, slow_drag, rig, builder, handlers, manager, monkeypatch
+    ):
+        import bpy
+
+        solver = manager.get_solver(rig)
+        before = solver.solve_count
+        # The background test runner has no event loop. Advance the timer by hand.
+        now = 0.0
+        monkeypatch.setattr(handlers, "monotonic", lambda: now)
+        slow_drag()
+        assert bpy.app.timers.is_registered(handlers._retry_skipped)
+        now += handlers._DRAG_QUIET * 0.75
+        slow_drag(0.01)
+        now += handlers._DRAG_QUIET * 0.25
+        assert handlers._retry_skipped() > 0, "still dragging"
+        assert solver.solve_count == before
+
+        rig.name = "Renamed during the wait"
+        now += handlers._DRAG_QUIET
+        with handlers.suspended():
+            assert handlers._retry_skipped() > 0
+        assert solver.solve_count == before
+        assert handlers._retry_skipped() is None
+        bpy.context.view_layer.update()
+        goal = rig.pose.bones[rig[builder.PROP_IK_BONE]].matrix.translation
+        tool = rig.pose.bones[builder.TCP_BONE].matrix.translation
+        assert (goal - tool).length < 1e-3
+        assert solver.solve_count == before + 1
+        assert not handlers._pending, "the solver's own update queued another solve"
+
+    def test_failed_retry_leaves_other_rigs_scheduled(
+        self, slow_drag, rig, builder, handlers, manager, monkeypatch, caplog
+    ):
+        import bpy
+
+        # A singular Root makes the first solve fail. One other rig is due
+        # on that same tick, and a third is still being dragged.
+        now = 0.0
+        monkeypatch.setattr(handlers, "monotonic", lambda: now)
+        slow_drag()
+        ready, later = rig.copy(), rig.copy()
+        with handlers.suspended():
+            for other in (ready, later):
+                bpy.context.scene.collection.objects.link(other)
+            rig.pose.bones[builder.ROOT_BONE].scale = (0, 0, 0)
+            bpy.context.view_layer.update()
+
+        for robot in (ready, later):
+            if robot == later:
+                now += handlers._DRAG_QUIET / 2
+            handlers._last_duration[manager.rig_identity(robot)] = 1.0
+            assert not handlers.solve_rig(robot, live=True, budget=0.033)
+
+        now = handlers._DRAG_QUIET
+        assert handlers._retry_skipped() == pytest.approx(handlers._DRAG_QUIET / 2)
+        assert rig.name in caplog.text and "LinAlgError" in caplog.text
+        assert manager.get_solver(ready).solve_count == 1
+        assert manager.get_solver(later).solve_count == 0
+        now += handlers._DRAG_QUIET
+        assert handlers._retry_skipped() is None
+        assert manager.get_solver(ready).solve_count == manager.get_solver(later).solve_count == 1
+
+    def test_continuous_drag_still_throttles(self, slow_drag, rig, handlers, manager):
+        solver = manager.get_solver(rig)
+        before = solver.solve_count
+        for _ in range(2):
+            for _ in range(handlers._MAX_SKIPS):
+                slow_drag(0.003)
+                assert solver.solve_count == before
+            slow_drag(0.003)
+            before += 1
+            assert solver.solve_count == before
+            assert handlers._retry_skipped() is None
+            assert solver.solve_count == before
+
+    @pytest.mark.parametrize("stop", ["off", "disabled", "removed", "reset", "frame", "return"])
+    def test_no_late_write(self, slow_drag, rig, handlers, manager, monkeypatch, stop):
+        import bpy
+
+        solver = manager.get_solver(rig)
+        before = solver.solve_count
+        monkeypatch.setattr(handlers, "_DRAG_QUIET", 0.0)
+        slow_drag()
+        assert solver.solve_count == before
+        if stop == "off":
+            rig.kinema_solver_mode = "OFF"
+        elif stop == "disabled":
+            rig.kinema_ik_enabled = False
+        elif stop == "removed":
+            bpy.data.objects.remove(rig, do_unlink=True)
+        elif stop == "reset":
+            handlers.reset(rig)
+        elif stop == "return":
+            slow_drag(-0.03)
+            assert not handlers._pending
+        else:
+            handlers.on_frame_change(bpy.context.scene)
+            before += 1
+        assert handlers._retry_skipped() is None
+        assert solver.solve_count == before
+
     def test_first_solve_is_not_timed(self, rig, builder, handlers, manager):
         """Regression: the first PyRoki solve includes JAX's JIT compile -- tens
         of seconds. Recording that as the solve time convinced the budget check

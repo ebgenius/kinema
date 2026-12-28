@@ -1525,7 +1525,7 @@ class KINEMA_PT_ik(KinemaPanelBase, Panel):
             icon = "CHECKMARK" if elapsed <= budget else "ERROR"
             info.label(text=f"Last solve: {elapsed:.1f} ms", icon=icon)
             if elapsed > budget:
-                info.label(text="Over budget; live updates paused", icon="BLANK1")
+                info.label(text="Over budget, solving less often", icon="BLANK1")
         if solver is not None and solver.last_result is not None:
             result = solver.last_result
             info.label(text=result.summary, icon="BLANK1")
