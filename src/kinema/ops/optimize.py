@@ -347,12 +347,7 @@ def model_signature(rig, scene) -> tuple:
         if steers_clear(rig, scene)
         else None
     )
-    tcp = rig.data.bones.get(wp._tool_bone(rig))
-    if tcp is None:
-        return joints, placed, fps, tcp_limit, clear, None
-    parent = tcp.parent.name if tcp.parent is not None else ""
-    pose = tuple(_number(value) for row in tcp.matrix_local for value in row)
-    return joints, placed, fps, tcp_limit, clear, (tcp.name, parent, pose)
+    return joints, placed, fps, tcp_limit, clear, playback.tool_rest(rig)
 
 
 def _placement(rig, pose_bone) -> tuple:

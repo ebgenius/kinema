@@ -399,6 +399,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Motion Check** now marks its report outdated when you change joint limits, move
+  or reparent the tool, or edit a pose bone constraint. **Optimize Motion** also
+  discards the old count of flagged moves after these edits (#234).
 - **Development tools** now remove Windows junctions when you run `dev.py unlink`
   or switch checkouts with `dev.py link`. Both commands report removal failures (#128).
 - **Go To Waypoint** now jumps to the waypoint's saved frame on a rig linked
