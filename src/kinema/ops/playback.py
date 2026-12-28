@@ -84,6 +84,68 @@ def _drivers(rig, paths, keyed):
         yield _curve_signature(curve), _settings(driver), variables
 
 
+def tool_rest(rig):
+    """Edit Tool moves the rest bone without changing any pose channel."""
+    bone = rig.data.bones.get(builder.tool_bone_name(rig))
+    if bone is None:
+        return None
+    parent = bone.parent.name if bone.parent else ""
+    return bone.name, parent, references._rounded(references._flatten(bone.matrix_local), 9)
+
+
+def _channels(owner, rig):
+    """Writable constraint settings, with a separate channel per array component."""
+    from .collision import _INTERFACE_ONLY
+
+    prefix = owner.path_from_id() + "."
+    for prop in owner.bl_rna.properties:
+        name = prop.identifier
+        if prop.is_readonly or prop.type == "COLLECTION" or name in _INTERFACE_ONLY:
+            continue
+        if name == "name":  # Already in the path.
+            continue
+        path = prefix + name
+        value = getattr(owner, name)
+        if prop.type == "POINTER":
+            value = references.called(value, rig)
+        elif prop.type == "ENUM" and prop.is_enum_flag:
+            value = tuple(sorted(value))
+        elif getattr(prop, "is_array", False):
+            if prop.subtype == "MATRIX":
+                value = references._flatten(value)
+            for index, item in enumerate(value):
+                yield path, index, round(item, 6)
+            continue
+        elif prop.type == "FLOAT":
+            value = round(value, 6)
+        yield path, 0, value
+
+
+def _constraint_channels(rig):
+    """The ordered stack on each pose bone, including Armature target weights.
+
+    Record bindings by name, without following targets or reading evaluated
+    errors.
+    """
+    for bone in rig.pose.bones:
+        for constraint in bone.constraints:
+            yield constraint.path_from_id(), 0, constraint.type
+            yield from _channels(constraint, rig)
+            for target in getattr(constraint, "targets", ()):
+                yield from _channels(target, rig)
+
+
+def _still_constraints(channels, keyed):
+    # Blender exposes mute and its inverse enabled as the same switch.
+    # Keep one value, and only when neither spelling is animated.
+    for path, index, value in channels:
+        if (path, index) in keyed or path.endswith(".enabled"):
+            continue
+        if path.endswith(".mute") and (path.removesuffix("mute") + "enabled", 0) in keyed:
+            continue
+        yield path, index, value
+
+
 def signature(rig, scene, solved=()):
     """Read the rig's own slot and NLA stack, including the surrounding keys.
 
@@ -91,6 +153,7 @@ def signature(rig, scene, solved=()):
     on even more distant keys. The range Generate clears is irrelevant here.
     """
     from .ik import TIP_PATH, joint_channel
+    from .waypoints import check_joints
 
     controls = [builder.PROP_IK_ENABLED, TIP_PATH, builder.PROP_SOLVER_MODE]
     if rig.get(builder.PROP_SWIVEL_BONE):
@@ -100,6 +163,8 @@ def signature(rig, scene, solved=()):
     paths.update(path for _, path in holds)
     for bone in rig.pose.bones:
         paths.update(bone.path_from_id(channel) for channel in references.BONE_TRANSFORM)
+    constraints = tuple(_constraint_channels(rig))
+    paths.update(path for path, _, _ in constraints)
     # Each motion strip can point to the same Action. Read even the short
     # curves just once per call, without caching hand edits across redraws.
     seen = {}
@@ -131,6 +196,7 @@ def signature(rig, scene, solved=()):
     )
     fps = scene.render.fps / scene.render.fps_base
     inputs = animation, drivers, settings, pins, sorted(solved), pose, fps
+    inputs += (check_joints(rig), tool_rest(rig), tuple(_still_constraints(constraints, keyed)))
     return hashlib.sha1(repr(inputs).encode()).hexdigest()
 
 
