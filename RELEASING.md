@@ -69,9 +69,18 @@ suffixes (`windows_x64`, `linux_x64`, `macos_arm64`). Confirm all three exist, t
 timestamps are newer than `git log -1 --format=%ci`, and that none exceeds the extensions
 platform's ~200 MB limit.
 
-Then install one zip into a clean profile — point `BLENDER_USER_RESOURCES` at an empty
-directory — import a UR5e, and check IK solves. A payload with a missing wheel installs
-perfectly and only fails at the first `import jax`, in front of a user.
+### Verify one zip in a clean profile
+
+1. Point `BLENDER_USER_RESOURCES` at an empty directory. **On Windows, use a short
+   path** such as `C:\kprof`. A deep directory under `AppData\Local\Temp` can push
+   files inside the wheels past the [Windows path limit](README.md#known-limitations).
+2. Install and enable the zip for your platform. Read the full install log.
+   **Any `Failed to extract path` line invalidates the check**, even if Blender
+   reports `STATUS Installed "kinema"` and enables the extension. Fix the extraction
+   failure and retry in a fresh, empty directory.
+3. Restart Blender with the same profile. In Blender's Python Console, run
+   `import jax` and check that `print(jax.__file__)` points inside the profile.
+   Then import a UR5e and verify that PyRoki solves an IK target.
 
 ## 4. Tag and publish
 
@@ -155,8 +164,8 @@ This is worth checking on the built zip every release, because the check is invi
 someone opens the preferences:
 
 ```python
-# blender --background --factory-startup --python <script>, with an empty
-# BLENDER_USER_RESOURCES. Install the zip, then *exercise* it -- load the solver
+# blender --background --factory-startup --python <script>, with a clean
+# profile as in step 3. Install the zip, then *exercise* it -- load the solver
 # and import a robot -- because an unimported module cannot be flagged and a
 # lazy check looks clean while proving nothing.
 import addon_utils
