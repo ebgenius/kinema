@@ -183,7 +183,10 @@ _kernels: dict = {}
 
 
 def forget() -> None:
-    """Drop the shared IK kernels and joint variable classes: a new file, or unregistering."""
+    """Release our shared IK functions and joint classes on unregister.
+
+    JAX can retain compiled programs after we drop our references.
+    """
     _kernels.clear()
     _joint_vars.clear()
 

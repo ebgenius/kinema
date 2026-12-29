@@ -283,7 +283,11 @@ def load_solver_stack(debug: bool = False) -> dict[str, ModuleType] | None:
 
 
 def unload_solver_stack() -> None:
-    """Drop references so a disabled add-on does not pin ~500 MB of JAX."""
+    """Drop the stack lookup so the next dependency check imports it afresh.
+
+    Python still holds imported modules in ``sys.modules``. This does not unload
+    JAX or clear its compilation caches, which other extensions may also use.
+    """
     _stack.clear()
 
 

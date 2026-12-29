@@ -634,8 +634,10 @@ is never retimed.
   held or released, a held joint moved or its keys edited, a limit, the tool bone, Root's
   pose, or the frame rate. So do the obstacles, the capsules, where the robot stands, and
   Keep Clear By, while it keeps clear. Scrubbing the timeline meanwhile is fine.
-- The first run for a robot and a job length compiles first, which holds Blender up for
-  seconds. JAX's compile cache keeps it for the sessions after.
+- The first run can take several seconds to compile. JAX can reuse the compiled
+  solve across files with the same robot structure, padded job length and padded
+  obstacle sizes. New combinations can use more memory for the rest of the session.
+  The optional disk cache can shorten the wait in later sessions.
 - It needs the PyRoki solver, whichever solver live IK uses.
 
 **Optimize keeps the job as it was.** Before it writes, it copies the job's action to one

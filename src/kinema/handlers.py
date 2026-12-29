@@ -362,7 +362,7 @@ def on_undone(*_args) -> None:
 
 @persistent
 def on_load_post(_dummy=None) -> None:
-    """A freshly opened file shares nothing with the previous one."""
+    """Drop the previous file's state while keeping reusable solver functions."""
     from .ops import (
         collision,
         deferral,
@@ -379,7 +379,9 @@ def on_load_post(_dummy=None) -> None:
     from .ops import ik as ik_ops
 
     ik_ops.forget_auto_search()
-    manager.invalidate()
+    # File-local identities can repeat. Only the functions that take a
+    # fresh robot as an argument can be reused across files.
+    manager.invalidate(keep_shared=True)
     velocity.forget()
     external_axes.forget()
     tcp.forget()

@@ -15,14 +15,13 @@ The padding holds the end pose still. This module has no Blender dependency.
 
 from __future__ import annotations
 
-from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from .base import SolverError
 
-#: Lengths a job is padded to, in frames. One compiled kernel per length used.
+#: Lengths a job is padded to, in frames. Retiming within a bucket reuses the solve.
 BUCKETS = (32, 64, 128, 256, 512, 1024, 2048)
 #: Frames the robot stands still before the job and after it. The acceleration
 #: at a frame is measured from the two either side, so the job's own first and
@@ -89,8 +88,6 @@ MAX_ITERATIONS = 100
 #: move was within its limits, as an exact (dense) step has them; 1e-6 only
 #: took three times as long.
 STEP_TOLERANCE = 1e-5
-#: Compiled kernels kept, the most recently used.
-KEEP = 1
 #: How many times a solve that stopped short is solved again from where it
 #: stopped, at most, and the fraction of its cost the last pass has to have
 #: cut to earn another. See the module's docstring.
@@ -580,7 +577,7 @@ class Pass:
 
 
 class Optimizer:
-    """A compiled trajectory solve for one robot model and one padded length."""
+    """A handle to the shared trajectory solve for one padded job shape."""
 
     def __init__(self, size: int, shape: tuple[int, int] | None = None,
                  verbose: bool = False) -> None:
@@ -591,9 +588,6 @@ class Optimizer:
         #: jaxls's own log of every iteration, for diagnosing a solve. Read when
         #: the kernel is traced.
         self.verbose = verbose
-        #: Set once the first solve has been dispatched, which is what compiles;
-        #: :meth:`ready` also knows the kernel traced for another optimizer.
-        self.compiled = False
         self._fn = None
 
     def _kernel(self):
@@ -612,8 +606,8 @@ class Optimizer:
         collision_cost = _collision_cost(jaxls)
         aim_cost, step_cost, corner_cost = _line_costs(jaxls, jaxlie)
         verbose = self.verbose
-        # One kernel for every optimizer, so JAX traces it once per robot and
-        # padded size -- not once per rig built: see :data:`_kernels`.
+        # Share the function across rigs so a compiled program can run on
+        # another robot of the same structure and padded size.
         key = (verbose, speed_cost, acceleration_cost, collision_cost,
                aim_cost, step_cost, corner_cost)
         if key in _kernels:
@@ -789,10 +783,8 @@ class Optimizer:
         return self._fn
 
     def ready(self, robot) -> bool:
-        """Whether a solve for ``robot`` dispatches without compiling: this
-        optimizer, or another on the same kernel, has solved for a robot of the
-        same structure at this padded length and with these obstacles."""
-        return self.compiled or self._signature(robot) in _traced
+        """Whether the shared solve has run for this structure and size."""
+        return self._signature(robot) in _traced
 
     def _signature(self, robot):
         """What the kernel is traced for: itself, the robot's structure --
@@ -865,7 +857,6 @@ class Optimizer:
             jnp.asarray(most, dtype=jnp.int32),
             line_arrays,
         )
-        self.compiled = True
         _traced.add(self._signature(robot))
         count = None
         if problem.collision is not None:
@@ -1306,8 +1297,9 @@ def _line_costs(jaxls, jaxlie):
 # --------------------------------------------------------------------------
 # the kernels kept
 # --------------------------------------------------------------------------
-#: (rig identity, link, padded length, collision shape) -> optimizer.
-_optimizers: OrderedDict = OrderedDict()
+#: Only the latest wrapper is kept. This does not limit the compiled programs
+#: JAX caches on the shared function for different robot and job shapes.
+_optimizers: dict = {}
 
 #: The jitted trajectory solve every :class:`Optimizer` shares, by its verbosity
 #: and the cost factories it was made from. A function of its own per optimizer
@@ -1327,27 +1319,25 @@ def optimizer(identity, link: str, frames: int,
     """
     size = bucket(frames + 2 * REST_FRAMES)
     key = (identity, str(link), size, shape)
-    kept = _optimizers.get(key)
-    if kept is not None:
-        _optimizers.move_to_end(key)
-        return kept
-    made = Optimizer(size, shape)
-    _optimizers[key] = made
-    while len(_optimizers) > KEEP:
-        _optimizers.popitem(last=False)
-    return made
+    if key not in _optimizers:
+        _optimizers.clear()
+        _optimizers[key] = Optimizer(size, shape)
+    return _optimizers[key]
 
 
-def forget(identity=None) -> None:
-    """Drop the kept kernels: all of them, or those made for the rig of ``identity``.
+def forget(identity=None, *, keep_shared: bool = False) -> None:
+    """Forget a rig's wrapper or all wrappers on file load and unregister.
 
-    All of them takes the limit costs they were made from too.
+    File loads keep the shared functions and their trace history. Unregistering
+    also drops those references. JAX owns the compiled programs and can retain
+    them after the wrappers and functions are gone.
     """
     if identity is None:
         _optimizers.clear()
-        _kernels.clear()
-        _traced.clear()
-        _costs.clear()
+        if not keep_shared:
+            _kernels.clear()
+            _traced.clear()
+            _costs.clear()
         return
     for key in [key for key in _optimizers if key[0] == identity]:
         del _optimizers[key]

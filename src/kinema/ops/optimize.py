@@ -728,7 +728,7 @@ def _tcp_speed_limit(rig) -> float:
 # solving and writing
 # --------------------------------------------------------------------------
 def dispatch(job: Job) -> None:
-    """Hand the solve to JAX. Compiles first if this kernel never has, which waits."""
+    """Hand the solve to JAX. Compiling a new robot or job shape blocks dispatch."""
     compiled = job.optimizer.ready(job.robot)
     started = time.perf_counter()
     try:
@@ -951,21 +951,27 @@ class KINEMA_OT_optimize_motion(Operator):
         """From the panel: solve while Blender stays live, and key the result when it lands."""
         rig = active_rig(context)
         try:
-            self._job = prepare(context, rig)
+            job = prepare(context, rig)
+            ready = job.optimizer.ready(job.robot)
         except Exception as exc:  # noqa: BLE001 - playing the job, as well as a refusal
             self.report({_kind(exc)}, _failure(exc))
             return {"CANCELLED"}
-        _running.add(self._job.identity)
-        window_manager = context.window_manager
-        self._timer = window_manager.event_timer_add(POLL, window=context.window)
-        window_manager.modal_handler_add(self)
-        # Shown before the compile, which holds Blender up, so it says why.
-        _status(
-            context,
-            "Optimizing motion... Esc to cancel"
-            if self._job.optimizer.ready(self._job.robot)
-            else "Compiling the optimizer for this robot and job length...",
-        )
+        self._job = job
+        _running.add(job.identity)
+        try:
+            window_manager = context.window_manager
+            self._timer = window_manager.event_timer_add(POLL, window=context.window)
+            # Shown before the compile, which holds Blender up, so it says why.
+            _status(
+                context,
+                "Optimizing motion... Esc to cancel"
+                if ready else "Compiling the optimizer for this robot and job length...",
+            )
+            window_manager.modal_handler_add(self)
+        except Exception as exc:
+            self._end(context)
+            self.report({"ERROR"}, _failure(exc))
+            return {"CANCELLED"}
         return {"RUNNING_MODAL"}
 
     def modal(self, context: bpy.types.Context, event) -> set[str]:
@@ -978,18 +984,13 @@ class KINEMA_OT_optimize_motion(Operator):
             return {"PASS_THROUGH"}
         # Whatever goes wrong, the operator ends: left running, it would keep the
         # rig marked as optimizing, and the button gone, until the file reloads.
-        if job.pending is None:
-            try:
-                dispatch(job)
-            except Exception as exc:  # noqa: BLE001 - a JAX error, as well as a refusal
-                self._end(context)
-                self.report({_kind(exc)}, _failure(exc))
-                return {"CANCELLED"}
-            _status(context, "Optimizing motion... Esc to cancel")
-            return {"RUNNING_MODAL"}
-        if not job.pending.ready():
-            return {"PASS_THROUGH"}
         try:
+            if job.pending is None:
+                dispatch(job)
+                _status(context, "Optimizing motion... Esc to cancel")
+                return {"RUNNING_MODAL"}
+            if not job.pending.ready():
+                return {"PASS_THROUGH"}
             if solve_again(job):
                 _status(context, "Optimizing again, past what can't get clear... Esc to cancel")
                 return {"RUNNING_MODAL"}
@@ -1020,10 +1021,15 @@ class KINEMA_OT_optimize_motion(Operator):
         self._end(context)
 
     def _end(self, context) -> None:
+        # Blender may retain a finished operator. The caller holds the job
+        # locally until it has written the result.
+        job = getattr(self, "_job", None)
+        self._job = None
+        if job is not None:
+            _running.discard(job.identity)
         if getattr(self, "_timer", None) is not None:
             context.window_manager.event_timer_remove(self._timer)
             self._timer = None
-        _running.discard(self._job.identity)
         _status(context, None)
         _redraw(context)
 
