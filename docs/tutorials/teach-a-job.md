@@ -124,16 +124,14 @@ included — into plain joint curves that play back with Kinema uninstalled.
 
 ## What this is not
 
-A motion planner. Kinema will happily generate a linear move that drags the arm through its
-own base, or one that cannot be reached at all; nothing checks. It follows the instruction
-you gave.
+You choose the frames available for each move. **Optimize Motion** can change
+the pace within those frames, but a short move may still exceed a joint's
+speed or acceleration limit. Check the report after optimizing.
 
-It doesn't time the motion for you either. The timing is whatever your frame numbers say.
-Kinema tells you when a joint goes faster than its velocity limit, but it doesn't slow the
-move down, and it doesn't know about acceleration. If you need a cycle time you can quote,
-this is not yet the tool that gives it to you.
+Collision checks cover the capsules and obstacles you configure. They do
+not check the arm against itself.
 
 ## Next
 
 - [Bake and hand off](bake.md) — make it render anywhere
-- [The Waypoints panel](../reference/sidebar.md#waypoints) — every control, in one table
+- [Waypoints and Motions](../reference/sidebar.md#waypoints) — pose and timing controls
