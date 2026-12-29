@@ -533,6 +533,10 @@ one axis than another, it shears every rotation under it, so the robot isn't rig
 neither a line nor a turn means what it says. Generate Motion, Check Again and Optimize
 Motion refuse it, naming Root's scale.
 
+If Root inherits motion from a parent or constraint, Kinema checks its evaluated
+scale throughout the job and one frame either side. The robot must keep the same
+size there too.
+
 They also refuse a Root whose scale is keyed or driven to change, even or not, since a robot
 keeps one size. That covers the active action, the job's own action, and any NLA strip that
 plays, including one that holds Root at a different size, or flips its sign and so mirrors

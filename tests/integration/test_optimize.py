@@ -258,6 +258,7 @@ class TestOptimizing:
         _held_at_b(arm6, "gap")
         b = arm6.kinema_waypoints["B"]
         taught = tuple(b.q)
+        taught_pose = tuple(b.pose)
         b.marker.location.x += 0.005
         root = arm6.pose.bones[builder.ROOT_BONE]
         for frame, x in ((61, 0), (81, 0.012)):
@@ -267,10 +268,53 @@ class TestOptimizing:
         scene.frame_set(81)
         assert "FINISHED" in bpy.ops.kinema.generate_motion()
         assert tuple(b.q) == taught
+        assert tuple(b.pose) == taught_pose
+        assert wp.marker_has_moved(b)
         for frame in (61, 71, 81):
             scene.frame_set(frame)
             tool = arm6.pose.bones[wp._tool_bone(arm6)].matrix
             assert (tool.translation - wp.pose_of(b).translation).length < 0.0001
+        scene.frame_set(61)
+        for frame in (61, 81):
+            root.keyframe_delete("location", frame=frame)
+        assert "FINISHED" in bpy.ops.kinema.generate_motion()
+        assert not wp.marker_has_moved(b)
+        assert tuple(b.q) != taught
+
+    def test_root_neighbors_are_kept_for_corner_acceleration(self, arm6, builder, modules):
+        import bpy
+
+        _job(builder, arm6, ROOMY)
+        root = arm6.pose.bones[builder.ROOT_BONE]
+        for frame, x in ((0, -0.01), (1, 0), (181, 0), (182, 0.01)):
+            root.location.x = x
+            root.keyframe_insert("location", frame=frame)
+        job = modules("ops.optimize").prepare(bpy.context, arm6)
+        padded, own = modules("solver.trajectory").at_rest(job.problem)
+        root_x = padded.lines.root[1:-1, 0, 3]
+        assert len(root_x) == padded.frames
+        assert root_x[own.start - 1] == pytest.approx(-0.01)
+        assert root_x[own.stop] == pytest.approx(0.01)
+        np.testing.assert_allclose(root_x[own], 0, atol=1e-7)
+
+    def test_root_cannot_copy_a_changing_scale(self, arm6, builder, modules):
+        import bpy
+
+        _job(builder, arm6, ROOMY)
+        root = arm6.pose.bones[builder.ROOT_BONE]
+        target = bpy.data.objects.new("Scale", None)
+        bpy.context.scene.collection.objects.link(target)
+        root.constraints.new("COPY_SCALE").target = target
+        for frame, size in ((1, 1.0), (90, 1.1), (181, 1.0)):
+            target.scale = (size,) * 3
+            target.keyframe_insert("scale", frame=frame)
+        bpy.context.scene.frame_set(1)
+        before = _keys(modules, arm6)
+        for op in (bpy.ops.kinema.generate_motion, bpy.ops.kinema.check_motion,
+                   bpy.ops.kinema.optimize_motion):
+            with pytest.raises(RuntimeError, match="a robot keeps one size"):
+                op()
+            assert _keys(modules, arm6) == before
 
     def test_line_and_joint_visits_follow_a_moving_root(self, arm6, builder, modules):
         import bpy
@@ -305,7 +349,7 @@ class TestOptimizing:
         scene.frame_set(91)
         job = optimize.prepare(bpy.context, arm6)
         np.testing.assert_allclose(job.problem.targets, first.targets)
-        assert job.problem.lines.root[90, 0, 3] == pytest.approx(0.012)
+        assert job.problem.lines.root[91, 0, 3] == pytest.approx(0.012)
         optimize.dispatch(job)
         written, _, message = optimize.finish(bpy.context, job)
         assert written, message
@@ -734,6 +778,32 @@ class TestOptimizing:
 
 class TestWhileSolving:
     """Blender stays live while a solve runs, so the rig can change before it lands."""
+
+    def test_changing_a_root_constraint_target_prevents_writing(self, arm6, builder, modules):
+        import bpy
+
+        optimize = modules("ops.optimize")
+        _job(builder, arm6, ROOMY)
+        scene = bpy.context.scene
+        root = arm6.pose.bones[builder.ROOT_BONE]
+        target = bpy.data.objects.new("Base", None)
+        scene.collection.objects.link(target)
+        root.constraints.new("COPY_LOCATION").target = target
+        for frame in (1, 91, 181):
+            target.keyframe_insert("location", frame=frame)
+        scene.frame_set(1)
+        job = optimize.prepare(bpy.context, arm6)
+        before = _keys(modules, arm6)
+        assert not optimize._root_changed(scene, arm6, job)
+        target.location.x = 0.01
+        target.keyframe_insert("location", frame=91)
+        scene.frame_set(1)
+        assert root.matrix.translation.x == pytest.approx(0.0)
+        written, kind, message = optimize.finish(bpy.context, job)
+        assert (written, kind) == (False, "WARNING")
+        assert "nothing was written" in message
+        assert _keys(modules, arm6) == before
+        assert scene.frame_current == 1
 
     @pytest.mark.parametrize("setup", ["plain", "on a workpiece", "among obstacles"])
     def test_a_robot_renamed_meanwhile_gets_its_keys(self, arm6, builder, modules, setup):

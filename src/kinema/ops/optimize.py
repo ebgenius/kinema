@@ -219,6 +219,8 @@ def prepare(context, rig) -> Job:
         )
     solver, pyroki = _model(rig)
     placement = wp.place_job(context, rig, plan)
+    if scale_error := wp.sampled_scale_problem(placement):
+        raise Refused(f"{scale_error}. Nothing was optimized")
     # Before the compile, which is the slow part: the joint limits are kept, so
     # no trajectory keeps to a line that runs a joint into one. Walked by the
     # solver aimed at the tool, as the optimizer is.
@@ -715,7 +717,7 @@ def assemble(
             correction=np.array(correction, dtype=float),
             speed_limit=_tcp_speed_limit(rig),
             measure=base[:3, :3],
-            root=np.array([roots[f][:3] for f in frames]) if roots else None,
+            root=placement.root_path if placement else None,
             zone_centre=zone_centre,
             zone_radius=zone_radius,
             zone_weight=zone_weight,
@@ -776,6 +778,18 @@ def solve_again(job: Job) -> bool:
     return True
 
 
+def _root_changed(scene, rig, job: Job) -> bool:
+    """Recheck evaluated poses, including what constraints and drivers follow."""
+    previous = job.problem.lines.root
+    if previous is None:
+        return references.root_may_move(rig)
+    frames = range(job.first, job.last + 1)
+    fresh = references.Placement(rig, (), frames, scene).root_path
+    return fresh is None or not np.allclose(
+        previous, fresh, rtol=0, atol=references.TRACK_TOLERANCE
+    )
+
+
 def finish(context, job: Job) -> tuple[bool, str, str]:
     """Key the solved job on its rig and check it.
 
@@ -789,6 +803,7 @@ def finish(context, job: Job) -> tuple[bool, str, str]:
         # A strip moved in the NLA editor meanwhile: the job no longer plays as
         # the solve, at the frames it started from, has it.
         or strips.out_of_step(rig)
+        or _root_changed(context.scene, rig, job)
     ):
         return (
             False, "WARNING",

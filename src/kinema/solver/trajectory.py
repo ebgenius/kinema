@@ -293,8 +293,8 @@ class Lines:
     #: a step of the tool is measured in, as the Motion Check measures it. The
     #: solver's frame is the rig's with Root's pose taken out.
     measure: np.ndarray = field(default_factory=lambda: np.eye(3))
-    #: (frames, 3, 4): sampled Root transforms for measuring steps between
-    #: different solver frames. None keeps the static Root path unchanged.
+    #: (frames + 2, 3, 4): Root transforms including one frame either side,
+    #: for the tool's acceleration at the ends. None for a static Root.
     root: np.ndarray | None = None
     #: (frames, 3): on the frame of a waypoint a motion blends past, the
     #: waypoint, in the solver's frame. None for no blends.
@@ -841,7 +841,10 @@ class Optimizer:
             "to_end": jnp.asarray(lines.to_end, dtype=jnp.float32),
             "pace": jnp.asarray(lines.pace, dtype=jnp.float32),
             "measure": jnp.asarray(lines.measure, dtype=jnp.float32),
-            "root": None if lines.root is None else jnp.asarray(lines.root, dtype=jnp.float32),
+            # Padding held the two outside poses. Trim the extra sample on
+            # each side to align Root and the padded joint rows.
+            "root": (None if lines.root is None
+                     else jnp.asarray(lines.root[1:-1], dtype=jnp.float32)),
             "zone_centre": jnp.asarray(lines.zone_centre, dtype=jnp.float32),
             "zone_radius": jnp.asarray(lines.zone_radius, dtype=jnp.float32),
             "zone_weight": jnp.asarray(lines.zone_weight, dtype=jnp.float32),

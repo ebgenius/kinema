@@ -23,6 +23,7 @@ those, so every visit keeps the configuration taught.
 from __future__ import annotations
 
 import hashlib
+from functools import cached_property
 from types import SimpleNamespace
 
 import bpy
@@ -730,9 +731,18 @@ class Placement:
         frames = sorted(set(int(f) for f in frames))
         sample_root = root_may_move(rig)
         self.roots: dict[int, np.ndarray] = {}
-        self.to_solver: dict[int, np.ndarray] = {}
+        self.root_path: np.ndarray | None = None
         if (self.references or sample_root) and frames:
             self._read(frames, scene or bpy.context.scene, sample_root)
+        if self.roots:
+            self.root_path = np.array([pose[:3] for pose in self.roots.values()])
+
+    @cached_property
+    def to_solver(self) -> dict[int, np.ndarray]:
+        """Invert the job poses only after checking the sampled scales."""
+        if not self.roots:
+            return {}
+        return {f: np.linalg.inv(self.roots[f]) for f in self._at}
 
     def _read(self, frames, scene, sample_root) -> None:
         from .. import handlers
@@ -741,11 +751,15 @@ class Placement:
         original, subframe = scene.frame_current, scene.frame_subframe
         try:
             with handlers.suspended():
-                for frame in frames:
+                # The tool's acceleration at either end uses one more pose,
+                # just as Motion Check does. Only Root is needed there.
+                times = [frames[0] - 1, *frames, frames[-1] + 1] if sample_root else frames
+                for frame in times:
                     scene.frame_set(frame)
                     if sample_root:
                         self.roots[frame] = manager.root_pose(self.rig)
-                        self.to_solver[frame] = np.linalg.inv(self.roots[frame])
+                        if frame < frames[0] or frame > frames[-1]:
+                            continue
                     self._at[frame] = {
                         key: in_rig(self.rig, obj) for key, obj in self.references.items()
                     }

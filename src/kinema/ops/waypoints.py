@@ -1135,6 +1135,8 @@ def keyed_job(context, rig, plan) -> tuple[Keyed | None, Outcome | None]:
     # Where every waypoint is on every frame of the job, for those taught
     # relative to an object that moves: see ops/references.py.
     placement = place_job(context, rig, plan)
+    if problem := sampled_scale_problem(placement):
+        return None, Outcome(False, "ERROR", problem)
 
     needs_ik = any(keyed_as(span, placement) == MOVE_LINEAR for span in plan)
     ik_name = ik_bone_name(rig)
@@ -1384,7 +1386,7 @@ class KINEMA_OT_generate_motion(KinemaWaypointOperator):
             ]
         # Placement samples the scene for relative poses. Defer that solve
         # until confirmed, so Cancel cannot run frame-change handlers.
-        if not playing_copy and not any(
+        if not playing_copy and not references.root_may_move(rig) and not any(
             references.reference_of(rig, w) is not None
             for span in plan for w in (span.start, span.end)
         ):
@@ -1441,7 +1443,7 @@ def generate_job(context, rig) -> Outcome:
         waypoint.pose = _flatten(references.local_pose(waypoint))
     for span in plan:
         for waypoint in (span.start, span.end):
-            if placement.roots or references.reference_of(rig, waypoint) is not None:
+            if references.reference_of(rig, waypoint) is not None:
                 # A marker dragged on its object moves the waypoint on it; the
                 # joints stay where they were taught, and each visit walks
                 # from there.
@@ -2677,7 +2679,10 @@ def check_motion(context, rig) -> Outcome:
     if job is None:
         return failed
     plan = job.spans
-    checks, samples, solved = measure_job(context, rig, plan)
+    placement = place_job(context, rig, plan)
+    if problem := sampled_scale_problem(placement):
+        return Outcome(False, "ERROR", problem)
+    checks, samples, solved = measure_job(context, rig, plan, placement)
     if checks is not None:
         # Written before anything reads the job's fingerprint: the estimates
         # of frames needed, and the check stored with it.
@@ -2742,6 +2747,25 @@ def uneven_root(rig, evaluate: bool = True) -> str | None:
         return (
             f"Root's scale is {where}: a robot keeps one size, so remove the keys "
             f"or drivers on Root's Scale"
+        )
+    return None
+
+
+def sampled_scale_problem(placement) -> str | None:
+    """Constraints and parents can resize Root without keying its own scale."""
+    if placement.root_path is None:
+        return None
+    axes = placement.root_path[:, :, :3]
+    sizes = np.linalg.svd(axes, compute_uv=False)
+    signs = np.sign(np.linalg.det(axes))
+    if (
+        sizes.min() == 0
+        or sizes.max() - sizes.min() > ROOT_SCALE_TOLERANCE * sizes.max()
+        or np.any(signs != signs[0])
+    ):
+        return (
+            "Root's evaluated scale changes or is uneven: a robot keeps one size. "
+            "Check Root's constraints and parent"
         )
     return None
 
