@@ -1,7 +1,8 @@
 # Keep takes and reuse poses
 
-A Blender **Action** holds curves, handles and modifiers. A Kinema **waypoint** holds a
-pose. A **motion** connects two waypoints over a frame interval. You can change one
+A Blender **Action** holds curves, handles and modifiers. A Kinema **waypoint** stores the
+tool pose and taught joint values without timing. A **motion** connects
+two waypoints and owns the Start and End frames. You can change one
 without automatically changing the others.
 
 ## Choose where edits go

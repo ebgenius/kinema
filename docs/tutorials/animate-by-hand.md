@@ -101,8 +101,9 @@ to inspect the actual arc. A smooth joint curve alone cannot tell you where the 
 
 ## 6. Keep your performance
 
-Save the `.blend` with the authored Action playing. For a second interpretation
-choose **Motions → Edit Copy**, try a different rhythm and switch back to compare.
+Save the `.blend` with the authored Action playing. Once **Key All** has created an active Action,
+you can use **Motions → Edit Copy** even without a generated job. In the copy,
+try a different rhythm and switch back to compare.
 A pure FK Action already plays on the joint bones. Check any external assets before
 [delivery](bake.md).
 

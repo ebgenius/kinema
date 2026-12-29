@@ -9,7 +9,9 @@ Kinema 0.7.0 searches a local copy of
 1. Download the robot descriptions you need. For a Git checkout, initialize
    the submodules for those robots. [Your first robot](../getting-started/first-robot.md)
    shows the commands for a UR5e.
-2. In **Kinema Settings → Import → Find a Robot**, choose **Set Catalog Folder…**.
+2. For an unset or empty catalog, choose **Kinema Settings → Import → Find a Robot
+   → Set Catalog Folder…**. To replace a populated catalog, open
+   **Preferences → Add-ons → Kinema → Catalog Folder** directly.
 3. In the preferences, select the folder containing `catalog.json`. Kinema also
    looks one level down for indexes. Check the entry count and any messages
    in preferences.

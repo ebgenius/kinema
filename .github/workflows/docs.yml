@@ -17,8 +17,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 # Never let two deploys race; queue them instead of cancelling, so the last
 # push is what ends up published.
@@ -53,6 +51,9 @@ jobs:
           path: site
 
   deploy:
+    permissions:
+      pages: write
+      id-token: write
     needs: build
     runs-on: ubuntu-latest
     environment:

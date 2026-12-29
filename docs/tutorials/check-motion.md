@@ -15,7 +15,8 @@ that Kinema can measure against a plan.
    where it was even if the robot moves.
 4. Open **Graph Editor** and disable **Normalize** to compare **Speed** in m/s,
    **Acceleration** in m/s² and angular speed and acceleration in radians per
-   second and radians per second squared. Joint values are recorded too. Hide
+   second and radians per second squared. Joint values are recorded too. Speed and joint curves
+   use the trace colour. Location and rotation retain Blender’s axis colours. Hide
    traces to exclude their curves. Removing a trace deletes its Empty and keys.
 
 ## Check the limits you actually have
@@ -29,8 +30,11 @@ Check the current fps before adjusting timing.
 This UR5e supplies speed limits only. If available, use **Load Joint Limits…**
 with the matching MoveIt or ros2_control `joint_limits.yaml` for acceleration
 and other limits. Check joint names. An explicit disabled limit can switch
-a check off. Jerk and effort are listed under **Not Checked**. Set **TCP Speed
-Limit** for a tool speed ceiling. Zero leaves it unset.
+a check off. Motion Check and Optimize use position,
+speed and available acceleration limits. Jerk and effort appear under
+**Not Checked**. **TCP Speed Limit** applies to Linear moves in robot
+space, excluding base movement. Joint moves can exceed that speed without
+a TCP warning. Zero leaves the limit unset.
 
 ## Read the report
 
@@ -40,6 +44,9 @@ With hand keys, [capture the intended endpoints and intervals](takes.md#reuse-se
 to check against a plan without generating. Return from take playback first.
 
 ![Motion Check results for the approach, pick and retract at 24 fps](../assets/images/kinema_motion_check.png){ .screenshot }
+
+Older saved reports can lack tool measurements. Use **Check Again** to
+refresh them.
 
 For the example, 12 cm in 20 frames at 24 fps gives **0.144 m/s** on the
 descent. The same distance in 25 frames gives about **0.115 m/s** on the
@@ -51,7 +58,7 @@ tip barely moves.
 | Missed endpoint | Check the selected waypoint, its marker, **Relative To**, tool offset and Root pose at that frame. |
 | Line deviation or reversal | Inspect the target and joint limits between endpoints. Match the location curves’ timing or teach a reachable intermediate pose. |
 | Speed or acceleration exceeded | Give the move more frames. Smooth an abrupt tangent or add time around a direction change. Check neighbouring moves too. |
-| A joint hits a stop or flips | Try another configuration or move away from full extension. Use a Joint move for a deliberate configuration change. |
+| A joint hits a stop or flips | Try another configuration or move away from full extension. For a deliberate configuration change during travel use Joint. For a hold on a moving reference, adjust the reference motion or waypoint instead. |
 | Old results | Recheck after changes to an object driven by a constraint or driver, even if the panel still shows the previous result. |
 
 ## Check clearance

@@ -2,7 +2,9 @@
 
 The example uses a **Universal Robots UR5e**. It has six actuated joints.
 Start in an empty scene. Use Git for the catalog steps, or
-[import your own description](../tutorials/import-your-own.md) and continue at step 4.
+[import a local UR5e description](../tutorials/import-your-own.md) and continue
+at step 4. For a different model, use [the general FK exercise](../tutorials/pose-fk.md)
+with your own joint ranges instead of the six angles below.
 
 ## 1. Open the Kinema tab
 
@@ -23,14 +25,15 @@ cd kinema_catalog
 git -c url."https://github.com/".insteadOf=git@github.com: submodule update --init -- src/Universal_Robots_ROS2_Description
 ```
 
-In Blender, click **Set Catalog Folder…** and select the `kinema_catalog` folder
+For an unset or empty catalog, click **Set Catalog Folder…** and select the `kinema_catalog` folder
 containing `catalog.json`. See [Robot catalog](../reference/catalog.md) for
 other ways to set up the folder.
 
 ![A configured catalog and the import options for a new robot](../assets/images/kinema_import_options.png){ .screenshot }
 
-The count depends on your local catalog. If the folder is already configured,
-use **Search Catalog…** directly. Leave **Import Meshes**, **Enforce Joint
+The count depends on your local catalog. If the existing folder already contains
+the UR5e files, use **Search Catalog…** directly. Otherwise change
+**Preferences → Add-ons → Kinema → Catalog Folder** to the new clone. Leave **Import Meshes**, **Enforce Joint
 Limits** and **Create Tool Bone** enabled for this exercise.
 
 ## 3. Import it

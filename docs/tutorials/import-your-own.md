@@ -16,9 +16,9 @@ each one is.
 | `.xml` | Usually MJCF (MuJoCo); occasionally URDF |
 
 !!! info "`.xml` is ambiguous, so Kinema looks inside"
-    MJCF and URDF both commonly use `.xml`, so the extension decides nothing. Kinema reads
-    the opening bytes of the file and picks the right reader. You do not have to tell it
-    which you have.
+    MJCF and URDF both commonly use `.xml`, so the extension decides nothing. Kinema
+    looks for `<mujoco` in the first 4096 bytes. Shorten a long introductory
+    comment if Kinema opens an MJCF file as URDF.
 
 ## Import it
 
@@ -119,21 +119,21 @@ would be a poor trade.
 ### Packages a xacro reaches for
 
 A xacro refers to other packages by name: a KUKA arm pulls its materials from a sibling
-`kuka_resources`. Kinema indexes the repository containing the file you picked, which covers
-the usual case of one checkout holding everything.
-
-When the pieces live in separate clones side by side, add the directory above them to
-[Package Search Paths](../reference/preferences.md#package-search-paths).
+`kuka_resources`. Automatic lookup can stop at the nearest package and search
+its parent. For `repo/vendor/robot/` with dependencies in `repo/shared/`,
+add `repo/` to [Package Search Paths](../reference/preferences.md#package-search-paths).
 
 ## MJCF files
 
 MuJoCo's format. Kinema reads the kinematic subset it needs: bodies, joints, limits and
-visual geometry.
+visual geometry and grouped collision geometry. Enable **Import Collision
+Meshes** to bring the latter into Blender.
 
 Two things to know:
 
 - MJCF robots often ship OBJ meshes without their companion `.mtl` files. Blender's OBJ
-  importer prints errors about this. They are harmless — MJCF carries its own colours.
+  importer prints errors about this. Check the resulting colours. Inline
+  geom `rgba` is supported, but named MJCF material references are ignored.
 - The solver reads URDF internally, so an MJCF rig is bridged by writing the parsed
   structure back out as a minimal URDF. This works, and is one more moving part; if an
   MJCF rig behaves oddly where a URDF one does not, that bridge is the first place to

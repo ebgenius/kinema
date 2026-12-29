@@ -16,8 +16,9 @@ than the exact route of the tool.
    lift the shoulder, bend the elbow and adjust the wrist last. Orbit to check
    the bend in depth.
 4. Type a precise value or drag a slider. Rotations use Blender’s angle display.
-   A slide uses distance. The pin holds a joint for the IK solver. It does
-   not insert a key. A mimic joint follows its source through a driver.
+   A slide uses distance. The pin holds a joint for the IK solver. You can
+   key the pin state separately. Toggling it does not key the joint value.
+   A mimic joint follows its source through a driver.
 
 ![UR5e joint values and keying controls](../assets/images/kinema_joints_sliders.png){ .screenshot }
 

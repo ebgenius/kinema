@@ -17,8 +17,9 @@ A URDF carries:
 - Mass and inertia (Kinema ignores these; they matter for simulation, not animation)
 - Collision geometry, usually a crude stand-in for the visual mesh
 
-It does **not** carry materials in any useful sense, animation, or a scene. It is a
-description of a machine, not a shot.
+URDF can also define named materials and simple visual colours.
+Kinema applies these colours when an imported mesh lacks a material.
+Build your animation and scene in Blender.
 
 ### The `package://` problem
 
@@ -28,13 +29,9 @@ URDF files refer to meshes with paths like:
 <mesh filename="package://ur_description/meshes/ur5e/forearm.dae"/>
 ```
 
-That `package://` prefix assumes a ROS workspace on the machine that reads it. You do not
-have one, and the path is meaningless outside it.
-
-Kinema resolves these by searching the description file's own directory tree for the named
-file. This handles the overwhelming majority of real robot packages with no configuration
-— but it does mean you need the **whole package**, not just the `.urdf`. A lone
-description file with no `meshes/` folder gives you a correct, invisible robot.
+Keep the complete ROS package, including meshes and `package.xml`.
+Kinema’s automatic search may cover only the package’s parent directory.
+For dependencies outside it, add [Package Search Paths](../reference/preferences.md#package-search-paths).
 
 ## xacro
 
@@ -56,22 +53,25 @@ distribution format for robot-learning research — a lot of recent robots appea
 first and URDF never.
 
 MJCF is richer than URDF about physics: contacts, actuators, tendons, sensors. Kinema
-reads only the kinematic subset it needs — bodies, joints, limits, and visual geometry —
+reads only the kinematic subset it needs — bodies, joints, limits, visual geometry and grouped collision geometry —
 and ignores the rest.
+
+Use **Import Collision Meshes** to include the grouped collision geometry.
 
 Two practical notes:
 
 - MJCF robots frequently ship OBJ meshes without their `.mtl` companion files, and
-  Blender's OBJ importer prints errors about the missing files. These are harmless: MJCF
-  specifies its own colours.
+  Blender's OBJ importer prints errors about the missing files. Check the colours. Kinema applies inline geom
+  `rgba` but does not resolve named MJCF material references. You may need
+  to restore the material in Blender.
 - The IK solver reads URDF internally, so an MJCF rig is bridged by writing the parsed
   structure back out as a minimal URDF. It works, and it is one more moving part.
 
 ## `.xml` is ambiguous
 
 Both URDF and MJCF commonly use the `.xml` extension, so the extension tells you nothing.
-Kinema reads the opening bytes of the file and dispatches to the right reader. You never
-have to declare which you have.
+Kinema looks for `<mujoco` within the first 4096 bytes. A long header
+comment can hide that marker. Shorten the comment in a working copy.
 
 ## What Kinema does not read
 

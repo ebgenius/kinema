@@ -66,43 +66,21 @@ compilations, so the next use may require another compile.
 
 *Default: empty.*
 
-Extra directories to look for ROS packages in, searched in addition to the repository
-holding the file you are importing.
+Kinema searches near the description. Walking upward, a checkout marker
+selects that directory, while a package selects its parent. The first
+matching boundary wins. A package under `repo/vendor/robot/` can therefore
+miss a sibling tree such as `repo/shared/`. Add `repo/` with **+** and retry.
 
-A xacro reaches other packages by name. A KUKA arm pulls its materials from a sibling
-`kuka_resources`; a cell description pulls the robot from wherever that vendor's repository
-was cloned. When everything lives in one checkout Kinema finds it without help, because it
-indexes the repository around the file you picked.
-
-Add a path here when it does not — typically a workspace laid out as several checkouts side
-by side, where the robot and the cell that uses it are separate clones:
-
-```text
-~/ros_ws/src/
-├── my_cell_description/        ← the file you import
-├── kuka_robot_descriptions/    ← referenced by name
-└── kuka_resources/             ← referenced by name
-```
-
-Point one entry at `~/ros_ws/src` and all three are found.
-
-Kinema identifies a package by the name it **declares** in its `package.xml`, not by the
-name of the folder it sits in. Those differ more often than you would expect — GitHub's
-`Universal_Robots_ROS2_Description` declares itself `ur_description` — and a description
-referring to it by the declared name is correct.
-
-!!! info "Bounded on purpose"
-    Kinema does not search your whole drive. Without a search path it looks only inside the
-    checkout containing the file you imported, which keeps a mis-typed package name from
-    turning into a filesystem crawl.
-
-See [A robot will not import at all](../troubleshooting.md#a-robot-will-not-import-at-all).
+Kinema indexes the name declared in `package.xml` and accepts the folder
+name as a fallback. For example, `Universal_Robots_ROS2_Description`
+declares `ur_description`. Prefer the declared name in package URLs.
 
 ## Debug Logging
 
 *Default: off.*
 
-Prints solver diagnostics to the system console.
+Enable this before the first solve. If PyRoki is already loaded, click
+**Re-check** after changing the setting to refresh console logging.
 
 Normally the solver's internal logging is silenced, because it emits several lines on
 every single solve — which, with live IK running, is several lines per frame.
@@ -115,7 +93,7 @@ Turn this on when investigating a problem or filing a bug, and open the console 
 ## Dependency report
 
 The preferences also list every component Kinema depends on and whether it loaded, with a
-version number or the import error.
+version where available, a description for other successful rows or the import error.
 
 This is the detailed version of the [Solver panel](sidebar.md#solver) status, and it is the
 right thing to screenshot when reporting a problem. Use **Re-check** to refresh the list. Include the failing row and

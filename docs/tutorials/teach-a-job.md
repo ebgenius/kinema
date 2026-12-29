@@ -101,7 +101,9 @@ Keep adjacent moves connected by matching their shared frame.
 
 To round a corner, set **Blend** on the motion arriving there and run
 **Optimize Motion**. To meet a waypoint at rest, choose **Stop** instead,
-regenerate, and optimize.
+regenerate, and optimize. On a Linear arrival, generation flattens the joint
+keys but the tool can still travel through the waypoint. **Optimize Motion**
+brings the tool to rest.
 
 You can leave the generated keys as they are or [edit a copy](takes.md)
 for a final performance pass. Regenerating uses the plan. It can replace
@@ -169,8 +171,9 @@ Animate **Root** location and rotation if the robot travels during the
 job. Regenerate after editing those keys. Add an IK target for a hold
 while Root moves. Keep Root scale constant and uniform throughout the
 job, including parent transforms and curve handles. If generation reports
-a scale error, inspect the evaluated scale on the reported frame and
-remove non-uniform or changing scale before trying again.
+a scale error, inspect Root’s keys, constraints
+and parent transforms throughout the job and one frame either side. Remove
+non-uniform or changing evaluated scale before trying again.
 
 ## 9. Hand it off
 

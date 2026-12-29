@@ -1,9 +1,14 @@
 # Maintaining the Kinema guide
 
-Work from `github-page` with Python 3.12+ and uv. Preview the current guide
-with `uv run --group docs mkdocs serve`. Check links with
-`uv run --group docs mkdocs build --strict`. The version menu is added only
-by the full build.
+Use Python 3.12+ with uv. These isolated commands work on both the Pages
+branch and a release-based review checkout without installing the extension.
+
+```sh
+uv run --no-project --with mkdocs-material==9.7.7 mkdocs serve
+uv run --no-project --with mkdocs-material==9.7.7 mkdocs build --strict
+```
+
+Stop the preview with Ctrl+C before building. The full build adds the version menu.
 
 ## Build the Pages artifact
 
@@ -11,15 +16,13 @@ Use a full clone with release tags and Pages history. From the repository root r
 
 ```sh
 git fetch origin github-page --tags
-uv run --group docs python .github/scripts/build_docs.py
-uv run --group docs python -m http.server 8000 --directory site
+uv run --no-project --with mkdocs-material==9.7.7 python .github/scripts/build_docs.py
+uv run --no-project python -m http.server 8000 --directory site
 ```
 
 Open [the local site](http://127.0.0.1:8000/) and try **Change version**
 from a nested tutorial. It preserves the page if it exists and falls back
-to the selected guide’s home otherwise. For a review checkout based on the
-extension branch, replace `uv run --group docs` with
-`uv run --no-project --with mkdocs-material==9.7.7`.
+to the selected guide’s home otherwise. The Pages workflow uses the locked `docs` dependency group on `github-page`.
 
 ## Publish the next version
 

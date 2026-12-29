@@ -7,7 +7,8 @@ Robotics has its own words for things you already understand. Here they are, tra
 A robot is described as a chain of **links** connected by **joints**.
 
 - A **link** is a rigid piece of the machine — a forearm, a base, a gripper finger. It
-  never bends or changes shape. In Blender terms, a link is a mesh.
+  never bends or changes shape. A link can have several visual and collision mesh objects,
+  or no geometry at all.
 - A **joint** is the connection between two links, and the thing that moves. In Blender
   terms, a joint is a bone.
 
@@ -23,11 +24,10 @@ opposite of the intuition most people arrive with:
 
 ## Degrees of freedom
 
-A **degree of freedom** (DoF) is one independent way the robot can move. Kinema shows this
-count in the main panel: a UR5e reads **6 DoF**.
-
-For nearly every robot you will meet, DoF is simply the number of movable joints. Six
-joints, six DoF, six sliders in the [Joints (FK)](../tutorials/pose-fk.md) panel.
+A **degree of freedom** (DoF) is one independent way the robot can move. **Robot Settings**
+shows the joint count, for example **6 joints** on a UR5e. Its six independent
+axes have six sliders in [Joints (FK)](../tutorials/pose-fk.md). A coupled
+mimic joint does not add another independent control.
 
 Six is not an arbitrary number. It takes exactly six to place a tool at an arbitrary
 position *and* an arbitrary orientation in space — three for position (X, Y, Z), three for
@@ -65,18 +65,13 @@ can still flag the follower’s own limits.
 
 ## One bone, one axis
 
-Every joint bone in a Kinema rig rotates on exactly one axis: the bone's local Y is
-aligned to the real joint axis from the robot's description file.
+Kinema aligns local Y with the moving joint’s axis. Revolute and continuous
+joints rotate about local Y and show an angle. Prismatic joints translate
+along local Y and show a distance.
 
-This is a deliberate constraint and it is what makes the rig usable:
-
-- One slider per joint means something — it is *the* angle of that joint
-- The limits are real limits, not approximations of a 3-axis rotation
-- The rig cannot be posed into a shape the real machine cannot achieve
-- The values you read off correspond to numbers a robot engineer would recognise
-
-The cost is that you cannot freely rotate a joint bone on its other two axes. That is not
-a limitation of the rig — it is a fact about the robot.
+With **Enforce Joint Limits** enabled, the rig constrains bounded joints to
+their imported ranges. Disabled or missing limits can allow travel beyond
+the machine’s range. Even within those ranges, links can collide.
 
 ## Multi-turn joints
 
@@ -140,5 +135,5 @@ any other object channel.
 
 !!! tip "A moved link mesh can be put back"
     The robot's own meshes are locked, precisely because a stray drag would otherwise be
-    unrecoverable. If one does end up adrift, **Reset Meshes** in the Joints panel returns
+    unrecoverable. If one does end up adrift, **Robot Settings → Reset Meshes** returns
     them; attachments are left alone.
