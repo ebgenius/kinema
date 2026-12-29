@@ -90,9 +90,9 @@ few poses, name them, and say how the arm gets from one to the next.
 Open the **Waypoints** panel. Pose the robot, press **Record**, and name the row `home`.
 Move the playhead to a later frame, pose the robot somewhere else, and press
 **Record** again. Recording on a later frame lets Kinema create a **Joint**
-motion automatically. The waypoint stores the pose. In **Motions**, the new
-move's **Start** and **End** frames set the timing. Choose **Linear** if the
-tool needs to travel in a straight line.
+motion automatically. The waypoint stores the pose. In **Motions**, select
+the new motion. Its **Start** and **End** frames set the timing. Set **Move**
+to **Linear** if the tool needs to travel in a straight line.
 
 Press **Generate Motion** and scrub the timeline. Check the report under
 **Motions**. If a joint exceeds its speed limit, give the move more frames
