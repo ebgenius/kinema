@@ -82,11 +82,8 @@ class RigSolver:
     def pyroki(self, rig, build: bool = True) -> pyroki_backend.PyrokiSolver | None:
         """Fetch the PyRoki solver from the cache, building it on a miss.
 
-        Looked up every time rather than held on the instance, so the cache is
-        the only strong owner of a compiled kernel and its size limit actually
-        bounds memory. The lookup is a dict hit; the rebuild it risks is the
-        price of that bound, and with a limit of four it does not come up for
-        the case this cache exists for.
+        Looked up every time so the cache bounds the number of robot models
+        retained by the manager. Their compiled functions are shared.
 
         ``build=False`` takes a cached solver but never builds one: a build is a
         JAX compile, and a deferred rig's live solves must not pay it.
@@ -405,7 +402,7 @@ _pyroki_cache: OrderedDict[
     tuple[int | str, str], tuple[pyroki_backend.PyrokiSolver, np.ndarray, tuple]
 ] = OrderedDict()
 
-#: How many compiled solvers to keep, least-recently-used evicted first.
+#: How many robot models and their solvers to keep, least-recently-used evicted first.
 #:
 #: Small on purpose. Each entry pins a robot and its solver, and nothing else
 #: would ever drop them: deleting a rig leaves entries behind that no longer
@@ -415,7 +412,7 @@ _pyroki_cache: OrderedDict[
 #:
 #: The compiled kernels themselves are not bounded here: every solver shares
 #: them (``pyroki_backend._kernels``), and JAX keeps a trace for each robot
-#: *structure* they have solved for, until :func:`invalidate` drops them all.
+#: *structure* they have solved for. Dropping a model leaves those traces alone.
 #: Before they were shared, JAX kept a trace for every rig built, evicted from
 #: here or not.
 _PYROKI_CACHE_LIMIT = 4
@@ -896,29 +893,26 @@ def forget_chain(rig) -> None:
     _cache.pop(rig_identity(rig), None)
 
 
-def invalidate(rig=None) -> None:
-    """Drop cached solvers, ``rig``'s or all of them -- after a rig rebuild, or on unregister.
+def invalidate(rig=None, *, keep_shared: bool = False) -> None:
+    """Drop one rig's state after a rebuild, or every rig's state on file load.
 
-    The rig's PyRoki solvers go too. They are expensive to rebuild, but the
-    reasons to invalidate -- the bones changed underneath us -- are exactly the
-    reasons a solver for the old bones must not be reused.
+    Loading a file passes ``keep_shared=True``. The new file supplies its own
+    robot, joint limits and goals to the same functions. Recreating those
+    functions would cause JAX to compile another copy for every file.
 
-    The kernels every solver and optimizer share stay unless ``rig`` is
-    None: a new file, or unregistering. They are safe to keep across a rebuild
-    because they hold nothing of any rig's -- the robot, its bones and limits
-    are arguments to them, never values they close over -- and JAX traces them
-    again for a robot of another structure.
+    With no arguments, also release Kinema's shared functions on unregister.
+    This leaves JAX's process-wide caches and the on-disk cache alone.
     """
     from . import trajectory
 
-    # Drop the per-rig optimizer while keeping shared kernels on a rig reset.
     identity = None if rig is None else rig_identity(rig)
-    trajectory.forget(identity)
+    trajectory.forget(identity, keep_shared=keep_shared)
     if identity is None:
         _cache.clear()
         _pyroki_cache.clear()
         _deferred.clear()
-        pyroki_backend.forget()
+        if not keep_shared:
+            pyroki_backend.forget()
     else:
         _cache.pop(identity, None)
         for key in [key for key in _pyroki_cache if key[0] == identity]:

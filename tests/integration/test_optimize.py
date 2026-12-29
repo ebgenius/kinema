@@ -572,6 +572,50 @@ class TestOptimizing:
         assert next(iter(trajectory._optimizers.values())) is optimizer
         assert solve._cache_size() == compiled
 
+    def test_reopening_and_retiming_reuse_compiled_programs(self, arm6, modules, tmp_path):
+        import bpy
+
+        api = modules("api")
+        optimize = modules("ops.optimize")
+        trajectory = modules("solver.trajectory")
+        api.add_waypoint(arm6, "a", HOME)
+        api.add_waypoint(arm6, "b", HOME + OFFSETS[1])
+        api.add_motion(arm6, "a", "b", 1, 21)
+        assert api.generate(arm6).done
+        path = str(tmp_path / "short.blend")
+        name = arm6.name
+        assert "FINISHED" in bpy.ops.wm.save_as_mainfile(filepath=path, copy=True)
+
+        first = optimize.prepare(bpy.context, arm6)
+        optimize.dispatch(first)
+        first.pending.result()
+        solve = first.optimizer._kernel()[0]
+        compiled = solve._cache_size()
+        assert compiled >= 1
+        assert "FINISHED" in bpy.ops.wm.open_mainfile(filepath=path, load_ui=False)
+        assert not trajectory._optimizers
+        rig = bpy.data.objects[name]
+        same = optimize.prepare(bpy.context, rig)
+        assert same.optimizer is not first.optimizer
+        assert same.optimizer.ready(same.robot)
+        assert same.optimizer._kernel()[0] is solve
+        optimize.dispatch(same)
+        same.pending.result()
+        assert solve._cache_size() == compiled
+
+        rig.kinema_motions[0].frame_end = 41
+        assert api.generate(rig).done
+        longer = optimize.prepare(bpy.context, rig)
+        assert longer.optimizer.size != same.optimizer.size
+        optimize.dispatch(longer)
+        longer.pending.result()
+        assert longer.optimizer.ready(longer.robot)
+        compiled = solve._cache_size()
+        assert same.optimizer.ready(same.robot)
+        optimize.dispatch(same)
+        same.pending.result()
+        assert solve._cache_size() == compiled
+
     def test_a_second_rig_compiles_nothing(self, arm6, builder, modules, fixture_dir):
         """A rig of the same robot -- or the same rig built again -- solves on the
         kernel already traced: one kernel for every optimizer, not one each."""
@@ -725,7 +769,8 @@ class TestWhileSolving:
         written, _, message = optimize.finish(bpy.context, job)
         assert written, message
 
-    def test_an_unexpected_error_ends_the_solve(self, arm6, builder, modules, monkeypatch):
+    @pytest.mark.parametrize("stage", ["dispatch", "poll"])
+    def test_an_unexpected_error_ends_the_solve(self, arm6, builder, modules, monkeypatch, stage):
         """Not only a refusal: anything left running keeps the rig marked as optimizing."""
         import bpy
 
@@ -739,12 +784,64 @@ class TestWhileSolving:
         def broken(job):
             raise ValueError("a shape JAX didn't expect")
 
-        monkeypatch.setattr(optimize, "dispatch", broken)
+        if stage == "dispatch":
+            monkeypatch.setattr(optimize, "dispatch", broken)
+        else:
+            running._job.pending = type("Pending", (), {"ready": broken})()
         timer = type("Event", (), {"type": "TIMER", "value": "NOTHING"})()
         operator = optimize.KINEMA_OT_optimize_motion
         assert operator.modal(running, bpy.context, timer) == {"CANCELLED"}
         assert not optimize.optimizing(arm6)
+        assert running._job is None
         assert reports == [({"ERROR"}, "Optimize Motion failed: a shape JAX didn't expect")]
+
+    def test_failed_modal_start_releases_the_job_and_timer(
+        self, arm6, builder, modules, monkeypatch
+    ):
+        from types import SimpleNamespace
+
+        import bpy
+
+        optimize = modules("ops.optimize")
+        _job(builder, arm6, ROOMY)
+        job = optimize.prepare(bpy.context, arm6)
+        monkeypatch.setattr(optimize, "active_rig", lambda context: arm6)
+        monkeypatch.setattr(optimize, "prepare", lambda context, rig: job)
+        monkeypatch.setattr(optimize, "_running", set())
+        removed = []
+
+        def fail(operator):
+            raise RuntimeError("no window")
+
+        manager = SimpleNamespace(
+            windows=[],
+            event_timer_add=lambda period, window: "timer",
+            event_timer_remove=removed.append,
+            modal_handler_add=fail,
+        )
+        reports = []
+        running = _operator(optimize, None, reports)
+        context = SimpleNamespace(window_manager=manager, window=None)
+        operator = optimize.KINEMA_OT_optimize_motion
+        assert operator.invoke(running, context, None) == {"CANCELLED"}
+        assert removed == ["timer"]
+        assert running._job is None
+        assert not optimize.optimizing(arm6)
+        assert reports == [({"ERROR"}, "Optimize Motion failed: no window")]
+
+    def test_cancel_releases_the_job(self, arm6, builder, modules, monkeypatch):
+        import weakref
+
+        import bpy
+
+        optimize = modules("ops.optimize")
+        _job(builder, arm6, ROOMY)
+        running = _operator(optimize, optimize.prepare(bpy.context, arm6), [])
+        ref = weakref.ref(running._job)
+        monkeypatch.setattr(optimize, "_running", {arm6.session_uid})
+        optimize.KINEMA_OT_optimize_motion.cancel(running, bpy.context)
+        assert not optimize.optimizing(arm6)
+        assert ref() is None
 
     def test_an_unexpected_error_from_a_script_is_reported(
         self, arm6, builder, modules, monkeypatch
@@ -800,17 +897,18 @@ class TestWhileSolving:
 def _operator(optimize, job, reports):
     """A stand-in for the running operator: Blender makes the real one only in a window."""
     operator = optimize.KINEMA_OT_optimize_motion
-    return type(
+    running = type(
         "Running",
         (),
         {
-            "_job": job,
             "_timer": None,
             "_end": operator._end,
             "_finish": operator._finish,
             "report": lambda self, kind, message: reports.append((kind, message)),
         },
     )()
+    running._job = job
+    return running
 
 
 class TestRefusing:
@@ -1432,6 +1530,7 @@ class TestKeepingClear:
         running._job.pending.result()
         assert operator.modal(running, bpy.context, timer) == {"FINISHED"}
         assert not optimize.optimizing(arm6)
+        assert running._job is None
         kind, message = reports[-1]
         assert "solved again, asking less of what couldn't get clear" in message, message
 
