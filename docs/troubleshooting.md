@@ -312,6 +312,11 @@ the directory containing `catalog.json`. Check the entry count in preferences.
 If a Git checkout lists a robot but the import fails, initialize its submodule
 and check that the robot description and meshes exist on disk.
 
+GitHub source ZIPs omit submodule contents. For an archive with missing
+files, follow the [UR5e checkout example](getting-started/first-robot.md)
+or download the robot description and meshes together and use
+**Import URDF File…**. Preserve the paths from the description to its meshes.
+
 See [Robot catalog](reference/catalog.md#what-you-get).
 
 ## The baked animation looks wrong

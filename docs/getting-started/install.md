@@ -67,9 +67,8 @@ tab down the right-hand edge.
 Expand **Kinema Settings → Solver**. Before your first solve, you may see
 **PyRoki loads on first use**. After solving a target, look for **PyRoki ready**.
 
-If it says **PyRoki unavailable** with an error underneath, the add-on still works — it
-falls back to a simpler solver — but you are missing the good one. That usually means a
-platform mismatch in the download. See
+If you see **PyRoki unavailable** and **Using NumPy fallback**, check the
+error message and the platform in the ZIP filename. See
 [Solver unavailable](../troubleshooting.md#solver-unavailable).
 
 !!! tip "The first solve pauses. Once."

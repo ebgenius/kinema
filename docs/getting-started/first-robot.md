@@ -41,8 +41,9 @@ supplies the UR5e arguments and builds the rig.
 
 In **Robot Settings**, check that the imported arm has six joints.
 In **Pose Mode**, open **Object Data → Bone Collections**. Under **Kinema**,
-the **FK** collection contains the joint controls and **Tool** contains the
-flange and tool marker. **IK** and **Mechanism** start hidden.
+the **FK** collection contains the joint controls. New 0.7.0 rigs put the
+flange and tool marker in **Tool**. Older rigs may show **TCP** instead.
+**IK** and **Mechanism** start hidden.
 
 Back in the sidebar, the **Bones** panel lists the same bones as rows. That is where you
 point IK at a particular bone, and where you bolt a tool or a cable harness onto a link —
@@ -88,9 +89,10 @@ few poses, name them, and say how the arm gets from one to the next.
 
 Open the **Waypoints** panel. Pose the robot, press **Record**, and name the row `home`.
 Move the playhead to a later frame, pose the robot somewhere else, and press
-**Record** again. In **Motions**, a new **Joint** motion connects the two poses.
-Choose **Linear** if the tool needs to travel in a straight line. The motion's
-**Start** and **End** frames control the timing.
+**Record** again. Recording on a later frame lets Kinema create a **Joint**
+motion automatically. The waypoint stores the pose. In **Motions**, the new
+move's **Start** and **End** frames set the timing. Choose **Linear** if the
+tool needs to travel in a straight line.
 
 Press **Generate Motion** and scrub the timeline. Check the report under
 **Motions**. If a joint exceeds its speed limit, give the move more frames

@@ -11,8 +11,15 @@ Kinema 0.7.0 searches a local copy of
    shows the commands for a UR5e.
 2. In **Kinema Settings → Import → Find a Robot**, choose **Set Catalog Folder…**.
 3. In the preferences, select the folder containing `catalog.json`. Kinema also
-   looks one level down for indexes when several catalog archives are unpacked
-   side by side. Check the entry count and any messages in preferences.
+   looks one level down for indexes. Check the entry count and any messages
+   in preferences.
+
+!!! warning "A source ZIP can list robots without their files"
+    GitHub's **Download ZIP** includes the index but omits Git submodule
+    contents. Use a Git checkout with the submodule initialized, or download
+    the robot description and meshes separately and open the local description
+    with **Import URDF File…**. Some unpacked family archives also have paths
+    that do not match the index. See [#239](https://github.com/ebgenius/kinema/issues/239).
 
 ## What you get
 
@@ -27,8 +34,8 @@ Keep the directory structure intact so package paths resolve.
 
 ## When your robot is not listed
 
-Check that the folder contains a schema version 2 index. Preferences lists
-problems with individual entries. You can also
+Kinema 0.7.0 reads `catalog.json` with `"schema_version": 2`. Check the
+preferences for problems with individual entries. You can also
 [import your own description](../tutorials/import-your-own.md).
 
 ## Known exceptions
