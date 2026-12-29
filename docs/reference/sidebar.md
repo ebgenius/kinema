@@ -212,37 +212,20 @@ here instead. See [dressing a rig](../concepts/links-and-joints.md#attaching-thi
 
 ## Waypoints
 
-Where you say what the robot should *do*. Teach it a set of poses, put each on the timeline,
-and generate the motion between them.
+**Record** stores the tool pose and the joints that reached it. **Go To**
+restores a pose, and **Update** records the current pose over the selected
+waypoint. Set **Relative To** to attach the waypoint to an object.
 
-![Screenshot: the Waypoints panel with four rows taught, and the markers visible in the viewport.](../assets/images/kinema_waypoints.png){ .screenshot }
+Drag a waypoint's Empty and regenerate to redirect every motion that uses
+it, including joint moves. See [what happens to a waypoint you drag](../tutorials/teach-a-job.md#what-happens-to-a-waypoint-you-drag)
+for how Kinema handles the joints on fixed and moving bases.
 
-| Control | What it does |
-|---|---|
-| **Record** | Store the robot's current pose as a waypoint on the current frame |
-| **Update** | Re-record the highlighted waypoint from the robot's current pose |
-| **✕** | Delete the highlighted waypoint and its marker |
-| **Generate Motion** | Key the robot through its waypoints in frame order |
+## Motions
 
-Each row in the list is one waypoint:
-
-| Part of the row | What it does |
-|---|---|
-| **Name** | Yours to set — `home`, `approach`, `pick`, `drop` |
-| **Move** | How the robot *arrives* here: **Joint** or **Linear** |
-| **Frame** | When it should be there. This is the ordering |
-| **▶** | Jump to that frame and restore the exact configuration it was taught in |
-
-A waypoint stores the tool pose **and** the joint values it was taught with. Both, because a
-pose on its own does not say which way the elbow was bent — a six-axis arm can reach the
-same tool pose up to eight different ways. **▶** restores the configuration you taught
-rather than re-solving and picking a different one.
-
-Each waypoint also gets an Empty in the viewport, so you can snap it to a vertex on the part
-being worked. The Empty is the waypoint: drag it, and the next Generate Motion re-aims every
-move to and from it, joint moves included. It also works out the waypoint's joints at the
-new place, from the configuration you taught, and keeps those in place of the taught
-joints. See [Teach a job](../tutorials/teach-a-job.md#what-happens-to-a-waypoint-you-drag).
+A motion connects two waypoints. **From** and **To** select the poses.
+**Start** and **End** set the timing. Recording another waypoint on a later
+frame creates a joint motion automatically. Use **Add** to connect existing
+waypoints, for example to return to the first pose.
 
 ### Joint or Linear
 
@@ -265,11 +248,9 @@ plain joint curves that render with Kinema uninstalled.
 Regenerating replaces the previous motion rather than layering on it, and only over the
 frames the job actually covers: animation you keyed outside that range survives.
 
-The **frame** field is where a retime sticks. The keys Generate Motion writes are its
-output, so dragging those in the dope sheet retimes the animation until the next
-regeneration writes the stored frames again.
-
-See [Teach a robot a job](../tutorials/teach-a-job.md).
+To keep a timing change, update the motion's **Start** and **End** frames
+and regenerate. **Optimize Motion** can smooth the job and apply a **Blend**
+radius. Review the Motion Check results below the controls.
 
 ## External Axes
 
