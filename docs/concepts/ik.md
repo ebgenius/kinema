@@ -67,7 +67,9 @@ one.
 
 ## Joint limits
 
-Every revolute joint has a range. Kinema applies these on import — the
+A limited joint has a finite range. Continuous and other unbounded joints
+can turn beyond a single revolution. With **Enforce Joint Limits** enabled,
+Kinema applies the supplied bounds on import. The
 [FK sliders](../tutorials/pose-fk.md) stop where the machine stops, and IK will not solve
 through a limit.
 

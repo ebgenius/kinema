@@ -35,6 +35,12 @@ Open **Motions → Bake to Keyframes**. Blender opens **Bake IK to Keyframes**.
 | **Disable Live IK** | Leave enabled to review the baked motion without the live solver overriding it. |
 | **Clear Existing Keys** | Leave enabled to clear existing joint keys in the range before writing. Retaining them can mix two versions of the gesture. |
 
+!!! warning "Partial bake with an unkeyed Live IK switch"
+    **Disable Live IK** turns an unkeyed switch off across the whole shot.
+    Target animation outside the baked interval can stop driving the arm.
+    Bake the full shot for delivery or key the Live IK switch before a
+    partial bake and verify both sides of the interval.
+
 Confirm with **OK** and let the operation finish. Inspect Blender’s report.
 If it flags unreachable frames, go back to the source file, correct the target
 or configuration and bake again.
@@ -46,7 +52,9 @@ or configuration and bake again.
 - **NLA job** — the bake appears above the job on a **Kinema Baked** track.
   A new strip needs at least two frames. Older bakes can still play outside
   a partial bake. Mute the baked tracks to inspect the live job again.
-  Regenerating an NLA job mutes overlapping bakes.
+  Regenerating an NLA job mutes each overlapping baked strip in full,
+  including frames beyond the new job. Rebuild the bake before delivery.
+  Unmute an older strip only if you intend to restore its old poses.
 - **Your own strip in Tweak Mode** — the tweaked Action receives the keys.
   Finish tweaking first if that is not your intended destination.
 

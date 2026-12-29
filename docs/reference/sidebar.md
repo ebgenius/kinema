@@ -30,9 +30,12 @@ Customize shortcuts in [Preferences](preferences.md#quick-bar).
 Use the sliders to [pose the arm](../tutorials/pose-fk.md). The pin holds a
 joint for IK. A mimic joint follows its source through a driver. **Rest Pose**
 resets the current pose. **Key All** writes joint keys at the current frame to
-the displayed Action or slot. Check Live IK if those keys do not appear to play.
+the displayed Action or slot. Turn Live IK off for FK playback. For target-driven motion, key the IK
+control’s transform instead.
 
-- **Teach Waypoint…** saves the pose with optional keys and a connecting move.
+- **Teach Waypoint…** can key all joints and add a connecting move.
+  Its **Update** option requires one unambiguous waypoint at the current
+  frame’s motion endpoints.
 - **Waypoints from Selected Keys…** [samples whole poses](../tutorials/takes.md#reuse-selected-poses)
   from selected FK frames. It leaves the original handles in the source Action.
 
@@ -61,8 +64,9 @@ Turn the ring or edit **Swivel**. Pin a rail if it should stay still.
 ## Waypoints
 
 **Record** stores the pose and adds a marker. Recording at a later frame can
-connect the new point to the last recording. **Update** changes the selected
-pose everywhere it is used. **Go To** visits the first motion endpoint that
+connect the new point to the last recording. Here **Update** re-teaches the selected
+row from the current pose wherever it is used. Unlike the Teach Waypoint
+dialog, this panel lets you specify the row even at an ambiguous frame. **Go To** visits the first motion endpoint that
 uses it. With an unused waypoint in a current job, the frame stays put.
 Removing a waypoint also removes motions to and from it.
 

@@ -15,7 +15,9 @@ Kinema adds them to the rig as ordinary joint bones. Each one gets:
 - limits and a top speed, checked by [Motion Limits](../reference/sidebar.md#velocity-limits);
 - keys and bake, like any imported joint.
 
-PyRoki solves through them.
+PyRoki can solve an unpinned axis on the chain to the selected goal.
+A standalone positioner sits outside the normal tool chain. Animate it
+with its slider and keys even when its pin is released.
 
 ## 1. Open the dialog
 
@@ -68,14 +70,10 @@ Two placements say where things go. Each is a location plus roll, pitch and yaw:
 - **External axis offset:** where what the axis carries sits on its moving part: the robot's
   base, or the TCP.
 
-With both at zero, nothing moves: the axis slides in under the robot, or behind the TCP,
-exactly where they are. Give them values and the robot moves onto the carriage. Everything it
-carries moves with it, so the pose you had is still the pose you have:
-
-- the robot's bones and its TCP;
-- the IK target and the swivel;
-- its keyed IK path;
-- the waypoints.
+If the travel includes zero, zero placement offsets preserve the starting
+placement. If the range excludes zero, the axis starts at the nearest stop.
+An under-robot axis carries the whole arm. A tool-mounted axis moves the
+TCP relative to the wrist. A standalone axis carries only what you attach.
 
 ## 4. Move it
 
@@ -83,7 +81,7 @@ Press **OK**. The axis appears in the External Axes panel, and its slider is in 
 (FK)**.
 
 It starts **held**: an external axis is usually positioned by hand, and the arm reaches from
-wherever it stands. With Live IK on, drag the slider and the arm tries to keep the tool on its target. With Live IK off, key the track along with the joint poses. Release the
+wherever it stands. With Live IK on, drag the slider and the arm tries to keep the tool on its target. With Live IK off, key the track along with the joint poses. For an axis on the tool chain, release the
 hold pin to let IK move the axis too, say to reach past the arm's own range along the track.
 
 !!! tip "No waiting while you adjust it"

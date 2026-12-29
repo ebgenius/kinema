@@ -140,8 +140,10 @@ actually has limits for that quantity. [Check the limits](tutorials/check-motion
 ## The catalog does not import anything
 
 Verify **Catalog Folder**, the index and the listed local file. A GitHub
-source ZIP omits submodule contents. Initialize the model’s submodule,
-then click **Import** on the retained entry or search again.
+source ZIP lacks Git metadata and submodule contents. [Clone the catalog
+with Git](getting-started/first-robot.md#2-find-the-robot), initialize the
+model’s submodule and point **Catalog Folder** at the clone. Search again.
+Alternatively download the full model package and use **Import URDF File…**.
 See [Robot catalog](reference/catalog.md#what-you-get).
 
 ## The baked animation looks wrong
