@@ -6,8 +6,8 @@ jerk and deviation from the original job. Joint limits, TCP speed and obstacle
 clearance are soft costs. Motion Check must verify the result independently.
 
 A solve can restart from an improving pass. With obstacles it also tries a
-second schedule of clearance penalties. Both starts are scored at the same
-saturation so a weaker penalty cannot win just by changing the scale.
+second schedule of clearance penalties. With an enlarged Root it also tries
+an eased pace along lines. All starts are scored at the same saturation.
 
 Jobs are padded to a frame bucket to reuse compiled kernels across retimes.
 The padding holds the end pose still. This module has no Blender dependency.
@@ -580,6 +580,40 @@ class Pass:
     saturation: float = SATURATION
 
 
+def _needs_eased_start(lines: Lines | None) -> bool:
+    """Enlarging Root magnifies the line-end acceleration cost quadratically.
+
+    The solve from Generate's steady pace can then stall on a tiny step
+    before the tool has slowed down (#261). Try easing the line as well.
+    Ignore float32 roundoff in the length of a rotated unit axis.
+    """
+    return (
+        lines is not None
+        and np.linalg.norm(lines.measure[:, 0]) > 1.0 + 1e-4
+        and bool(np.any(lines.weight))
+    )
+
+
+def _eased_start(problem: Problem) -> np.ndarray:
+    """Try a quintic time curve with zero slope and curvature at both ends.
+
+    Only resample the free joints inside the line. All targets, priors and
+    limits stay on their original frames for both solves.
+    """
+    lines = problem.lines
+    seed = problem.q_init.copy()
+    starts = np.flatnonzero(lines.from_start) - 1
+    ends = np.flatnonzero(lines.to_end)
+    for first, last in zip(starts, ends, strict=True):
+        span = slice(first, last + 1)
+        t = np.linspace(0.0, 1.0, last - first + 1)
+        eased = t**3 * (10.0 - 15.0 * t + 6.0 * t**2)
+        free = np.all(problem.prior_weight[first + 1:last] == JOB_WEIGHT, axis=0)
+        for col in np.flatnonzero(free):
+            seed[span, col] = np.interp(eased, t, problem.q_init[span, col])
+    return seed
+
+
 class Optimizer:
     """A handle to the shared trajectory solve for one padded job shape."""
 
@@ -619,10 +653,10 @@ class Optimizer:
             return self._fn
 
         @jdc.jit
-        def solve(robot, q_init, targets, position_weight, orientation_weight,
+        def solve(robot, seeds, targets, position_weight, orientation_weight,
                   prior, prior_weight, speed_limit, acceleration_limit, dt, link_index,
                   collision, saturation, most, lines):
-            frames = q_init.shape[0]
+            frames = seeds.shape[1]
             joint = robot.joint_var_cls
             ids = np.arange(frames)
             a, j = ids[2:-2], ids[3:-3]
@@ -712,7 +746,7 @@ class Optimizer:
                 each from where the last stopped, while the last stopped
                 short, up to ``most``. Each is kept where it lowers the cost.
                 See the module's docstring."""
-                row, most = start_with
+                row, most, seed = start_with
 
                 def again(state):
                     _, _, solves, gained, settled, _ = state
@@ -721,13 +755,13 @@ class Optimizer:
                 def once(state):
                     return one_pass(state, row)
 
-                begun = cost_at(q_init)
+                begun = cost_at(seed)
                 passes = row.shape[0]
                 q, cost, solves, _, _, why = jax.lax.while_loop(
                     again,
                     once,
                     (
-                        q_init, begun, jnp.array(0), jnp.array(True), jnp.array(False),
+                        seed, begun, jnp.array(0), jnp.array(True), jnp.array(False),
                         (
                             jnp.full(passes, jnp.nan),
                             jnp.zeros((passes, 3), dtype=bool),
@@ -770,8 +804,8 @@ class Optimizer:
                 )
 
             # Each start in turn, from the job as it plays; the cheaper kept.
-            found, reached, why = jax.lax.map(run, (saturation, most))
-            best = jnp.argmin(reached)
+            found, reached, why = jax.lax.map(run, (saturation, most, seeds))
+            best = jnp.argmin(jnp.where(jnp.isfinite(reached), reached, jnp.inf))
             kept = found[best]
             clear = None
             if collision is not None:
@@ -785,7 +819,7 @@ class Optimizer:
                         q, where
                     )
 
-                clear = (measure(q_init), measure(kept))
+                clear = (measure(seeds[0]), measure(kept))
             # The kept start's iterations: the other's went into nothing kept.
             return kept, jnp.sum(why[4][best]), (best, reached, *why), clear
 
@@ -806,7 +840,7 @@ class Optimizer:
         lines = problem.lines if problem is not None else None
         sampled = lines is not None and lines.root is not None
         return (solve, runtime.load_solver_stack()["jax"].tree.structure(robot),
-                self.size, self.shape, sampled)
+                self.size, self.shape, sampled, _needs_eased_start(lines))
 
     def dispatch(self, robot, problem: Problem) -> Pending:
         """Start solving ``problem``, padded, and return without waiting for it.
@@ -825,6 +859,13 @@ class Optimizer:
         )
         levels, most = saturations(padded.collision is not None)
         lines = padded.lines
+        seeds = [padded.q_init] * len(levels)
+        if _needs_eased_start(lines):
+            # Compare at the original weights, with the ordinary clearance
+            # schedule. Keep the existing starts, including the obstacle sweep.
+            seeds.append(_eased_start(padded))
+            levels = np.concatenate([levels, levels[:1]])
+            most = np.append(most, most[0])
         line_poses = {
             key: np.asarray(
                 jaxlie.SE3.from_matrix(jnp.asarray(value, dtype=jnp.float32)).wxyz_xyz
@@ -858,7 +899,7 @@ class Optimizer:
         }
         q, iterations, why, clear = solve(
             robot,
-            jnp.asarray(padded.q_init, dtype=jnp.float32),
+            jnp.asarray(np.stack(seeds), dtype=jnp.float32),
             jnp.asarray(targets, dtype=jnp.float32),
             jnp.asarray(padded.position_weight * POSITION_WEIGHT, dtype=jnp.float32),
             jnp.asarray(padded.orientation_weight * ORIENTATION_WEIGHT, dtype=jnp.float32),
