@@ -72,7 +72,8 @@ matching boundary wins. A package under `repo/vendor/robot/` can therefore
 miss a sibling tree such as `repo/shared/`. Add `repo/` with **+** and retry.
 
 Kinema indexes the name declared in `package.xml` and accepts the folder
-name as a fallback. For example, `Universal_Robots_ROS2_Description`
+name as a fallback. ROS 1 packages with `manifest.xml` use the directory
+name. For a `package.xml` example, `Universal_Robots_ROS2_Description`
 declares `ur_description`. Prefer the declared name in package URLs.
 
 ## Debug Logging

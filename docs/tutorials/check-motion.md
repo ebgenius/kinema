@@ -32,9 +32,11 @@ with the matching MoveIt or ros2_control `joint_limits.yaml` for acceleration
 and other limits. Check joint names. An explicit disabled limit can switch
 a check off. Motion Check and Optimize use position,
 speed and available acceleration limits. Jerk and effort appear under
-**Not Checked**. **TCP Speed Limit** applies to Linear moves in robot
-space, excluding base movement. Joint moves can exceed that speed without
-a TCP warning. Zero leaves the limit unset.
+**Not Checked**. **TCP Speed Limit** applies to Linear moves in armature space.
+Moving the armature object itself adds no measured speed. Moving its
+**Root** bone or following a moving reference can change the tool’s speed
+within that space and trigger a warning. Joint moves can exceed the limit
+without a TCP warning. Zero leaves the limit unset.
 
 ## Read the report
 

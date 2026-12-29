@@ -133,7 +133,8 @@ Two things to know:
 
 - MJCF robots often ship OBJ meshes without their companion `.mtl` files. Blender's OBJ
   importer prints errors about this. Check the resulting colours. Inline
-  geom `rgba` is supported, but named MJCF material references are ignored.
+  geom `rgba` applies only when the mesh has no material. Named MJCF
+  material references are ignored.
 - The solver reads URDF internally, so an MJCF rig is bridged by writing the parsed
   structure back out as a minimal URDF. This works, and is one more moving part; if an
   MJCF rig behaves oddly where a URDF one does not, that bridge is the first place to

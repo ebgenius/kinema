@@ -29,9 +29,13 @@ URDF files refer to meshes with paths like:
 <mesh filename="package://ur_description/meshes/ur5e/forearm.dae"/>
 ```
 
-Keep the complete ROS package, including meshes and `package.xml`.
+Keep the complete ROS package, including meshes and package metadata
+(`package.xml` or ROS 1 `manifest.xml`).
 Kinema’s automatic search may cover only the package’s parent directory.
 For dependencies outside it, add [Package Search Paths](../reference/preferences.md#package-search-paths).
+Kinema skips automatic indexing when the package’s parent is a filesystem
+root. You cannot add the root as a search path. Add the sibling package
+directory itself or move both packages under a common non-root folder.
 
 ## xacro
 
@@ -56,13 +60,17 @@ MJCF is richer than URDF about physics: contacts, actuators, tendons, sensors. K
 reads only the kinematic subset it needs — bodies, joints, limits, visual geometry and grouped collision geometry —
 and ignores the rest.
 
-Use **Import Collision Meshes** to include the grouped collision geometry.
+Kinema treats MJCF geom groups **3, 4 and 5** as collision geometry.
+Other groups and ungrouped geoms are visuals. If a visible part uses group
+3, the default import skips it. Enable **Import Collision Meshes** and
+unhide the robot’s Collision collection to inspect those parts.
 
 Two practical notes:
 
 - MJCF robots frequently ship OBJ meshes without their `.mtl` companion files, and
-  Blender's OBJ importer prints errors about the missing files. Check the colours. Kinema applies inline geom
-  `rgba` but does not resolve named MJCF material references. You may need
+  Blender's OBJ importer prints errors about the missing files. Check the colours. Kinema keeps existing
+  mesh materials and applies inline geom `rgba` only to objects without a
+  material. Named MJCF material references are not resolved. You may need
   to restore the material in Blender.
 - The IK solver reads URDF internally, so an MJCF rig is bridged by writing the parsed
   structure back out as a minimal URDF. It works, and it is one more moving part.

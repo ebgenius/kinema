@@ -64,9 +64,13 @@ Turn the ring or edit **Swivel**. Pin a rail if it should stay still.
 ## Waypoints
 
 **Record** stores the pose and adds a marker. Recording at a later frame can
-connect the new point to the last recording. Here **Update** re-teaches the selected
-row from the current pose wherever it is used. Unlike the Teach Waypoint
-dialog, this panel lets you specify the row even at an ambiguous frame. **Go To** visits the first motion endpoint that
+connect the new point to the last recording. **Update** stores the current tool
+pose and taught joint values on the selected waypoint, affecting every
+motion that uses it. The waypoint has no time of its own. Each motion
+sets its **Start** and **End** frames.
+
+If the Teach Waypoint dialog cannot identify a unique endpoint, select the
+intended row here and click **Update**. **Go To** visits the first motion endpoint that
 uses it. With an unused waypoint in a current job, the frame stays put.
 Removing a waypoint also removes motions to and from it.
 
