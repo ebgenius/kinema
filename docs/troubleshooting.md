@@ -307,13 +307,15 @@ description referring to it that way is correct.
 
 ## The catalog does not import anything
 
-**Not a bug, as of 0.3.0.** The catalog is a directory, not a downloader. Picking a robot
-copies a `git clone` command to your clipboard and names the file to open; you run the
-clone and then load that file with **Import URDF File…**.
+In **Kinema Settings → Import → Find a Robot**, set **Catalog Folder** to
+the directory containing `catalog.json`. Check the entry count in preferences.
+If a Git checkout lists a robot but the import fails, initialize its submodule
+and check that the robot description and meshes exist on disk.
 
-If the clone itself fails, the repository has usually moved since the Kinema release you
-have — the catalog is a snapshot of URLs and pinned commits. Search for the project by name,
-or [open an issue](https://github.com/ebgenius/kinema/issues) so the entry gets fixed.
+GitHub source ZIPs omit submodule contents. For an archive with missing
+files, follow the [UR5e checkout example](getting-started/first-robot.md)
+or download the robot description and meshes together and use
+**Import URDF File…**. Preserve the paths from the description to its meshes.
 
 See [Robot catalog](reference/catalog.md#what-you-get).
 
