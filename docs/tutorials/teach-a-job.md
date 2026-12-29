@@ -7,19 +7,15 @@ robot](../getting-started/first-robot.md) gets you there.*
 keyframe it, move it again. It works, and for a robot waving at a camera it is the right
 tool.
 
-Robot people do not work that way. They teach the arm a handful of poses, name them, and
-say how to get from one to the next — and the *how* matters, because a move that has to be
-straight and a move that just has to be quick are different instructions to the machine.
-That is what the **Waypoints** panel does, and it is what makes a render read as a robot
-doing a job rather than an arm-shaped puppet.
+A **waypoint** stores the tool pose and taught joint values. It has no time of
+its own. Each **motion** connects two waypoints and sets its own **Start** and
+**End** frames. A robot can visit the same pose several times during a job.
 
 ## 1. Add an IK target
 
-Linear moves are solved, so the rig needs a goal to solve to. In **Inverse Kinematics**,
-click **Add IK Target**. Wait out the compile.
-
-If your job is all joint moves you can skip this — but you almost certainly want at least
-one straight move, so do it now.
+Open [Target (IK)](../reference/sidebar.md#inverse-kinematics) and click **Add IK Target**. The pick-and-place job below
+uses two straight moves, which need this control. A joint-only job on a
+stationary base can run without one.
 
 ## 2. Teach the first pose
 
@@ -31,15 +27,12 @@ Pose the robot where you want it to start. Either drag the IK target, or use the
 In **Waypoints**, click **Record**. A row appears, and an Empty appears in the viewport at
 the tool.
 
-![Screenshot: the Waypoints panel just after adding a new record.](../assets/images/kinema_waypoints.png){ .screenshot }
-
 Double-click the name and call it `home`.
 
-!!! info "Two things are stored, not one"
-    The tool pose *and* the joint values. A pose on its own does not say which way the elbow
-    was bent, and a six-axis arm can reach the same tool pose up to eight different ways.
-    Storing both is what lets **▶** put the robot back exactly as you taught it, instead of
-    re-solving and picking a different arrangement that happens to reach the same point.
+!!! info "Why a waypoint stores the joints"
+    Several joint configurations can put the tool at the same pose. Kinema
+    records the joint values too. Click **▶** (Go To Waypoint) beside the
+    waypoint name to restore the elbow position and wrist turn you taught.
 
 ## 3. Teach the rest
 
@@ -47,7 +40,7 @@ Move the playhead, pose the robot, **Record**. Repeat.
 
 A four-point pick-and-place is a good first job:
 
-| Frame | Name | Where |
+| Playhead when recording | Name | Where |
 |---|---|---|
 | 1 | `home` | Folded up, out of the way |
 | 30 | `approach` | Above the part, tool pointing down |
@@ -58,76 +51,72 @@ Names are yours. Use ones you will recognise in three weeks.
 
 ## 4. Say how it moves
 
-Each row has a **Move** dropdown, and it describes how the robot *arrives* at that
-waypoint — which is why the first row's setting is ignored. There is nothing before it.
+Each time you recorded a pose at a later frame, Kinema also added a joint
+motion from the previous waypoint. In **Motions**, select each move and set
+its type. Check **From**, **To**, **Start** and **End** against this table.
 
-Set the job up like this:
+| From | To | Frames | Move | Purpose |
+|---|---|---|---|---|
+| `home` | `approach` | 1–30 | **Joint** | Move above the part |
+| `approach` | `pick` | 30–50 | **Linear** | Lower the tool straight down |
+| `pick` | `retract` | 50–75 | **Linear** | Lift the part straight up |
 
-| Waypoint | Move | Why |
-|---|---|---|
-| `home` | — | Nothing precedes it |
-| `approach` | **Joint** | Crossing the workspace. Nobody cares what path the tool takes |
-| `pick` | **Linear** | Coming down onto the part. This one has to be straight |
-| `retract` | **Linear** | Lifting off. Also has to be straight, or the tool drags |
-
-That distinction is the whole point of the panel:
-
-- **Joint** interpolates the joints. It is fast, it is always reachable, and the tool swings
-  through whatever arc falls out of the geometry.
-- **Linear** drives the tool along the straight line between the two poses. Predictable, and
-  what a process move needs — but it can run into the robot's limits where a joint move
-  would not.
+**Joint** interpolates joint values. **Linear** keeps the tool on a straight
+path. A line can run into a joint limit even when both ends are reachable.
 
 ## 5. Generate
 
-Click **Generate Motion**, then scrub.
-
-The robot now runs the job. What it wrote is ordinary keyframes — joint channels for the
-joint move, the IK goal for the linear ones — so everything you already know about Blender's
-timeline applies from here.
+In **Motions**, click **Generate Motion** and scrub the timeline. Watch the
+arm approach the part, then check that the tool descends and retracts along
+the same line.
 
 ## 6. Make it look right
 
-This is the part that is easy to miss. The generated motion is *correct*, not *finished*.
+Change the motion's **Start** or **End** frame to retime it, then regenerate.
+Keep adjacent moves connected by matching their shared frame.
 
-Open the graph editor and ease the linear spans. Between two keys, easing changes the speed
-profile **along** the straight line without bending it — x, y and z share the interpolation
-shape, so the tool still travels the line, it just accelerates into it and slows out. That
-is exactly what a real controller's acceleration ramp does.
-
-![Screenshot: the graph editor with easing applied to a linear span.](../assets/images/kinema_generated_motion.png){ .screenshot }
-
-Round a corner by giving the tool three waypoints through it and letting Bezier handles bow
-the path. That is a blend radius, and it is why real robots do not stop dead at every point.
-
-Retime by editing the **frame** in a row and regenerating. Dragging the generated keys works
-too, but the next regeneration writes the stored frames again — the row is where a retime
-sticks.
+To round a corner, set **Blend** on the motion arriving there and run
+**Optimize Motion**. To meet a waypoint at rest, choose **Stop** instead,
+regenerate, and optimize.
 
 ## 7. Check the speeds
 
-Scrub or play the job with the rig selected. A joint moving faster than the real robot's
-motor allows turns **red**: its slider in the Joints panel, and its dial in the viewport,
-which is labelled with how far over it is. Open **Velocity Limits** for every joint's speed
-against its limit.
-
-Red means the move is too quick for the frames you gave it. Give the waypoint a later frame
-and regenerate. The limits come from the robot's description. If you have its MoveIt
-configuration, **Load Joint Limits…** reads the speeds it's really run at. See
-[Velocity Limits](../reference/sidebar.md#velocity-limits).
+Read the Motion Check results under **Motions**. If the robot moves too fast,
+give the move more frames and regenerate. Under **Robot Settings**, open
+[Motion Limits](../reference/sidebar.md#velocity-limits) to see which joints
+have speed and acceleration limits.
 
 ## 8. Change your mind
 
 - **Moved the robot to a better pose?** Highlight the row and click **Update**.
-- **Want the point somewhere else entirely?** Drag its Empty in the viewport — snap it to a
-  vertex on the part if that is what you are aiming at — and regenerate. This re-aims
-  **linear** moves. A joint move replays the joint values it was taught with and cannot
-  follow a marker, so Kinema tells you which rows that applies to; **Update** them, or switch
-  them to Linear.
-- **Wrong order?** Change the frames.
+- **Want the point somewhere else?** Drag its Empty in the viewport, and regenerate. Snap it
+  to a vertex on the part if that's what you're aiming at. The Empty *is* the waypoint, so
+  every move to and from it follows, joint moves included.
+- **Wrong order?** Edit **From** and **To** on the motion and check its frames.
 
-Regenerating replaces the previous motion rather than stacking on it, and only across the
-frames the job covers. Animation you keyed elsewhere in the scene survives.
+If Generate Motion detects hand-edited keys, review the replacement prompt
+before continuing. Use **Edit Copy** to keep a separate take for curve edits.
+
+### What happens to a waypoint you drag
+
+When you regenerate after dragging an Empty, Kinema works out the robot's joints at the
+Empty's new place.
+
+- **The same configuration.** It gets there from the joints you taught, a little at a time,
+  so the robot keeps the same elbow, wrist and turns.
+- **A fixed marker on a stationary base.** Kinema stores the new joints just
+  as **Update** would. Click **▶** to take the robot to the moved marker.
+  Generate Motion lists the waypoints it updated.
+- **A waypoint relative to an object, or a job with sampled Root motion.**
+  Kinema works out the joints for each visit and preserves the taught values.
+  The same waypoint can require different joints on different frames.
+
+To keep the old pose, record it as a waypoint of its own before you drag.
+
+If an Empty is out of reach, or past a joint's limit, it's refused, with its name. Move it
+back, or pose the robot there and press **Update**.
+
+Baked keys are never touched.
 
 ## 9. Hand it off
 
@@ -136,16 +125,14 @@ included — into plain joint curves that play back with Kinema uninstalled.
 
 ## What this is not
 
-A motion planner. Kinema will happily generate a linear move that drags the arm through its
-own base, or one that cannot be reached at all; nothing checks. It follows the instruction
-you gave.
+You choose the frames available for each move. **Optimize Motion** can change
+the pace within those frames, but a short move may still exceed a joint's
+speed or acceleration limit. Check the report after optimizing.
 
-It doesn't time the motion for you either. The timing is whatever your frame numbers say.
-Kinema tells you when a joint goes faster than its velocity limit, but it doesn't slow the
-move down, and it doesn't know about acceleration. If you need a cycle time you can quote,
-this is not yet the tool that gives it to you.
+Collision checks cover the capsules and obstacles you configure. They do
+not check the arm against itself.
 
 ## Next
 
 - [Bake and hand off](bake.md) — make it render anywhere
-- [The Waypoints panel](../reference/sidebar.md#waypoints) — every control, in one table
+- [Waypoints and Motions](../reference/sidebar.md#waypoints) — pose and timing controls

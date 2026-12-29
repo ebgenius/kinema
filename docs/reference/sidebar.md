@@ -110,17 +110,19 @@ A rig with no movable joints — a fixed sensor mount, say — says so instead.
 
 See [Pose a robot by hand](../tutorials/pose-fk.md).
 
-## Velocity Limits
+## Motion Limits { #velocity-limits }
 
-Closed by default. How fast each joint is moving at the current frame, against the fastest
-it may move. A warning icon on the header says a joint is over its limit even while the
-panel is closed.
+Open **Robot Settings → Motion Limits** to compare joint motion at the current
+frame with the configured limits. Expand **Speed** or **Acceleration** for
+measurements, or **Not Checked** to see which limits are missing. The Motion
+Check report under **Motions** covers the job as a whole.
 
 ![Screenshot: joint2 keyed too fast. Its slider, its row in Velocity Limits and its dial in the viewport are all red.](../assets/images/kinema_velocity_limits.png){ .screenshot }
 
 | Control | What it does |
 |---|---|
-| **Ignore Velocity Limits** | Stop flagging this rig's joints, in the panel and in the viewport. The numbers stay, greyed out. Saved with the file |
+| **Ignore Motion Limits** | Skip joint speed and acceleration measurements on this rig. Limits remain visible in grey. |
+| **TCP Speed Limit (m/s)** | Set the maximum tool speed on linear moves. Zero disables this check. |
 | **⟨joint⟩  ⟨speed⟩ of ⟨limit⟩** | One row per joint that has a limit. Red, with a warning icon, while it is over |
 | **Frame N at F fps** | The frame being measured, and the frame rate the speeds assume |
 | **Load Joint Limits…** | Read limits from a MoveIt or ros2_control `joint_limits.yaml` |
@@ -194,34 +196,24 @@ here instead. See [dressing a rig](../concepts/links-and-joints.md#attaching-thi
 
 ## Waypoints
 
-Where you say what the robot should *do*. Teach it a set of poses, put each on the timeline,
-and generate the motion between them.
+**Record** stores the tool pose and the joints that reached it. Waypoints have
+no timing. Each motion owns its **Start** and **End** frames.
 
-![Screenshot: the Waypoints panel with four rows taught, and the markers visible in the viewport.](../assets/images/kinema_waypoints.png){ .screenshot }
+- Click **▶** (Go To Waypoint) beside a name to restore the pose.
+- **Update** replaces the selected waypoint with the current pose.
+- **Relative To** attaches the waypoint to an object.
+- **✕** removes the selected waypoint, its marker and all motions to and from it.
 
-| Control | What it does |
-|---|---|
-| **Record** | Store the robot's current pose as a waypoint on the current frame |
-| **Update** | Re-record the highlighted waypoint from the robot's current pose |
-| **✕** | Delete the highlighted waypoint and its marker |
-| **Generate Motion** | Key the robot through its waypoints in frame order |
+Drag a waypoint's Empty and regenerate to redirect every motion that uses
+it, including joint moves. See [what happens to a waypoint you drag](../tutorials/teach-a-job.md#what-happens-to-a-waypoint-you-drag)
+for how Kinema handles the joints on fixed and moving bases.
 
-Each row in the list is one waypoint:
+## Motions
 
-| Part of the row | What it does |
-|---|---|
-| **Name** | Yours to set — `home`, `approach`, `pick`, `drop` |
-| **Move** | How the robot *arrives* here: **Joint** or **Linear** |
-| **Frame** | When it should be there. This is the ordering |
-| **▶** | Jump to that frame and restore the exact configuration it was taught in |
-
-A waypoint stores the tool pose **and** the joint values it was taught with. Both, because a
-pose on its own does not say which way the elbow was bent — a six-axis arm can reach the
-same tool pose up to eight different ways. **▶** restores the configuration you taught
-rather than re-solving and picking a different one.
-
-Each waypoint also gets an Empty in the viewport, so you can snap it to a vertex on the part
-being worked. Dragging that Empty re-aims the move.
+A motion connects two waypoints. **From** and **To** select the poses.
+**Start** and **End** set the timing. Recording another waypoint on a later
+frame creates a joint motion automatically. Use **Add** to connect existing
+waypoints, for example to return to the first pose.
 
 ### Joint or Linear
 
@@ -231,10 +223,6 @@ being worked. Dragging that Empty re-aims the move.
 | **Linear** | Drives the tool along the straight line between the two poses | The part of the job that has to be straight — a weld seam, a plunge, a dispensing pass |
 
 Linear needs an IK target on the rig; the panel says so if one is missing.
-
-A joint move replays the joint values it was taught with, so it cannot follow a marker you
-have since dragged somewhere else. Generating tells you which waypoints that applies to, and
-the fix is either **Update** or switching the row to **Linear**.
 
 ### What Generate Motion writes
 
@@ -248,11 +236,9 @@ plain joint curves that render with Kinema uninstalled.
 Regenerating replaces the previous motion rather than layering on it, and only over the
 frames the job actually covers: animation you keyed outside that range survives.
 
-The **frame** field is where a retime sticks. The keys Generate Motion writes are its
-output, so dragging those in the dope sheet retimes the animation until the next
-regeneration writes the stored frames again.
-
-See [Teach a robot a job](../tutorials/teach-a-job.md).
+To keep a timing change, update the motion's **Start** and **End** frames
+and regenerate. **Optimize Motion** can smooth the job and apply a **Blend**
+radius. Review the Motion Check results below the controls.
 
 ## External Axes
 
@@ -292,7 +278,7 @@ is measured from the joint's link frame instead. See
 Changing the TCP leaves the robot where it is, and an IK target aimed at the TCP comes along
 to the new one.
 
-## Inverse Kinematics
+## Target (IK) { #inverse-kinematics }
 
 Before you add a target, this panel has one button:
 
