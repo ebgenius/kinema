@@ -1,0 +1,48 @@
+/* Material's `primary` setting only accepts names from its own palette, and none of
+   them is Kinema's blue. Setting it to `custom` matches no rule in palette.css, which
+   leaves the primary variables undefined -- so the values below become the only ones. */
+:root {
+  --md-primary-fg-color:        #2074d4;  /* the blue from logo.svg */
+  --md-primary-fg-color--light: #5897df;
+  --md-primary-fg-color--dark:  #195aa5;
+  --md-primary-bg-color:        #fff;
+  --md-primary-bg-color--light: #ffffffb3;
+}
+
+/* Keep panel text readable and wide graph captures inside the content column. */
+.md-typeset img[src$=".png"] {
+  display: block;
+  margin: 1.25rem auto;
+  border-radius: .35rem;
+  box-shadow: 0 .2rem .8rem #0002;
+}
+.md-typeset .screenshot {
+  width: min(100%, 24rem);
+}
+.md-typeset details.kinema-releases {
+  border: 0;
+  box-shadow: none;
+  margin: 0 0 1rem;
+}
+.md-typeset .kinema-releases nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem .8rem;
+  padding: .5rem 0;
+}
+.md-typeset .kinema-releases a {
+  font-weight: 600;
+  padding-block: .2rem;
+}
+.md-typeset .grid.cards > ul > li {
+  border-radius: .4rem;
+}
+.md-typeset .md-button {
+  margin-bottom: .35rem;
+}
+
+/* Links inherit the primary colour. #2074d4 clears 4.5:1 on white, but only ~3.4:1 on
+   slate's background, so dark mode reads body links in the lighter tint (~5.1:1). */
+[data-md-color-scheme="slate"] {
+  --md-typeset-a-color: var(--md-primary-fg-color--light);
+}
