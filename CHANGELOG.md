@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-29
+
 ### Added
 
 - **Animation takes** in Motions keep authored and edited Actions alongside
@@ -399,6 +401,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On robots with Root scaled up, Optimize Motion also tries a slower entry
+  and exit along each line. It keeps the lower-cost result when the original
+  solve stalls with high tool acceleration at a line end (#261).
 - **Generate Motion and Optimize Motion** use Root's pose on each job frame.
   Running them from another frame no longer shifts the tool targets (#138).
 - **Live IK and Optimize Motion** reuse shared solver functions across file loads
@@ -1233,7 +1238,8 @@ are rejected, the first IK solve compiles for ~14 s, and Windows needs long path
 
 [PyRoki]: https://github.com/chungmin99/pyroki
 
-[Unreleased]: https://github.com/ebgenius/kinema/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/ebgenius/kinema/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/ebgenius/kinema/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/ebgenius/kinema/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/ebgenius/kinema/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/ebgenius/kinema/compare/v0.3.2...v0.4.0
