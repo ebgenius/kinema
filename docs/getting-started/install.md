@@ -2,10 +2,10 @@
 
 ## Requirements
 
-Blender **5.2 LTS or newer**. Nothing else — the solver, the robot catalog and every
-file-format reader ship inside the add-on, and none of it is downloaded at runtime. Kinema
-asks for one permission, **files**, to read the robot descriptions and meshes you point it
-at.
+Blender **5.2 LTS or newer**. The extension includes the solver and file readers.
+You can import local robot descriptions right away. For **Search Catalog…**, set up
+a [local robot catalog](../reference/catalog.md). Kinema asks for file access to
+read robot descriptions and meshes.
 
 !!! warning "Downloads are per-platform"
     Kinema bundles a compiled maths library, so there is a **separate build for each
@@ -14,9 +14,9 @@ at.
 
 | Your machine | File | Size |
 |---|---|---|
-| Windows (Intel/AMD 64-bit) | `kinema-0.6.0-windows_x64.zip` | ~117 MB |
-| Linux (Intel/AMD 64-bit) | `kinema-0.6.0-linux_x64.zip` | ~136 MB |
-| macOS (Apple Silicon) | `kinema-0.6.0-macos_arm64.zip` | ~100 MB |
+| Windows (Intel/AMD 64-bit) | `kinema-0.7.0-windows_x64.zip` | 116.9 MB |
+| Linux (Intel/AMD 64-bit) | `kinema-0.7.0-linux_x64.zip` | 136.8 MB |
+| macOS (Apple Silicon) | `kinema-0.7.0-macos_arm64.zip` | 100.1 MB |
 
 Intel Macs are not currently built. If you need one, open an issue.
 
@@ -36,7 +36,7 @@ Download the zip for your platform from the
 
     1. **Edit → Preferences → Get Extensions**
     2. Click the dropdown arrow at the top right → **Install from Disk…**
-    3. Select `kinema-0.6.0-windows_x64.zip`
+    3. Select `kinema-0.7.0-windows_x64.zip`
     4. Kinema appears in the add-on list, already enabled
 
     !!! danger "Enable long paths first"
@@ -49,14 +49,14 @@ Download the zip for your platform from the
 
     1. **Blender → Settings → Get Extensions**
     2. Click the dropdown arrow at the top right → **Install from Disk…**
-    3. Select `kinema-0.6.0-macos_arm64.zip`
+    3. Select `kinema-0.7.0-macos_arm64.zip`
     4. Kinema appears in the add-on list, already enabled
 
 === "Linux"
 
     1. **Edit → Preferences → Get Extensions**
     2. Click the dropdown arrow at the top right → **Install from Disk…**
-    3. Select `kinema-0.6.0-linux_x64.zip`
+    3. Select `kinema-0.7.0-linux_x64.zip`
     4. Kinema appears in the add-on list, already enabled
 
 ## Check it worked
@@ -64,13 +64,8 @@ Download the zip for your platform from the
 Press <kbd>N</kbd> in the 3D viewport to open the sidebar. You should see a **Kinema**
 tab down the right-hand edge.
 
-Open it, expand the **Solver** panel at the bottom, and look for:
-
-```
-✓ PyRoki ready
-```
-
-That is the full solver, loaded and ready.
+Expand **Kinema Settings → Solver**. Before your first solve, you may see
+**PyRoki loads on first use**. After solving a target, look for **PyRoki ready**.
 
 If it says **PyRoki unavailable** with an error underneath, the add-on still works — it
 falls back to a simpler solver — but you are missing the good one. That usually means a

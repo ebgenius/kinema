@@ -1,9 +1,8 @@
 # Import your own robot
 
-**Import URDF File…** is how every robot gets into Blender — a client's machine, an in-house
-design, something a manufacturer published, or one of the 186 the
-[catalog](../reference/catalog.md) pointed you at and you cloned. Kinema does not download
-robot descriptions; it reads the files you already have.
+Choose **Kinema Settings → Import → Import URDF File…** to open a local robot
+description. If you have a [Catalog Folder](../reference/catalog.md), you can
+also import an entry directly from **Search Catalog…**.
 
 ## What you can import
 

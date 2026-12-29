@@ -2,7 +2,8 @@
 
 **Animation-ready robot rigs in Blender.** Import a robot description and get a single clean
 armature you can actually animate — with IK that understands singularities, joint limits and
-multi-turn joints. A built-in catalog of 186 real robots tells you where to find one.
+multi-turn joints. Load a local file or choose a robot from your
+[Catalog Folder](reference/catalog.md).
 
 ![Screenshot: a UR5e loaded in the viewport with the Kinema sidebar open.](assets/images/kinema_viewport_overview.png){ .screenshot }
 

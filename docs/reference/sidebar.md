@@ -3,20 +3,16 @@
 Everything Kinema does lives in the 3D viewport sidebar. Press <kbd>N</kbd> and click the
 **Kinema** tab.
 
-There are nine panels. The seven between the top panel and **Solver** appear only when a
-Kinema rig is selected.
+The quick bar provides shortcuts to frequent actions. **Kinema Settings**
+contains **Import** and **Solver**. Select a rig to see **Joints (FK)**,
+**Target (IK)**, **Waypoints**, **Motions** and **Robot Settings**.
 
 ![Screenshot: an IK target being dragged, with the "Last solve" readout visible.](../assets/images/kinema_ik_solve.png){ .screenshot }
 
 ## Kinema
 
-The top-level panel. Always available.
-
-| Control | What it does |
-|---|---|
-| **Import URDF File…** | [Import a local file](../tutorials/import-your-own.md) — URDF, xacro or MJCF |
-| **Find a Robot** | Collapsible. The [186-robot catalog](catalog.md) — see below |
-| **Import Options** | Collapsible. Settings applied to the *next* import — see below |
+Open **Kinema Settings → Import** for [local files](../tutorials/import-your-own.md),
+**Find a Robot** and **Import Options**.
 
 ### Import Options
 
@@ -54,23 +50,9 @@ exporting to something that needs the hulls.
 
 ### Find a Robot
 
-Closed by default. It looks a robot up; it does not fetch one.
-
-| Control | What it does |
-|---|---|
-| **Search Catalog…** | Open the fuzzy-search picker over the catalog's 186 entries |
-| **Show all variants** | Also list the entries curated out as duplicates, broken or partial, which the picker hides by default |
-| **Open Repository** | Open the last-picked robot's project page in your browser |
-
-Picking a robot copies a `git clone` command to your clipboard and shows which file to open
-once the clone finishes. Load that file with **Import URDF File…**. See
-[Robot catalog](catalog.md).
-
-With a Kinema rig selected the panel also shows the robot's name and its degree-of-freedom
-count — `6 DoF` for a typical industrial arm.
-
-With nothing selected it says **No robot selected**. That is the empty state, not an
-error.
+**Set Catalog Folder…** opens Kinema's preferences. Choose a local
+[robot catalog](catalog.md) to enable **Search Catalog…**. Filter by name,
+category or format and select an entry to import it.
 
 ## Joints (FK)
 
