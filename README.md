@@ -524,8 +524,9 @@ whatever scale the Root bone has.
 
 You can key Root's position and rotation during a job. Generate Motion and Optimize
 Motion use Root's pose at each frame, so you can run them from anywhere on the timeline.
-If Root moves during a hold, the tool follows the waypoint with IK. Generate Motion again
-after editing Root's keys.
+If Root moves during a hold, the tool needs an IK target to stay at the waypoint.
+Without one, Generate Motion refuses the job. Use **Add IK Target** first, then
+**Generate Motion**. Generate the motion again after editing Root's keys.
 
 Root may be scaled, but the same on every axis: a robot of another size. Scaled more along
 one axis than another, it shears every rotation under it, so the robot isn't rigid and
