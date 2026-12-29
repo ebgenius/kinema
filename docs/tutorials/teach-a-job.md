@@ -7,13 +7,13 @@ robot](../getting-started/first-robot.md) gets you there.*
 keyframe it, move it again. It works, and for a robot waving at a camera it is the right
 tool.
 
-In Kinema, **Waypoints** store the poses and **Motions** connect them. A robot
-can return to the same waypoint several times, with a different speed and path
-on each trip.
+A **waypoint** stores the tool pose and taught joint values. It has no time of
+its own. Each **motion** connects two waypoints and sets its own **Start** and
+**End** frames. A robot can visit the same pose several times during a job.
 
 ## 1. Add an IK target
 
-Open **Target (IK)** and click **Add IK Target**. The pick-and-place job below
+Open [Target (IK)](../reference/sidebar.md#inverse-kinematics) and click **Add IK Target**. The pick-and-place job below
 uses two straight moves, which need this control. A joint-only job on a
 stationary base can run without one.
 
@@ -40,7 +40,7 @@ Move the playhead, pose the robot, **Record**. Repeat.
 
 A four-point pick-and-place is a good first job:
 
-| Frame | Name | Where |
+| Playhead when recording | Name | Where |
 |---|---|---|
 | 1 | `home` | Folded up, out of the way |
 | 30 | `approach` | Above the part, tool pointing down |
@@ -82,8 +82,9 @@ regenerate, and optimize.
 ## 7. Check the speeds
 
 Read the Motion Check results under **Motions**. If the robot moves too fast,
-give the move more frames and regenerate. **Robot Settings → Motion Limits**
-shows the speed and acceleration limits used for the check.
+give the move more frames and regenerate. Under **Robot Settings**, open
+[Motion Limits](../reference/sidebar.md#velocity-limits) to see which joints
+have speed and acceleration limits.
 
 ## 8. Change your mind
 

@@ -128,17 +128,19 @@ A rig with no movable joints — a fixed sensor mount, say — says so instead.
 
 See [Pose a robot by hand](../tutorials/pose-fk.md).
 
-## Velocity Limits
+## Motion Limits { #velocity-limits }
 
-Closed by default. How fast each joint is moving at the current frame, against the fastest
-it may move. A warning icon on the header says a joint is over its limit even while the
-panel is closed.
+Open **Robot Settings → Motion Limits** to compare joint motion at the current
+frame with the configured limits. Expand **Speed** or **Acceleration** for
+measurements, or **Not Checked** to see which limits are missing. The Motion
+Check report under **Motions** covers the job as a whole.
 
 ![Screenshot: joint2 keyed too fast. Its slider, its row in Velocity Limits and its dial in the viewport are all red.](../assets/images/kinema_velocity_limits.png){ .screenshot }
 
 | Control | What it does |
 |---|---|
-| **Ignore Velocity Limits** | Stop flagging this rig's joints, in the panel and in the viewport. The numbers stay, greyed out. Saved with the file |
+| **Ignore Motion Limits** | Skip joint speed and acceleration measurements on this rig. Limits remain visible in grey. |
+| **TCP Speed Limit** | Set the maximum tool speed on linear moves. Zero disables this check. |
 | **⟨joint⟩  ⟨speed⟩ of ⟨limit⟩** | One row per joint that has a limit. Red, with a warning icon, while it is over |
 | **Frame N at F fps** | The frame being measured, and the frame rate the speeds assume |
 | **Load Joint Limits…** | Read limits from a MoveIt or ros2_control `joint_limits.yaml` |
@@ -212,9 +214,13 @@ here instead. See [dressing a rig](../concepts/links-and-joints.md#attaching-thi
 
 ## Waypoints
 
-**Record** stores the tool pose and the joints that reached it. Click **▶**
-(Go To Waypoint) beside a name to restore the pose. **Update** replaces the selected
-waypoint with the current pose. Set **Relative To** to attach it to an object.
+**Record** stores the tool pose and the joints that reached it. Waypoints have
+no timing. Each motion owns its **Start** and **End** frames.
+
+- Click **▶** (Go To Waypoint) beside a name to restore the pose.
+- **Update** replaces the selected waypoint with the current pose.
+- **Relative To** attaches the waypoint to an object.
+- **✕** removes the selected waypoint, its marker and all motions to and from it.
 
 Drag a waypoint's Empty and regenerate to redirect every motion that uses
 it, including joint moves. See [what happens to a waypoint you drag](../tutorials/teach-a-job.md#what-happens-to-a-waypoint-you-drag)
@@ -290,7 +296,7 @@ is measured from the joint's link frame instead. See
 Changing the TCP leaves the robot where it is, and an IK target aimed at the TCP comes along
 to the new one.
 
-## Inverse Kinematics
+## Target (IK) { #inverse-kinematics }
 
 Before you add a target, this panel has one button:
 
