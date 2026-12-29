@@ -114,6 +114,36 @@ class TestTheHinge:
         np.testing.assert_allclose(slopes[over >= band + 1e-6], 1.0, rtol=1e-6)
 
 
+class TestEasedStart:
+    def test_only_a_line_on_an_enlarged_robot_gets_an_extra_start(self):
+        lines = trajectory.Lines.none(10)
+        enlarged = replace(lines, measure=np.diag([2., 2., 2.]))
+        assert not trajectory._needs_eased_start(enlarged)
+        lines.weight[2:5] = 1.0
+        assert not trajectory._needs_eased_start(lines)
+        assert not trajectory._needs_eased_start(replace(lines, measure=np.eye(3) * 1.000001))
+        assert trajectory._needs_eased_start(enlarged)
+
+    def test_only_free_joints_inside_each_line_are_retimed(self):
+        problem = replace(_problem(11), lines=trajectory.Lines.none(11))
+        lines = problem.lines
+        # Two lines share row 5. The second joint is held throughout.
+        lines.from_start[[2, 6]] = 1.0
+        lines.to_end[[5, 9]] = 1.0
+        lines.weight[2:5] = lines.weight[6:9] = 1.0
+        problem.prior_weight[:, 1] = trajectory.PIN_WEIGHT
+        played = problem.q_init.copy()
+        seed = trajectory._eased_start(problem)
+        np.testing.assert_array_equal(problem.q_init, played)
+        np.testing.assert_array_equal(seed[:, 1], played[:, 1])
+        fixed = [0, 1, 5, 9, 10]
+        np.testing.assert_array_equal(seed[fixed], played[fixed])
+        for start in (1, 5):
+            assert seed[start + 1, 0] < played[start + 1, 0]
+            assert seed[start + 3, 0] > played[start + 3, 0]
+        assert np.all(np.diff(seed[:, 0]) > 0)
+
+
 class TestPasses:
     def test_each_pass_is_read_from_the_kernel_s_account(self):
         """Only the passes taken, each starting from the best cost before it."""
