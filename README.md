@@ -522,6 +522,11 @@ space: moving or scaling the robot's object doesn't change them, as it doesn't c
 a controller reports. A turn is read from the tool's rotation alone, as Trace Tool reads it,
 whatever scale the Root bone has.
 
+You can key Root's position and rotation during a job. Generate Motion and Optimize
+Motion use Root's pose at each frame, so you can run them from anywhere on the timeline.
+If Root moves during a hold, the tool follows the waypoint with IK. Generate Motion again
+after editing Root's keys.
+
 Root may be scaled, but the same on every axis: a robot of another size. Scaled more along
 one axis than another, it shears every rotation under it, so the robot isn't rigid and
 neither a line nor a turn means what it says. Generate Motion, Check Again and Optimize

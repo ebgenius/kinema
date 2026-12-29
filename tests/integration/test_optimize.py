@@ -228,6 +228,90 @@ def _held_at_b(rig, kind):
 
 
 class TestOptimizing:
+    def test_root_keyed_after_the_job_cannot_shift_its_targets(self, arm6, builder, modules):
+        import bpy
+
+        optimize = modules("ops.optimize")
+        _job(builder, arm6, ROOMY)
+        root = arm6.pose.bones[builder.ROOT_BONE]
+        for frame, x in ((1, 0), (181, 0), (210, 0.02)):
+            root.location.x = x
+            root.keyframe_insert("location", frame=frame)
+        scene = bpy.context.scene
+        scene.frame_set(1)
+        start = optimize.prepare(bpy.context, arm6).problem
+        scene.frame_set(210)
+        assert root.location.x == pytest.approx(0.02)
+        later = optimize.prepare(bpy.context, arm6).problem
+        assert scene.frame_current == 210
+        np.testing.assert_allclose(later.targets, start.targets)
+        np.testing.assert_allclose(later.lines.start, start.lines.start)
+        np.testing.assert_allclose(later.lines.end, start.lines.end)
+
+    def test_holding_a_moved_marker_as_root_moves_keeps_the_taught_joints(
+        self, arm6, builder, modules
+    ):
+        import bpy
+
+        wp = modules("ops.waypoints")
+        _teach(builder, arm6, ROOMY)
+        _held_at_b(arm6, "gap")
+        b = arm6.kinema_waypoints["B"]
+        taught = tuple(b.q)
+        b.marker.location.x += 0.005
+        root = arm6.pose.bones[builder.ROOT_BONE]
+        for frame, x in ((61, 0), (81, 0.012)):
+            root.location.x = x
+            root.keyframe_insert("location", frame=frame)
+        scene = bpy.context.scene
+        scene.frame_set(81)
+        assert "FINISHED" in bpy.ops.kinema.generate_motion()
+        assert tuple(b.q) == taught
+        for frame in (61, 71, 81):
+            scene.frame_set(frame)
+            tool = arm6.pose.bones[wp._tool_bone(arm6)].matrix
+            assert (tool.translation - wp.pose_of(b).translation).length < 0.0001
+
+    def test_line_and_joint_visits_follow_a_moving_root(self, arm6, builder, modules):
+        import bpy
+
+        optimize = modules("ops.optimize")
+        _teach(builder, arm6, ROOMY)
+        root = arm6.pose.bones[builder.ROOT_BONE]
+        root.rotation_mode = "XYZ"
+        for frame, x in ((1, 0), (91, 0.012), (181, -0.005)):
+            root.location.x = x
+            root.rotation_euler.z = x
+            root.keyframe_insert("location", frame=frame)
+            root.keyframe_insert("rotation_euler", frame=frame)
+        scene = bpy.context.scene
+        scene.frame_set(91)
+        assert "FINISHED" in bpy.ops.kinema.generate_motion()
+        assert _waypoint_error_mm(modules, arm6) < 0.05
+        line = next(row for row in arm6.kinema_motion_check if row.move == "LINEAR")
+        assert 0.0 <= line.line_error < modules("rig.motion_check").LINE_TOLERANCE
+        # Check the goal itself more tightly than live IK's convergence tolerance.
+        wp = modules("ops.waypoints")
+        for frame in (61, 75, 91, 112, 121):
+            scene.frame_set(frame)
+            goal = arm6.pose.bones[wp.ik_bone_name(arm6)].matrix
+            expected = wp._between(
+                wp.pose_of(arm6.kinema_waypoints["B"]), wp.pose_of(arm6.kinema_waypoints["C"]),
+                (frame - 61) / 60,
+            )
+            np.testing.assert_allclose(np.asarray(goal), np.asarray(expected), atol=1e-6)
+        scene.frame_set(1)
+        first = optimize.prepare(bpy.context, arm6).problem
+        scene.frame_set(91)
+        job = optimize.prepare(bpy.context, arm6)
+        np.testing.assert_allclose(job.problem.targets, first.targets)
+        assert job.problem.lines.root[90, 0, 3] == pytest.approx(0.012)
+        optimize.dispatch(job)
+        written, _, message = optimize.finish(bpy.context, job)
+        assert written, message
+        assert _waypoint_error_mm(modules, arm6) < 0.05
+        assert _problems(modules, arm6) == {"B": [], "C": [], "D": []}
+
     def test_a_waypoint_two_motions_share_is_pinned_on_each_of_its_frames(
         self, arm6, builder, modules
     ):

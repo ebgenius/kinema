@@ -399,6 +399,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Generate Motion and Optimize Motion** use Root's pose on each job frame.
+  Running them from another frame no longer shifts the tool targets (#138).
 - **Live IK and Optimize Motion** reuse shared solver functions across file loads
   while reading each robot's own model and limits. Optimize Motion releases
   job data when the operator ends (#245).

@@ -538,7 +538,7 @@ def assemble(
         if waypoint.dof != len(bones):
             continue  # taught with other joints: its values don't line up
         row = frame - first
-        if references.reference_of(rig, waypoint) is None:
+        if not (placement and placement.roots) and references.reference_of(rig, waypoint) is None:
             prior[row, moving] = full(list(waypoint.q)[: waypoint.dof])[moving]
         else:
             # On an object: the joints the job reaches it with there, walked from
@@ -551,13 +551,21 @@ def assemble(
     prior_weight[0] = prior_weight[-1] = trajectory.PIN_WEIGHT
 
     # The tool: at every waypoint, and on every frame of a linear move.
-    to_solver = np.linalg.inv(manager.root_pose(rig))
+    # The solver works with Root at rest. The Motion Check measures the
+    # moving tool back in rig space, including Root's motion between frames.
+    roots = placement.roots if placement else {}
+    base = roots[first] if roots else manager.root_pose(rig)
+    inverse = np.linalg.inv(base)
+
+    def to_solver(frame):
+        return placement.to_solver[frame] if roots else inverse
+
     _, correction = solver.link_target
     targets = np.repeat(np.eye(4)[None], len(frames), axis=0)
     weight = np.zeros(len(frames))
 
     def aim(frame, pose) -> None:
-        targets[frame - first] = to_solver @ np.array(pose, dtype=float) @ correction
+        targets[frame - first] = to_solver(frame) @ np.array(pose, dtype=float) @ correction
         weight[frame - first] = 1.0
 
     count = len(frames)
@@ -599,8 +607,8 @@ def assemble(
             # On an object that moves, the line is where it has it on each frame.
             for frame in range(span.start_frame + 1, span.end_frame + 1):
                 row = frame - first
-                start = to_solver @ np.array(wp.pose_of(span.start, placement, frame), dtype=float)
-                end = to_solver @ np.array(wp.pose_of(span.end, placement, frame), dtype=float)
+                start = to_solver(frame) @ np.asarray(wp.pose_of(span.start, placement, frame))
+                end = to_solver(frame) @ np.asarray(wp.pose_of(span.end, placement, frame))
                 step[row] = 1.0
                 from_start[row] = float(frame - 1 == span.start_frame)
                 to_end[row] = float(frame == span.end_frame)
@@ -644,7 +652,7 @@ def assemble(
             return np.array(wp.pose_of(waypoint, placement, frame), dtype=float)
 
         row = span.end_frame - first
-        zone_centre[row] = (to_solver @ centre(span.end_frame))[:3, 3]
+        zone_centre[row] = (to_solver(span.end_frame) @ centre(span.end_frame))[:3, 3]
         zone_radius[row], zone_weight[row], weight[row] = radius, 1.0, 0.0
         prior_weight[row, moving] = trajectory.JOB_WEIGHT
         kept = min(
@@ -654,7 +662,7 @@ def assemble(
         )
         for move, which in ((span, 1), (after, 0)):
             for frame in range(move.start_frame + 1, move.end_frame + 1):
-                gate_centre[frame - first, which] = (to_solver @ centre(frame))[:3, 3]
+                gate_centre[frame - first, which] = (to_solver(frame) @ centre(frame))[:3, 3]
                 gate_radius[frame - first, which] = radius
                 keep[frame - first, which] = kept
         # Its acceleration kept down where Generate Motion has the tool within
@@ -706,7 +714,8 @@ def assemble(
             corner=corner,
             correction=np.array(correction, dtype=float),
             speed_limit=_tcp_speed_limit(rig),
-            measure=np.linalg.inv(to_solver)[:3, :3],
+            measure=base[:3, :3],
+            root=np.array([roots[f][:3] for f in frames]) if roots else None,
             zone_centre=zone_centre,
             zone_radius=zone_radius,
             zone_weight=zone_weight,
@@ -729,7 +738,7 @@ def _tcp_speed_limit(rig) -> float:
 # --------------------------------------------------------------------------
 def dispatch(job: Job) -> None:
     """Hand the solve to JAX. Compiling a new robot or job shape blocks dispatch."""
-    compiled = job.optimizer.ready(job.robot)
+    compiled = job.optimizer.ready(job.robot, job.problem)
     started = time.perf_counter()
     try:
         job.pending = job.optimizer.dispatch(job.robot, job.problem)
@@ -952,7 +961,7 @@ class KINEMA_OT_optimize_motion(Operator):
         rig = active_rig(context)
         try:
             job = prepare(context, rig)
-            ready = job.optimizer.ready(job.robot)
+            ready = job.optimizer.ready(job.robot, job.problem)
         except Exception as exc:  # noqa: BLE001 - playing the job, as well as a refusal
             self.report({_kind(exc)}, _failure(exc))
             return {"CANCELLED"}

@@ -293,6 +293,9 @@ class Lines:
     #: a step of the tool is measured in, as the Motion Check measures it. The
     #: solver's frame is the rig's with Root's pose taken out.
     measure: np.ndarray = field(default_factory=lambda: np.eye(3))
+    #: (frames, 3, 4): sampled Root transforms for measuring steps between
+    #: different solver frames. None keeps the static Root path unchanged.
+    root: np.ndarray | None = None
     #: (frames, 3): on the frame of a waypoint a motion blends past, the
     #: waypoint, in the solver's frame. None for no blends.
     zone_centre: np.ndarray | None = None
@@ -459,6 +462,7 @@ def at_rest(problem: Problem) -> tuple[Problem, slice]:
         to_end=zero(lines.to_end),
         pace=zero(lines.pace),
         corner=zero(lines.corner),
+        root=None if lines.root is None else held(lines.root),
     )
     padded_problem = replace(
         problem,
@@ -624,6 +628,7 @@ class Optimizer:
             a, j = ids[2:-2], ids[3:-3]
             # A leading axis of one: the robot is shared by every frame's cost.
             batched = jax.tree.map(lambda x: x[None] if hasattr(x, "shape") else x, robot)
+            root = lines["root"]
             # Every limit is a cost, not a constraint: see the module's docstring.
             costs = [
                 pk.costs.limit_cost(batched, joint(ids), RANGE_WEIGHT),
@@ -664,6 +669,8 @@ class Optimizer:
                     lines["keep"][1:], (lines["keep"][1:] > 0.0) * KEEP_WEIGHT,
                     lines["gate_centre"][:-1], lines["gate_radius"][:-1],
                     lines["gate_centre"][1:], lines["gate_radius"][1:],
+                    None if root is None else root[:-1],
+                    None if root is None else root[1:],
                 ),
                 # On every frame with one either side, weighing nothing off
                 # the frames by a line's ends.
@@ -672,6 +679,9 @@ class Optimizer:
                     joint(lines["corner_rows"] + 1), lines["correction"][None],
                     link_index[None], lines["measure"][None], dt,
                     lines["corner_weight"] * CORNER_WEIGHT,
+                    None if root is None else root[:-2],
+                    None if root is None else root[1:-1],
+                    None if root is None else root[2:],
                 ),
             ]
             variables = [joint(ids)]
@@ -782,19 +792,21 @@ class Optimizer:
         self._fn = _kernels[key] = (solve, jnp, jaxlie)
         return self._fn
 
-    def ready(self, robot) -> bool:
+    def ready(self, robot, problem=None) -> bool:
         """Whether the shared solve has run for this structure and size."""
-        return self._signature(robot) in _traced
+        return self._signature(robot, problem) in _traced
 
-    def _signature(self, robot):
+    def _signature(self, robot, problem):
         """What the kernel is traced for: itself, the robot's structure --
         joints, links and every other static field, as JAX compares them -- and
         the padded length and obstacles."""
         from .. import runtime
 
         solve = self._kernel()[0]
+        lines = problem.lines if problem is not None else None
+        sampled = lines is not None and lines.root is not None
         return (solve, runtime.load_solver_stack()["jax"].tree.structure(robot),
-                self.size, self.shape)
+                self.size, self.shape, sampled)
 
     def dispatch(self, robot, problem: Problem) -> Pending:
         """Start solving ``problem``, padded, and return without waiting for it.
@@ -829,6 +841,7 @@ class Optimizer:
             "to_end": jnp.asarray(lines.to_end, dtype=jnp.float32),
             "pace": jnp.asarray(lines.pace, dtype=jnp.float32),
             "measure": jnp.asarray(lines.measure, dtype=jnp.float32),
+            "root": None if lines.root is None else jnp.asarray(lines.root, dtype=jnp.float32),
             "zone_centre": jnp.asarray(lines.zone_centre, dtype=jnp.float32),
             "zone_radius": jnp.asarray(lines.zone_radius, dtype=jnp.float32),
             "zone_weight": jnp.asarray(lines.zone_weight, dtype=jnp.float32),
@@ -857,7 +870,7 @@ class Optimizer:
             jnp.asarray(most, dtype=jnp.int32),
             line_arrays,
         )
-        _traced.add(self._signature(robot))
+        _traced.add(self._signature(robot, problem))
         count = None
         if problem.collision is not None:
             count = (len(problem.collision.link), len(problem.collision.kind))
@@ -1206,7 +1219,8 @@ def _line_costs(jaxls, jaxlie):
         def stepped(vals, robot, var, previous, start_before, end_before, start, end,
                     correction, link_index, from_start, to_end, measure, dt, limit, pace,
                     order_weight, speed_weight, keep, keep_weight,
-                    gate_centre_before, gate_radius_before, gate_centre, gate_radius):
+                    gate_centre_before, gate_radius_before, gate_centre, gate_radius,
+                    root_before, root_now):
             """A step along a line, from the frame before: how far it goes back,
             rounded over :data:`ORDER_BAND`, and how far past the TCP limit its
             speed is, rounded over :data:`LIMIT_BAND`. A line's ends are 0 and 1
@@ -1268,7 +1282,11 @@ def _line_costs(jaxls, jaxlie):
             )
             back_edge = hinge(jnp, (edge_before - edge_now) / length, ORDER_BAND) * order_weight
             back_edge = jnp.where(plain, 0.0, back_edge)
-            moved = measure @ (tool_now.translation() - tool_before.translation())
+            if root_now is None:
+                moved = measure @ (tool_now.translation() - tool_before.translation())
+            else:
+                moved = (in_rig(root_now, tool_now.translation())
+                         - in_rig(root_before, tool_before.translation()))
             # Not jnp.linalg.norm: its gradient at a standstill is NaN.
             speed = jnp.sqrt(jnp.sum(moved * moved) + 1e-12) / dt
             over = hinge(jnp, (speed - limit) / jnp.maximum(limit, pace), LIMIT_BAND)
@@ -1276,8 +1294,11 @@ def _line_costs(jaxls, jaxlie):
             slow = blend_floors(jnp, speed, keep, keep_weight, holds)
             return jnp.stack([back, back_edge, over, *slow]).flatten()
 
+        def in_rig(root, point):
+            return root[:, :3] @ point + root[:, 3]
+
         def tool_acceleration(vals, robot, before, now, after, correction, link_index,
-                              measure, dt, weight):
+                              measure, dt, weight, root_before, root_now, root_after):
             """The tool's acceleration on a frame, from the frames either side, as
             the Motion Check measures it: the link's, carried to the tool, in the
             rig's frame."""
@@ -1285,7 +1306,12 @@ def _line_costs(jaxls, jaxlie):
             def tool_at(var):
                 return link_and_tool(robot, vals[var], correction, link_index)[1].translation()
 
-            change = measure @ (tool_at(before) - 2.0 * tool_at(now) + tool_at(after))
+            if root_now is None:
+                change = measure @ (tool_at(before) - 2.0 * tool_at(now) + tool_at(after))
+            else:
+                change = (in_rig(root_before, tool_at(before))
+                          - 2.0 * in_rig(root_now, tool_at(now))
+                          + in_rig(root_after, tool_at(after)))
             return (change / dt**2 * weight).flatten()
 
         _costs["aim"] = jaxls.Cost.factory(aimed)
