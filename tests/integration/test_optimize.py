@@ -297,6 +297,23 @@ class TestOptimizing:
         assert root_x[own.stop] == pytest.approx(0.01)
         np.testing.assert_allclose(root_x[own], 0, atol=1e-7)
 
+    def test_zero_root_scale_after_the_job_does_not_block_generation(self, arm6, builder):
+        import bpy
+
+        _teach(builder, arm6, ROOMY)
+        root = arm6.pose.bones[builder.ROOT_BONE]
+        scene = bpy.context.scene
+        target = bpy.data.objects.new("Scale", None)
+        scene.collection.objects.link(target)
+        root.constraints.new("COPY_SCALE").target = target
+        for frame, size in ((182, 1.0), (210, 0.0)):
+            target.scale = (size,) * 3
+            target.keyframe_insert("scale", frame=frame)
+        scene.frame_set(210)
+        assert root.matrix.to_scale().length == 0
+        assert "FINISHED" in bpy.ops.kinema.generate_motion()
+        assert scene.frame_current == 210
+
     def test_root_cannot_copy_a_changing_scale(self, arm6, builder, modules):
         import bpy
 

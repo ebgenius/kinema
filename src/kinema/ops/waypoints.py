@@ -1858,7 +1858,7 @@ def follow_markers(rig, plan, placement=None):
     names = [pose_bone.name for pose_bone in builder.joint_bones(rig)]
     columns = [names.index(name) for name in chain.bone_names]
     held = manager.held_mask(rig, chain)
-    to_solver = np.linalg.inv(manager.root_pose(rig))
+    to_solver = None if sampled else np.linalg.inv(manager.root_pose(rig))
 
     refused, followed, visits = [], [], {}
     for waypoint in moved:
@@ -1884,8 +1884,13 @@ def follow_markers(rig, plan, placement=None):
             if waypoint.dof == len(names):
                 if sampled:
                     start = Matrix(chain.forward(np.asarray(waypoint.q)[columns]))
-                    walked[place] = _walk(chain, held, np.eye(4), columns, waypoint.q,
-                                          start, target)
+                    if _differs(start, target):
+                        walked[place] = _walk(chain, held, np.eye(4), columns, waypoint.q,
+                                              start, target)
+                    else:
+                        # Even a stationary Root can have keys. Solving an
+                        # unchanged pose would clamp joints taught with limits off.
+                        walked[place] = list(waypoint.q)
                 else:
                     walked[place] = _walk(chain, held, to_solver, columns, waypoint.q,
                                           references.taught_pose(waypoint), target)
