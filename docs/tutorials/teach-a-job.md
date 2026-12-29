@@ -31,8 +31,8 @@ Double-click the name and call it `home`.
 
 !!! info "Why a waypoint stores the joints"
     Several joint configurations can put the tool at the same pose. Kinema
-    records the joint values too, so **Go To** can restore the elbow position
-    and wrist turn you taught.
+    records the joint values too. Click **▶** (Go To Waypoint) beside the
+    waypoint name to restore the elbow position and wrist turn you taught.
 
 ## 3. Teach the rest
 
@@ -104,7 +104,7 @@ Empty's new place.
 - **The same configuration.** It gets there from the joints you taught, a little at a time,
   so the robot keeps the same elbow, wrist and turns.
 - **A fixed marker on a stationary base.** Kinema stores the new joints just
-  as **Update** would. **Go To** now takes the robot to the moved marker.
+  as **Update** would. Click **▶** to take the robot to the moved marker.
   Generate Motion lists the waypoints it updated.
 - **A waypoint relative to an object, or a job with sampled Root motion.**
   Kinema works out the joints for each visit and preserves the taught values.

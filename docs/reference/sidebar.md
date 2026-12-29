@@ -212,9 +212,9 @@ here instead. See [dressing a rig](../concepts/links-and-joints.md#attaching-thi
 
 ## Waypoints
 
-**Record** stores the tool pose and the joints that reached it. **Go To**
-restores a pose, and **Update** records the current pose over the selected
-waypoint. Set **Relative To** to attach the waypoint to an object.
+**Record** stores the tool pose and the joints that reached it. Click **▶**
+(Go To Waypoint) beside a name to restore the pose. **Update** replaces the selected
+waypoint with the current pose. Set **Relative To** to attach it to an object.
 
 Drag a waypoint's Empty and regenerate to redirect every motion that uses
 it, including joint moves. See [what happens to a waypoint you drag](../tutorials/teach-a-job.md#what-happens-to-a-waypoint-you-drag)
