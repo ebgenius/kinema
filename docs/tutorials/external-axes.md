@@ -16,8 +16,9 @@ Kinema adds them to the rig as ordinary joint bones. Each one gets:
 - keys and bake, like any imported joint.
 
 PyRoki can solve an unpinned axis on the chain to the selected goal.
-A standalone positioner sits outside the normal tool chain. Animate it
-with its slider and keys even when its pin is released.
+A standalone positioner sits outside the default tool chain. Releasing
+its hold alone leaves IK aimed at the tool. To let IK move the positioner,
+[choose the standalone axis as the Target Bone](#aim-at-a-positioner).
 
 ## 1. Open the dialog
 
@@ -80,9 +81,24 @@ TCP relative to the wrist. A standalone axis carries only what you attach.
 Press **OK**. The axis appears in the External Axes panel, and its slider is in **Joints
 (FK)**.
 
-It starts **held**: an external axis is usually positioned by hand, and the arm reaches from
-wherever it stands. With Live IK on, drag the slider and the arm tries to keep the tool on its target. With Live IK off, key the track along with the joint poses. For an axis on the tool chain, release the
-hold pin to let IK move the axis too, say to reach past the arm's own range along the track.
+The new axis starts **held**. With Live IK off, pose the rail with its
+slider and key it along with the arm. With Live IK on and the tool targeted,
+move the pinned rail to see the arm compensate. Release its pin to let IK
+use the rail to extend the arm’s reach.
+
+### Aim at a positioner { #aim-at-a-positioner }
+
+To animate a standalone positioner while the arm follows the tool target,
+key the positioner’s slider by hand. Follow these steps to drive the positioner with IK.
+
+1. Add an IK target if needed. In **Robot Settings → Bones**, click the
+   circle beside the standalone axis to set it as the **Target Bone**.
+2. In **Target (IK)** confirm that **Solving to** names the positioner.
+   Release its hold pin in **Joints (FK)** and enable **Live IK**.
+3. In Pose Mode rotate the target about the positioner’s axis. Stay within
+   its travel. The positioner now follows the target.
+4. To resume arm work, pin the positioner again and select **Tool** in
+   **Bones**. Check **Solving to** before posing the arm.
 
 !!! tip "No waiting while you adjust it"
     Right after **OK**, the *Adjust Last Operation* panel lets you change the axis, and every

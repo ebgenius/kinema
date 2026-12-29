@@ -130,7 +130,7 @@ actually has limits for that quantity. [Check the limits](tutorials/check-motion
 
 - For an undefined xacro substitution, supply the required
   [arguments](tutorials/import-your-own.md#arguments).
-- For a missing ROS package, keep `package.xml` and the original directory
+- For a missing ROS package, keep `package.xml` or ROS 1 `manifest.xml` and the original directory
   layout. Add the common parent under [Package Search Paths](reference/preferences.md#package-search-paths).
 - For an MJCF file, check for unsupported ball joints. If only a companion
   `.mtl` is missing, verify the geometry and colours before treating it as
@@ -143,6 +143,9 @@ Verify **Catalog Folder**, the index and the listed local file. A GitHub
 source ZIP lacks Git metadata and submodule contents. [Clone the catalog
 with Git](getting-started/first-robot.md#2-find-the-robot), initialize the
 model’s submodule and point **Catalog Folder** at the clone. Search again.
+If the importer names another required submodule, initialize it too and
+retry **Import**. For example, TurtleBot 4 also needs the Create 3
+description from `create3_sim`. Repeat for any remaining dependencies.
 Alternatively download the full model package and use **Import URDF File…**.
 See [Robot catalog](reference/catalog.md#what-you-get).
 
