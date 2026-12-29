@@ -254,10 +254,8 @@ class TestBlends:
         )
         assert progress == pytest.approx([0.2, 0.2, 0.21, 0.79, 0.8, 0.8])
 
-    def _going_back(self, monkeypatch, before, now):
-        """The step cost's two going-back residuals, as a share of the line,
-        for a tool moving from ``before`` to ``now`` metres along a metre-long
-        line that blends 200 mm at either end."""
+    def _tool_costs(self, monkeypatch):
+        """The actual line costs on a single joint that slides along X."""
         jaxlie = pytest.importorskip("jaxlie")
         jnp = self.jnp
 
@@ -267,7 +265,7 @@ class TestBlends:
                 return function
 
         monkeypatch.setattr(trajectory, "_costs", {})
-        _, stepped, _ = trajectory._line_costs(type("Jaxls", (), {"Cost": Cost})(), jaxlie)
+        _, stepped, corner = trajectory._line_costs(type("Jaxls", (), {"Cost": Cost})(), jaxlie)
 
         class Robot:
             """One joint: the tool ``q`` metres along x, unturned."""
@@ -276,15 +274,42 @@ class TestBlends:
             def forward_kinematics(q):
                 return jnp.concatenate([jnp.asarray([1.0, 0.0, 0.0, 0.0]), q, jnp.zeros(2)])[None]
 
+        return Robot(), stepped, corner
+
+    def test_tool_rates_include_root_motion(self, monkeypatch):
+        robot, step, corner = self._tool_costs(monkeypatch)
+        jnp = self.jnp
+        # A still joint rides Root 0.25 m in one second, then stops.
+        vals = {name: jnp.zeros(1) for name in ("before", "now", "after")}
+        start = jnp.asarray([1., 0., 0., 0., 0., 0., 0.])
+        end = start.at[4].set(1.)
+        base = jnp.eye(4)[:3]
+        moved = base.at[0, 3].set(0.25)
+        centres, radii = jnp.zeros((2, 3)), jnp.zeros(2)
+        costs = step(
+            vals, robot, "now", "before", start, end, start, end, start, 0, 0., 0., jnp.eye(3),
+            1., 0.125, 0.1, 0., 1., radii, radii, centres, radii, centres, radii, base, moved,
+        )
+        assert float(costs[2]) == pytest.approx(_rounded(1., trajectory.LIMIT_BAND))
+        acceleration = corner(
+            vals, robot, "before", "now", "after", start, 0, jnp.eye(3), 1., 1.,
+            base, moved, moved,
+        )
+        np.testing.assert_allclose(acceleration, [-0.25, 0., 0.])
+
+    def _going_back(self, monkeypatch, before, now):
+        """The two going-back residuals for a metre line blending 200 mm at either end."""
+        robot, stepped, _ = self._tool_costs(monkeypatch)
+        jnp = self.jnp
         start = jnp.asarray([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
         end = jnp.asarray([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0])
         centres = jnp.asarray([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
         radii = jnp.asarray([0.2, 0.2])
         residuals = stepped(
-            {"now": jnp.asarray([now]), "before": jnp.asarray([before])}, Robot(),
+            {"now": jnp.asarray([now]), "before": jnp.asarray([before])}, robot,
             "now", "before", start, end, start, end, start, 0, 0.0, 0.0, jnp.eye(3),
             1.0 / 24.0, 10.0, 0.1, 1.0, 0.0, jnp.zeros(2), jnp.zeros(2),
-            centres, radii, centres, radii,
+            centres, radii, centres, radii, None, None,
         )
         back, back_edge = (float(r) for r in residuals[:2])
         return back, back_edge

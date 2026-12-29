@@ -1135,6 +1135,8 @@ def keyed_job(context, rig, plan) -> tuple[Keyed | None, Outcome | None]:
     # Where every waypoint is on every frame of the job, for those taught
     # relative to an object that moves: see ops/references.py.
     placement = place_job(context, rig, plan)
+    if problem := sampled_scale_problem(placement):
+        return None, Outcome(False, "ERROR", problem)
 
     needs_ik = any(keyed_as(span, placement) == MOVE_LINEAR for span in plan)
     ik_name = ik_bone_name(rig)
@@ -1146,6 +1148,11 @@ def keyed_job(context, rig, plan) -> tuple[Keyed | None, Outcome | None]:
         ]
         if moving:
             names = ", ".join(f"'{name}'" for name in moving)
+            if placement.roots:
+                return None, Outcome(
+                    False, "ERROR", f"{names}: holding the tool while Root or a workpiece "
+                    "moves needs an IK target; add one",
+                )
             return None, Outcome(
                 False,
                 "ERROR",
@@ -1379,7 +1386,7 @@ class KINEMA_OT_generate_motion(KinemaWaypointOperator):
             ]
         # Placement samples the scene for relative poses. Defer that solve
         # until confirmed, so Cancel cannot run frame-change handlers.
-        if not playing_copy and not any(
+        if not playing_copy and not references.root_may_move(rig) and not any(
             references.reference_of(rig, w) is not None
             for span in plan for w in (span.start, span.end)
         ):
@@ -1442,7 +1449,7 @@ def generate_job(context, rig) -> Outcome:
                 # from there.
                 waypoint.pose = _flatten(references.local_pose(waypoint))
     for waypoint, values, _, _ in turned:
-        if references.reference_of(rig, waypoint) is None:
+        if not placement.roots and references.reference_of(rig, waypoint) is None:
             waypoint.q = values
 
     first, last = plan[0].start_frame, plan[-1].end_frame
@@ -1558,6 +1565,8 @@ def limit_remedy(rig, span) -> str:
     because its object moves, so a joint move wouldn't change it."""
     if _is_line(span):
         return "a joint move can get there inside the limits"
+    if references.reference_of(rig, span.start) is None:
+        return "move Root less while the tool is held there"
     return (
         f"{_held_on(rig, span)} takes the tool where the robot can't follow it; "
         f"move it less while the tool is held there"
@@ -1573,7 +1582,7 @@ def _is_line(span) -> bool:
 def _held_on(rig, span) -> str:
     """The object a hold is on, by name."""
     reference = references.reference_of(rig, span.start)
-    return f"'{reference.name}'" if reference is not None else "its object"
+    return f"'{reference.name}'" if reference is not None else "the waypoint as Root moves"
 
 
 def lines_into_limits(rig, plan, placement=None, solver=None) -> list:
@@ -1635,7 +1644,12 @@ def _key_linear_span(rig, span, ik_name: str, previous, placement, changed):
     rig.keyframe_insert(data_path="kinema_ik_enabled", frame=span.start_frame)
     goal = rig.pose.bones[ik_name]
     goal.rotation_mode = "QUATERNION"
+    # Blender converts goal.matrix to channels through the *current* parent.
+    # Give it the same local transform it would see at the key's own frame.
+    current = manager.root_pose(rig) if placement.roots and goal.parent else None
     for frame, pose in line_of(span, placement):
+        if current is not None:
+            pose = Matrix(current @ placement.to_solver[frame] @ np.asarray(pose))
         goal.matrix = pose
         if previous is not None:
             rotation = goal.rotation_quaternion.copy()
@@ -1699,7 +1713,7 @@ def needs_tracking(span, placement) -> bool:
     """Whether ``span`` has to follow a moving frame of reference on every frame:
     a linear move or a hold on an object that moves during it. A joint move
     ends where the object is; between, the tool's path is free, as it always is."""
-    if placement is None or not placement.relative:
+    if placement is None:
         return False
     if span.move != MOVE_LINEAR and not is_still(span):
         return False
@@ -1737,19 +1751,19 @@ def line_of(span, placement) -> list[tuple[int, Matrix]]:
     ]
 
 
-def _visit_key(rig, waypoint, frame: int):
+def _visit_key(rig, waypoint, frame: int, placement=None):
     """What a waypoint's joint values are kept under as the job meets it: the
     waypoint, at the base, where it holds one set; each visit, on an object."""
-    if references.reference_of(rig, waypoint) is None:
-        return waypoint.as_pointer()
-    return (waypoint.as_pointer(), int(frame))
+    if (placement and placement.roots) or references.reference_of(rig, waypoint) is not None:
+        return (waypoint.as_pointer(), int(frame))
+    return waypoint.as_pointer()
 
 
 def values_at(rig, waypoint, frame: int, changed=None) -> list[float]:
     """The joint values the job has at ``waypoint`` on ``frame``: as found for that
     visit, or for the waypoint, in ``changed``; as taught otherwise."""
     changed = changed or {}
-    key = _visit_key(rig, waypoint, frame)
+    key = (waypoint.as_pointer(), int(frame))
     if key in changed:
         return list(changed[key])
     if waypoint.as_pointer() in changed:
@@ -1818,15 +1832,16 @@ def follow_markers(rig, plan, placement=None):
     live IK hands a linear move over to the joint keys.
     """
     moved, seen, met = [], set(), []
+    sampled = placement is not None and bool(placement.roots)
     for span in plan:
         for waypoint, frame in ((span.start, span.start_frame), (span.end, span.end_frame)):
             key = (waypoint.as_pointer(), int(frame))
-            if references.reference_of(rig, waypoint) is not None:
+            if sampled or references.reference_of(rig, waypoint) is not None:
                 if key in seen:
                     continue
                 seen.add(key)
                 target = pose_of(waypoint, placement, frame)
-                if _differs(target, references.taught_pose(waypoint)):
+                if sampled or _differs(target, references.taught_pose(waypoint)):
                     met.append((waypoint, int(frame), target))
             elif waypoint.as_pointer() not in seen and marker_has_moved(waypoint):
                 seen.add(waypoint.as_pointer())
@@ -1843,7 +1858,7 @@ def follow_markers(rig, plan, placement=None):
     names = [pose_bone.name for pose_bone in builder.joint_bones(rig)]
     columns = [names.index(name) for name in chain.bone_names]
     held = manager.held_mask(rig, chain)
-    to_solver = np.linalg.inv(manager.root_pose(rig))
+    to_solver = None if sampled else np.linalg.inv(manager.root_pose(rig))
 
     refused, followed, visits = [], [], {}
     for waypoint in moved:
@@ -1858,12 +1873,27 @@ def follow_markers(rig, plan, placement=None):
     # A still object meets the job in one place however often: walked once.
     walked = {}
     for waypoint, frame, target in met:
+        if sampled:
+            # The pose stored at teaching includes the Root pose then. Start
+            # from the taught joints in solver space, even on a later visit to
+            # the same marker with Root elsewhere.
+            target = Matrix(placement.to_solver[frame] @ np.asarray(target))
         place = (waypoint.as_pointer(), tuple(round(v, 9) for v in _flatten(target)))
         if place not in walked:
             walked[place] = None
             if waypoint.dof == len(names):
-                walked[place] = _walk(chain, held, to_solver, columns, waypoint.q,
-                                      references.taught_pose(waypoint), target)
+                if sampled:
+                    start = Matrix(chain.forward(np.asarray(waypoint.q)[columns]))
+                    if _differs(start, target):
+                        walked[place] = _walk(chain, held, np.eye(4), columns, waypoint.q,
+                                              start, target)
+                    else:
+                        # Even a stationary Root can have keys. Solving an
+                        # unchanged pose would clamp joints taught with limits off.
+                        walked[place] = list(waypoint.q)
+                else:
+                    walked[place] = _walk(chain, held, to_solver, columns, waypoint.q,
+                                          references.taught_pose(waypoint), target)
         values = walked[place]
         if values is None:
             refused.append(_on_frame(waypoint, frame))
@@ -1976,8 +2006,8 @@ def settle_configurations(rig, plan, overrides=None, placement=None, solver=None
     refused, turned, shared, limited = [], [], [], []
     lined = set()  # waypoints an earlier linear move started or ended at
     for span in plan:
-        start_key = _visit_key(rig, span.start, span.start_frame)
-        end_key = _visit_key(rig, span.end, span.end_frame)
+        start_key = _visit_key(rig, span.start, span.start_frame, placement)
+        end_key = _visit_key(rig, span.end, span.end_frame, placement)
         if keyed_as(span, placement) != MOVE_LINEAR:
             if is_still(span) and start_key != end_key:
                 changed[end_key] = values_at(rig, span.start, span.start_frame, changed)
@@ -2049,7 +2079,12 @@ def _arrival(rig, span, chain, start_values, end_values, placement=None):
 
     q_start = np.array(start_values, dtype=float)[columns]
     q_end = np.array(end_values, dtype=float)[columns]
-    to_solver = np.linalg.inv(manager.root_pose(rig))
+    # A moving Root is already taken out before interpolating each step.
+    if placement and placement.roots:
+        to_solver = (np.eye(4) if needs_tracking(span, placement)
+                     else placement.to_solver[span.start_frame])
+    else:
+        to_solver = np.linalg.inv(manager.root_pose(rig))
 
     def solve(seed, pose: Matrix, on=chain):
         goal = to_solver @ np.array(pose, dtype=float)
@@ -2160,6 +2195,8 @@ def _line_steps(span, placement) -> list[tuple[float, Matrix]]:
             for fraction in _walk_fractions(start, end, span.frames)
         ]
     keyed = line_of(span, placement)
+    if placement.roots:
+        keyed = [(f, Matrix(placement.to_solver[f] @ np.asarray(pose))) for f, pose in keyed]
     steps = []
     for (frame, before), (_, after) in zip(keyed, keyed[1:], strict=False):
         for fraction in _walk_fractions(before, after):
@@ -2647,7 +2684,10 @@ def check_motion(context, rig) -> Outcome:
     if job is None:
         return failed
     plan = job.spans
-    checks, samples, solved = measure_job(context, rig, plan)
+    placement = place_job(context, rig, plan)
+    if problem := sampled_scale_problem(placement):
+        return Outcome(False, "ERROR", problem)
+    checks, samples, solved = measure_job(context, rig, plan, placement)
     if checks is not None:
         # Written before anything reads the job's fingerprint: the estimates
         # of frames needed, and the check stored with it.
@@ -2712,6 +2752,25 @@ def uneven_root(rig, evaluate: bool = True) -> str | None:
         return (
             f"Root's scale is {where}: a robot keeps one size, so remove the keys "
             f"or drivers on Root's Scale"
+        )
+    return None
+
+
+def sampled_scale_problem(placement) -> str | None:
+    """Constraints and parents can resize Root without keying its own scale."""
+    if placement.root_path is None:
+        return None
+    axes = placement.root_path[:, :, :3]
+    sizes = np.linalg.svd(axes, compute_uv=False)
+    signs = np.sign(np.linalg.det(axes))
+    if (
+        sizes.min() == 0
+        or sizes.max() - sizes.min() > ROOT_SCALE_TOLERANCE * sizes.max()
+        or np.any(signs != signs[0])
+    ):
+        return (
+            "Root's evaluated scale changes or is uneven: a robot keeps one size. "
+            "Check Root's constraints and parent"
         )
     return None
 
@@ -3033,7 +3092,9 @@ def replacement_range(rig, plan=None):
     switch = end.move == MOVE_LINEAR
     if not switch and is_still(end):
         reference = references.reference_of(rig, end.end)
-        if reference is not None:
+        if references.root_may_move(rig):
+            switch = True
+        elif reference is not None:
             switch = before_optimize.playing_before(rig) or any(
                 references.may_move(obj, end.start_frame, end.end_frame)
                 for obj in (rig, reference)

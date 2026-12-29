@@ -11,8 +11,8 @@ way: the marker's parent is what is read (:func:`reference_of`).
 Where a waypoint is on a frame is the object's pose there, in rig space, times
 the waypoint's pose in the object's space. :class:`Placement` reads the
 objects' poses over a job's frames once, and Generate Motion, the Motion Check
-and Optimize Motion all ask it. A job with no waypoint relative to anything
-reads nothing, and is placed exactly as it was before there was a choice.
+and Optimize Motion all ask it. The same pass samples an animated Root, which
+places the solver in rig space. Static jobs need no scene traversal.
 
 The joints a waypoint was taught in hold where it was taught, in rig space,
 which the waypoint keeps (``taught``). Wherever the job meets it somewhere
@@ -23,6 +23,7 @@ those, so every visit keeps the configuration taught.
 from __future__ import annotations
 
 import hashlib
+from functools import cached_property
 from types import SimpleNamespace
 
 import bpy
@@ -688,13 +689,33 @@ def may_move(obj, first, last):
     return False
 
 
+def root_may_move(rig) -> bool:
+    """Whether Root's pose needs evaluating on the job's frames."""
+    from ..rig import builder
+
+    root = rig.pose.bones.get(builder.ROOT_BONE)
+    if root is None:
+        return False
+    if root.constraints or root.parent:
+        return True
+    anim = rig.animation_data
+    if anim is None:
+        return False
+    # Changing scale is refused separately. A keying set can still key a
+    # constant scale without making the robot move.
+    paths = {root.path_from_id(channel) for channel in BONE_TRANSFORM if channel != "scale"}
+    if any(d.data_path in paths and not d.mute for d in anim.drivers):
+        return True
+    return bool(_animation(rig, paths)[1])
+
+
 class Placement:
     """Where a job's waypoints are, frame by frame, in rig space.
 
     Each frame of reference's pose in rig space is read for every frame asked
     for, once, by stepping the scene there with the handlers suspended, and the
-    scene is put back where it was. With nothing relative to any object there
-    is nothing to read: every waypoint is where its marker is, on every frame.
+    scene is put back where it was. Root affects the solver and IK goal parent,
+    while waypoint poses and Motion Check stay in rig space.
     """
 
     def __init__(self, rig, waypoints, frames=(), scene=None):
@@ -708,17 +729,37 @@ class Placement:
                 self.references[reference.as_pointer()] = reference
         self._at: dict[int, dict[int, Matrix]] = {}
         frames = sorted(set(int(f) for f in frames))
-        if self.references and frames:
-            self._read(frames, scene or bpy.context.scene)
+        sample_root = root_may_move(rig)
+        self.roots: dict[int, np.ndarray] = {}
+        self.root_path: np.ndarray | None = None
+        if (self.references or sample_root) and frames:
+            self._read(frames, scene or bpy.context.scene, sample_root)
+        if self.roots:
+            self.root_path = np.array([pose[:3] for pose in self.roots.values()])
 
-    def _read(self, frames, scene) -> None:
+    @cached_property
+    def to_solver(self) -> dict[int, np.ndarray]:
+        """Invert the job poses only after checking the sampled scales."""
+        if not self.roots:
+            return {}
+        return {f: np.linalg.inv(self.roots[f]) for f in self._at}
+
+    def _read(self, frames, scene, sample_root) -> None:
         from .. import handlers
+        from ..solver import manager
 
         original, subframe = scene.frame_current, scene.frame_subframe
         try:
             with handlers.suspended():
-                for frame in frames:
+                # The tool's acceleration at either end uses one more pose,
+                # just as Motion Check does. Only Root is needed there.
+                times = [frames[0] - 1, *frames, frames[-1] + 1] if sample_root else frames
+                for frame in times:
                     scene.frame_set(frame)
+                    if sample_root:
+                        self.roots[frame] = manager.root_pose(self.rig)
+                        if frame < frames[0] or frame > frames[-1]:
+                            continue
                     self._at[frame] = {
                         key: in_rig(self.rig, obj) for key, obj in self.references.items()
                     }
@@ -764,7 +805,12 @@ class Placement:
         return False
 
     def tracks(self, span) -> bool:
-        """Whether ``span`` follows a moving frame of reference on every frame."""
+        """Whether the goal moves relative to Root or a waypoint's reference moves."""
+        if self.roots:
+            start = self.roots[span.start_frame]
+            if any(np.max(np.abs(self.roots[f] - start)) > TRACK_TOLERANCE
+                   for f in range(span.start_frame + 1, span.end_frame + 1)):
+                return True
         return self.moves(span.start, span.start_frame, span.end_frame) or self.moves(
             span.end, span.start_frame, span.end_frame
         )

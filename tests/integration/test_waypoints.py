@@ -614,6 +614,30 @@ class TestGeneration:
         assert "FINISHED" in bpy.ops.kinema.remove_waypoint(index=0)
         assert arm6.kinema_active_waypoint == 0
 
+    def test_constant_root_keys_keep_joints_outside_unenforced_limits(
+        self, addon, builder, fixture_dir, clean_scene
+    ):
+        import bpy
+
+        assert "FINISHED" in bpy.ops.kinema.build_robot(
+            filepath=str(fixture_dir / "arm6.urdf"), enforce_limits=False
+        )
+        rig = next(o for o in bpy.data.objects if builder.is_kinema_rig(o))
+        bpy.context.view_layer.objects.active = rig
+        rig.select_set(True)
+        root = rig.pose.bones[builder.ROOT_BONE]
+        root.location.x = 0.02
+        for frame in (1, 21):
+            root.keyframe_insert("location", frame=frame)
+
+        taught = list(Q1)
+        taught[1] = -2.7  # arm6's second joint has a lower limit of -2.5.
+        _teach(builder, rig, 1, Q0, "JOINT", "home")
+        _teach(builder, rig, 21, taught, "JOINT", "reach")
+        assert "FINISHED" in bpy.ops.kinema.generate_motion()
+        bpy.context.scene.frame_set(21)
+        np.testing.assert_allclose(_q(builder, rig), taught, atol=1e-6)
+
     def test_a_linear_span_without_an_ik_target_is_refused(
         self, addon, builder, fixture_dir, clean_scene
     ):

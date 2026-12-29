@@ -522,10 +522,20 @@ space: moving or scaling the robot's object doesn't change them, as it doesn't c
 a controller reports. A turn is read from the tool's rotation alone, as Trace Tool reads it,
 whatever scale the Root bone has.
 
+You can key Root's position and rotation during a job. Generate Motion and Optimize
+Motion use Root's pose at each frame, so you can run them from anywhere on the timeline.
+If Root moves during a hold, the tool needs an IK target to stay at the waypoint.
+Without one, Generate Motion refuses the job. Use **Add IK Target** first, then
+**Generate Motion**. Generate the motion again after editing Root's keys.
+
 Root may be scaled, but the same on every axis: a robot of another size. Scaled more along
 one axis than another, it shears every rotation under it, so the robot isn't rigid and
 neither a line nor a turn means what it says. Generate Motion, Check Again and Optimize
 Motion refuse it, naming Root's scale.
+
+If Root inherits motion from a parent or constraint, Kinema checks its evaluated
+scale throughout the job and one frame either side. The robot must keep the same
+size there too.
 
 They also refuse a Root whose scale is keyed or driven to change, even or not, since a robot
 keeps one size. That covers the active action, the job's own action, and any NLA strip that
