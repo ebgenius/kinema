@@ -140,7 +140,7 @@ Check report under **Motions** covers the job as a whole.
 | Control | What it does |
 |---|---|
 | **Ignore Motion Limits** | Skip joint speed and acceleration measurements on this rig. Limits remain visible in grey. |
-| **TCP Speed Limit** | Set the maximum tool speed on linear moves. Zero disables this check. |
+| **TCP Speed Limit (m/s)** | Set the maximum tool speed on linear moves. Zero disables this check. |
 | **⟨joint⟩  ⟨speed⟩ of ⟨limit⟩** | One row per joint that has a limit. Red, with a warning icon, while it is over |
 | **Frame N at F fps** | The frame being measured, and the frame rate the speeds assume |
 | **Load Joint Limits…** | Read limits from a MoveIt or ros2_control `joint_limits.yaml` |
