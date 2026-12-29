@@ -1,5 +1,5 @@
 site_name: Kinema
-site_description: Animation-ready robot rigs in Blender — import any robot, get a clean armature with correct IK.
+site_description: Animate robot rigs in Blender with FK keyframes, IK targets or waypoint motion.
 site_url: https://ebgenius.github.io/kinema/
 site_author: Eugenio Bernardi
 
@@ -92,11 +92,16 @@ nav:
   - Getting started:
       - Install: getting-started/install.md
       - Your first robot: getting-started/first-robot.md
-  - Tutorials:
+  - Animate in Blender:
       - Pose a robot by hand: tutorials/pose-fk.md
+      - Animate by hand: tutorials/animate-by-hand.md
       - Animate with an IK target: tutorials/animate-ik.md
+      - Takes and selected keys: tutorials/takes.md
+  - Plan and check motion:
       - Teach a robot a job: tutorials/teach-a-job.md
+      - Check and optimize: tutorials/check-motion.md
       - Put a robot on a track: tutorials/external-axes.md
+  - Delivery and import:
       - Bake and hand off: tutorials/bake.md
       - Import your own robot: tutorials/import-your-own.md
   - Concepts:

@@ -1,160 +1,82 @@
 # Animate with an IK target
 
-Inverse kinematics runs the problem backwards: you say where the tool should be, and the
-solver works out the joint angles that put it there. For any shot where the robot has to
-reach, follow, place or trace, this is the workflow.
+Animate the tool directly when it needs to follow a prop, point at a mark or
+land on a surface. Kinema solves the arm pose as you move an ordinary Blender
+pose bone. You can hand-edit its F-Curves throughout the shot.
 
 ## Add the target
 
-Select the rig, open **Inverse Kinematics**, click **Add IK Target**.
+1. Start with a bent arm. On the [UR5e](../getting-started/first-robot.md)
+   try the first pose from [the manual shot](animate-by-hand.md). Make sure the
+   [tool centre point](../concepts/tcp.md) is at the intended contact point.
+2. Open **Target (IK) → Add IK Target**. The control appears at the tool,
+   the IK collection becomes visible and Live IK starts. Allow time for
+   PyRoki to load or compile the solver on first use.
+3. Select the armature and switch to **Pose Mode**. Select the small box around
+   the tool marker. The control is parented to the Root. Choosing the mesh in
+   Object Mode would move the geometry instead.
 
-Three things happen:
+![Selected cyan IK control at the UR5e tool](../assets/images/kinema_ik_target.png){ .screenshot }
 
-1. A control appears at the robot's [tool centre point](../concepts/tcp.md), snapped to
-   wherever the tool currently is — adding a target never disturbs the pose you had.
-2. The `Kinema/IK` bone collection is unhidden so you can see and select it.
-3. The solver compiles for this robot, behind a wait cursor.
+## Key a reach and return
 
-!!! warning "The first solve takes about 15 seconds"
-    That wait cursor is a one-off compilation. It is paid up front, on purpose, rather than
-    landing on your first drag of the control. Every solve afterwards is a few milliseconds.
-    See [Forward and inverse kinematics](../concepts/ik.md#why-the-first-solve-is-slow).
+Use an unanimated rig and set Blender’s transform orientation to **Global**.
 
-    It is once per **bone you aim at**, not once per robot — so pointing the target at a new
-    bone pays it again. A handful of recent ones stay compiled, so scrubbing over a hand-off
-    is free after the first pass.
+1. At frame **1**, select only the target. Use **K** in the 3D Viewport and
+   choose **Location & Rotation**. You can also insert keys over the Location
+   and Rotation fields in **N → Item** with **I**. Check for keys in the
+   Dope Sheet. **Key All** in Kinema keys the robot joints.
+2. Go to **25**. Press **G**, **Z**, type **-0.12** and confirm in a
+   metre-scale scene. The tool should descend 12 cm. Key location and
+   rotation again. If it cannot follow, undo and try a smaller move.
+3. At **37** key the same target transform again for a pause. At **61** copy
+   the first pose back by duplicating its key column in the Dope Sheet with
+   **Shift+D**, **60**, **Enter**.
+4. Scrub with **Live IK** enabled. Verify the tool follows the box at the
+   middle of the move as well as both ends. Check the elbow from the side.
 
-![Screenshot: the Inverse Kinematics panel just after adding a target.](../assets/images/kinema_ik_solve.png){ .screenshot }
+## Shape the path by hand
 
-## Move it
+Kinema’s **Graph Editor** normally filters to joints. In Pose Mode select
+the target again after opening the editor or turn off **Only Show Selected**
+in the editor and expand the target’s channels. Press **Home**. Turn off
+**Normalize** to inspect actual distances.
 
-Grab the control and move it. The arm follows, live, respecting every joint limit.
+For the vertical reach, leave X and Y constant and shape Z. Try **T → Bézier**
+and **V → Auto Clamped** for a soft landing. Inspect the flat segment from
+25 to 37. For an arc, add a sideways **Location** key halfway down. For a
+diagonal line keep the axes synchronized. Different easing on X and Z will
+bend it. Use [Trace Tool](check-motion.md#trace-the-path) to see the result.
 
-The control is parented to the rig's root, never into the arm itself — an IK goal that
-moved with the arm it drives would chase its own tail.
+## If the tool falls behind
 
-It is an ordinary pose bone. Grab, rotate, scale-locked, keyframable, constrainable. You
-can parent it to a moving object, copy its transform from a path, or drive it with any
-Blender rig you already know how to build.
+![Target Bone, Snap to Tool, Configuration and IK Solver Statistics](../assets/images/kinema_ik_solve.png){ .screenshot }
 
-## The panel while you work
-
-| Control | What it does |
-|---|---|
-| **Live IK** toggle | Solve continuously as the target moves. On by default after you add a target. |
-| **Solver** dropdown | PyRoki, NumPy, or Off — see below |
-| **Target Bone** | Which bone the solver aims at — see below |
-| **Key Target Bone** | Keyframe that choice, so a shot can hand the goal from one bone to another |
-| **Solving to '⟨bone⟩'** | Which bone that resolves to right now |
-| **Snap to Tool** | Jump the target back onto the tool's current position |
-| **✕** | Remove the IK target, returning the rig to plain FK |
-| **Configuration** | Collapsible. **Find Solutions** and the ◀ ▶ arrows: the other ways the arm can reach this pose — see below |
-| **Elbow Swivel** | Collapsible, on arms with a joint to spare. A ring that swings the elbow while the tool holds — see below |
-| **Bake to Keyframes** | [Solve every frame and key the joints](bake.md) |
-
-Underneath sits a readout: **Last solve: N ms**, plus a summary of how well the last
-solve converged.
-
-### When the readout turns red
-
-If a solve takes longer than the solve budget (33 ms by default), live updates pause and
-the panel says **Over budget; live updates paused**. This protects the viewport from
-becoming unusable on very high-DoF rigs — a humanoid with fifty joints is a much bigger
-problem than a six-jointed arm.
-
-You can raise the budget in [Preferences](../reference/preferences.md), or switch to the
-NumPy solver, or simply keep working and bake at the end.
-
-### The Solver dropdown
-
-- **PyRoki** — the real solver. Understands joint limits, singularities and multi-turn
-  joints. Use this.
-- **NumPy** — a lightweight fallback. Faster to start, less clever near singularities.
-  Useful on huge rigs, or if PyRoki is unavailable.
-- **Off** — leave the target in place but stop it driving the rig. Hands control back to
-  the [FK sliders](pose-fk.md).
+- **Live IK paused** — turn it on for target playback. To move from FK to IK,
+  first use **Snap to Tool** to bring the box to the current tool pose.
+- **Unreachable pose** — move closer, relax the requested rotation or bend a
+  straight elbow. Check for pinned joints. Open **Configuration → Find Solutions**
+  and step through alternatives. **Auto Config** can search when the current
+  configuration fails. Watch for an abrupt elbow change.
+- **Slow first drag** — open **IK Solver Statistics**. The solve budget can
+  reduce updates while dragging. Release the control and check the final pose.
+  Check **Kinema Settings → Solver** for the selected backend and any fallback.
+- **Extra joints** — pin a rail to place it by hand. On a suitable redundant arm,
+  use **Elbow Swivel** with PyRoki to guide the elbow while keeping the tool in
+  place. See [spare joints](../concepts/ik.md#spare-joints-rails-and-the-elbow).
 
 ## Aiming at a different bone
 
-By default the solver aims at the [tool centre point](../concepts/tcp.md). It does not have
-to. Every joint bone gets a radio button in the [**Bones**
-panel](../reference/sidebar.md#bones), and clicking one re-roots the chain there.
-
-This matters on redundant robots. A Panda imports with its tool frame on a fingertip, which
-puts the gripper's finger joints inside the chain. They are slides, so **Add IK Target**
-[holds them](../concepts/ik.md#spare-joints-rails-and-the-elbow) the way it holds a rail.
-But the arm is still solving to a finger rather than to its hand. Aim at the flange instead,
-and the chain is the seven arm joints it should be.
-
-Switching snaps the control onto the new target, so the arm does not jump.
+The filled circle in **Robot Settings → Bones** tells you which bone IK aims at.
+Choose the wrist if the default tool sits on a gripper finger. The control
+snaps to the new goal. Verify **Solving to** under **Target (IK)**.
 
 ### Keyframing which bone
 
-The choice is animatable, so a shot can hand the goal from the wrist to the elbow part-way
-through — useful when one part of a move is led by the tool and the next by the arm.
+Key the current choice with the diamond beside **Target Bone**. At the handover
+frame choose the new bone, key that choice again and key the target’s new
+transform. Check both sides of the switch one frame at a time. A keyed target
+will follow its own keys on the next evaluation.
 
-Use **Key Target Bone** beside the field rather than <kbd>I</kbd>. The target is an index,
-not a quantity, and its keys have to *step* between values. Interpolated, a hand-off from
-the tool point to joint 3 would pass through joints 1 and 2 on the frames in between and
-solve two chains you never asked for. The button forces the channel to step; the keyframe
-menu does not.
-
-[Baking](bake.md) follows a keyed target, and keys every joint that is active anywhere in
-the range.
-
-## When the arm reaches the wrong way
-
-The tool is where you want it, but the elbow is on the wrong side, or the wrist has flipped.
-That's the arm reaching the same pose a different way, and it isn't wrong. Most arms have
-several ways to reach a pose, and the solver picks the one nearest where the arm already
-was.
-
-- **Choose another.** Open **Configuration** and click **Find Solutions**, then step through
-  them with ◀ ▶. Applying one only writes joint values, so key it with **Key All** in the
-  Joints panel.
-- **On a seven-axis arm, swing the elbow.** **Add Elbow Swivel** puts a ring on the
-  shoulder-to-wrist line. Turn it, and the elbow swings round while the tool stays exactly
-  where it is. The ring's angle keys like any rotation.
-- **On an arm on a rail, move the rail yourself.** The rail is held by hand, so drag it and
-  the arm reaches from its new position.
-
-See [several ways to reach one pose](../concepts/ik.md#several-ways-to-reach-one-pose) and
-[spare joints](../concepts/ik.md#spare-joints-rails-and-the-elbow).
-
-## Snap to Tool
-
-Two situations leave the target and the tool in different places:
-
-- You posed the arm with FK sliders while the solver was **Off**
-- A solve failed to converge, so the tool did not reach the goal
-
-**Snap to Tool** puts the target back on the tool. It is the "resynchronise" button — use
-it whenever the control and the robot appear to disagree.
-
-## The animation loop
-
-1. Enable **Live IK**
-2. Move to a frame
-3. Position the IK target where the tool should be
-4. Keyframe the target — <kbd>I</kbd> in the viewport, like any bone
-5. Repeat
-
-You are keyframing one control through space instead of six joint angles. Scrub the
-timeline and the arm solves each frame as it plays.
-
-!!! tip "Playback is solving in real time"
-    While Live IK is on, every frame you scrub through is being solved. That is fine for
-    review, but it makes playback slower than the finished animation will be, and it means
-    the motion only exists while Kinema is installed. [Bake](bake.md) when you are happy.
-
-## What good IK looks like
-
-Watch for these while you work:
-
-- **The arm flipping between two configurations** as the target crosses a boundary. Real
-  robots do this too; it is a property of the geometry, not a bug. Keyframe through it, or
-  route the target around it.
-- **The tool stopping short of the goal.** The target is outside the robot's reach, or a
-  joint limit is in the way. The readout will tell you the solve did not converge.
-- **Sudden speed near a fully-extended arm.** That is a singularity —
-  [what it is and why it happens](../concepts/ik.md#singularities).
+Finish with [Bake to Keyframes](bake.md) for playback without the live solver.
+For a path specified by reusable endpoints, see [Teach a job](teach-a-job.md).

@@ -1,77 +1,53 @@
 # Pose a robot by hand
 
-Forward kinematics (FK) means setting each joint angle yourself and letting the robot's
-shape follow. It is the same thing you do when you pose an ordinary Blender armature bone
-by bone.
-
-Kinema gives you a slider per joint in the **Joints (FK)** panel.
-
-![Screenshot: the Joints (FK) panel, one slider per joint.](../assets/images/kinema_joints_sliders.png){ .screenshot }
+Forward kinematics (FK) gives you direct control over each joint. Start here when
+the elbow’s silhouette, a wrist flourish or the way the arm folds matters more
+than the exact route of the tool.
 
 ## The sliders
 
-Each row is one joint, labelled with the name it has in the manufacturer's data —
-`shoulder_pan_joint`, `elbow_joint`, and so on. Those names are worth reading: they tell
-you what the joint physically does, which is usually more useful than counting bones.
+1. Select the armature in the viewport or Outliner. Open **N → Kinema** and
+   check the robot name at the top. In Object Mode the panel can keep showing
+   the last rig after you select another object.
+2. If the quick bar says **Add IK Target**, you can pose immediately.
+   Otherwise turn **Live IK** off. Check again after changing frames if the
+   switch is animated.
+3. In **Joints (FK)** start near the base and work outwards. Turn the base,
+   lift the shoulder, bend the elbow and adjust the wrist last. Orbit to check
+   the bend in depth.
+4. Type a precise value or drag a slider. Rotations use Blender’s angle display.
+   A slide uses distance. The pin holds a joint for the IK solver. It does
+   not insert a key. A mimic joint follows its source through a driver.
 
-Every slider is clamped to that joint's **real range of motion**. If the elbow stops at
-150°, the slider stops at 150°. You are not fighting the rig; you are being told what the
-machine can do.
+![UR5e joint values and keying controls](../assets/images/kinema_joints_sliders.png){ .screenshot }
 
-!!! info "Why one axis per bone"
-    Each joint bone rotates on exactly one axis, with the bone's local Y aligned to the
-    real joint axis. That is what makes a single slider meaningful. See
-    [Links, joints and DoF](../concepts/links-and-joints.md).
-
-You can also grab the bones directly in the viewport — they are ordinary pose bones with
-rotation limits applied. The sliders and the viewport are two views of the same thing.
+The rig uses its description’s joint ranges when limits are enforced. Two
+links can still pass through each other. Watch the silhouette as you pose.
 
 ## Rest Pose
 
-**Rest Pose** returns every joint to zero.
-
-Zero is not an arbitrary "cleared" state — it is the robot's documented home
-configuration, the pose its own manufacturer treats as neutral. For most arms that is
-straight up. It is the fastest way to get un-lost after experimenting.
+Use **Rest Pose** to return to the rig’s rest configuration. Turn off Live IK
+first and check Auto Keying before resetting. A reset does not erase the Action.
+Scrubbing can bring back a keyed pose. To keep the new pose, key it on the
+intended frame.
 
 ## Key All
 
-**Key All** inserts a keyframe on every joint channel at the current frame.
+At frame 1 click **Key All**. Move to frame 24, change one slider and press
+**Key All** again. Scrub backwards. You should see the arm pass through both
+poses. This keys the joints, so animate the Root, a prop or the IK target
+separately. If the control is unavailable, check the playback destination,
+any covering NLA strip and any active bake.
 
-This is the FK animation loop:
-
-1. Move to a frame
-2. Pose the joints
-3. **Key All**
-4. Repeat
-
-Keying *every* joint each time — rather than only the ones you moved — is deliberate.
-Partial keys on a kinematic chain produce drift that is maddening to debug later, because
-an unkeyed joint interpolates from wherever it happened to be.
-
-## When FK is the right tool
-
-FK is the honest choice when the motion **is** about the joints:
-
-- A joint-by-joint calibration or inspection sweep
-- Showing off a specific axis — "watch the wrist rotate"
-- Matching a photograph or a video reference pose
-- Any shot where a robot demonstrates its own range of motion
-
-FK is the wrong tool when the motion is about **where the tool goes** — reaching a point,
-following a surface, tracing a path in space. Doing that with joint sliders means solving
-six angles in your head, per frame. That is what
-[IK](animate-ik.md) is for.
-
-Most real shots use both: FK to establish a pose, IK for the part where the tool has to be
-somewhere specific.
+**Teach Waypoint…** can also save a pose for reuse. Leave it alone if you only
+want Blender keys. Continue to [shape a full shot](animate-by-hand.md).
 
 ## Mixing FK and IK
 
-You can switch freely. The **Solver** dropdown in the Inverse Kinematics panel has an
-**Off** setting that leaves the IK target in place but stops it driving the rig, handing
-control back to the joint sliders.
+For a single difficult pose, add an IK target and use it to find a comfortable
+shape. With the arm in position, **Key All** on that frame. Turn **Live IK**
+off and check the joint keys by leaving the frame and returning. To pose the
+next key with the target, use **Snap to Tool** before resuming Live IK.
 
-That is the clean way to animate a shot that is FK for one section and IK for another:
-keyframe the joints in the FK section, set the solver to Off for those frames, and let IK
-take over where you need it.
+If the tool must stay planted between those poses, [key the target](animate-ik.md)
+instead. FK interpolation between two correct endpoints can still let the tip drift.

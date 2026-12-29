@@ -12,16 +12,16 @@ Kinema adds them to the rig as ordinary joint bones. Each one gets:
 
 - a slider in **Joints (FK)**;
 - a hold pin;
-- limits and a top speed, checked by [Velocity Limits](../reference/sidebar.md#velocity-limits);
+- limits and a top speed, checked by [Motion Limits](../reference/sidebar.md#velocity-limits);
 - keys and bake, like any imported joint.
 
 PyRoki solves through them.
 
 ## 1. Open the dialog
 
-Open the **External Axes** panel and click **Add External Axis…**.
+Open **Robot Settings → External Axes** and click **Add External Axis…**.
 
-![Screenshot: the Add External Axis dialog, with its preview in the viewport.](../assets/images/kinema_external_axis.png){ .screenshot }
+For a first test, save a copy and add a single straight track before creating a motion plan.
 
 Start from a **Preset**. Each one only fills in the fields below it, so you can change any of
 them afterwards:
@@ -46,7 +46,7 @@ The **Mount** says what the axis carries:
 - **Motion and Direction:** linear or rotary, along or about ±X, ±Y or ±Z of where the axis
   sits. A rotary axis can be **Continuous**, with no end stops.
 - **Lower** and **Upper:** its travel.
-- **Top Speed:** what [Velocity Limits](../concepts/ik.md#joint-speed) warns past.
+- **Top Speed:** what [Motion Limits](../concepts/ik.md#joint-speed) warns past.
 
 ## 3. Place it, and watch it in the viewport
 
@@ -83,7 +83,7 @@ Press **OK**. The axis appears in the External Axes panel, and its slider is in 
 (FK)**.
 
 It starts **held**: an external axis is usually positioned by hand, and the arm reaches from
-wherever it stands. Drag the slider and the tool stays put while the arm follows. Release the
+wherever it stands. With Live IK on, drag the slider and the arm tries to keep the tool on its target. With Live IK off, key the track along with the joint poses. Release the
 hold pin to let IK move the axis too, say to reach past the arm's own range along the track.
 
 !!! tip "No waiting while you adjust it"
@@ -92,6 +92,19 @@ hold pin to let IK move the axis too, say to reach past the arm's own range alon
     simpler NumPy solver, and the IK panel says *PyRoki waits until the edit is done*. It
     compiles once, when you move on or leave the axis alone for ten seconds. See
     [why the first solve is slow](../concepts/ik.md#why-the-first-solve-is-slow).
+
+### Key a rail move by hand
+
+1. Choose **Linear Track**, select the direction and check both preview
+   stops. For a test with room to travel, use a range from 0 to 1 m.
+2. With Live IK off, set the rail slider to **0 m** at frame 1. Use
+   **Key All**. At frame 49, set **0.5 m** and key again.
+3. In **Graph Editor**, isolate the slide channel and turn off Normalize.
+   Try Linear for constant speed, then Bézier for a softer start. At
+   24 fps the half-metre travel takes two seconds. Check the peak speed
+   in **Motion Limits** when you ease the ends.
+4. To keep the tool over a mark instead, enable Live IK with the rail
+   pinned, then check reach across the full travel before baking.
 
 ## Two tracks, or a track and a turntable
 

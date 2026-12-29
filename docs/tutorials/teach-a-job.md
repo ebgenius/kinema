@@ -1,11 +1,8 @@
 # Teach a robot a job
 
-*About fifteen minutes. You need a robot imported and a TCP on it — [your first
-robot](../getting-started/first-robot.md) gets you there.*
-
-[Animating with an IK target](animate-ik.md) is Blender's own workflow: move the goal,
-keyframe it, move it again. It works, and for a robot waving at a camera it is the right
-tool.
+Use this workflow for a repeatable operation with prescribed endpoints or
+straight travel. If the main goal is expressive timing, you can
+[animate the whole shot by hand](animate-by-hand.md) instead.
 
 A **waypoint** stores the tool pose and taught joint values. It has no time of
 its own. Each **motion** connects two waypoints and sets its own **Start** and
@@ -13,7 +10,11 @@ its own. Each **motion** connects two waypoints and sets its own **Start** and
 
 ## 1. Add an IK target
 
-Open [Target (IK)](../reference/sidebar.md#inverse-kinematics) and click **Add IK Target**. The pick-and-place job below
+Start with a fresh [UR5e](../getting-started/first-robot.md) without keys
+and a 24 fps scene covering frames 1–75. Use a stationary, unscaled base.
+Set the six sliders in order to **−25°, −95°, 110°, −105°, −90°, 0°**.
+
+Open [Target (IK)](../reference/sidebar.md#inverse-kinematics) and click **Add IK Target**. The pick and retract below
 uses two straight moves, which need this control. A joint-only job on a
 stationary base can run without one.
 
@@ -21,13 +22,14 @@ stationary base can run without one.
 
 Put the playhead on frame 1.
 
-Pose the robot where you want it to start. Either drag the IK target, or use the **Joints
-(FK)** sliders — it makes no difference to what gets recorded.
+Use the folded pose from step 1. To adjust it now, move the IK control in
+Pose Mode. To use the FK sliders instead, pause Live IK and snap the
+target back to the tool afterwards.
 
 In **Waypoints**, click **Record**. A row appears, and an Empty appears in the viewport at
 the tool.
 
-Double-click the name and call it `home`.
+Name the waypoint `home` in the list.
 
 !!! info "Why a waypoint stores the joints"
     Several joint configurations can put the tool at the same pose. Kinema
@@ -38,7 +40,8 @@ Double-click the name and call it `home`.
 
 Move the playhead, pose the robot, **Record**. Repeat.
 
-A four-point pick-and-place is a good first job:
+This example practices a pick and retract. It moves the tool only. Animate
+the gripper and attachment of a part separately.
 
 | Playhead when recording | Name | Where |
 |---|---|---|
@@ -48,6 +51,14 @@ A four-point pick-and-place is a good first job:
 | 75 | `retract` | Straight back up, clear |
 
 Names are yours. Use ones you will recognise in three weeks.
+
+For the example **approach**, turn Live IK off, enter **6°, −72°, 83°,
+−101°, −90°, 0°**, then choose **Snap to Tool** and record. Enable Live IK.
+For **pick**, select the IK control in Pose Mode and move it down **0.12 m**
+along global Z. Record when the arm has followed. Raise it **0.12 m** on
+frame 75 and record **retract**. The two markers above the part coincide.
+
+![The recorded home, approach, pick and retract waypoints and Relative To control](../assets/images/kinema_waypoints.png){ .screenshot }
 
 ## 4. Say how it moves
 
@@ -59,16 +70,29 @@ its type. Check **From**, **To**, **Start** and **End** against this table.
 |---|---|---|---|---|
 | `home` | `approach` | 1–30 | **Joint** | Move above the part |
 | `approach` | `pick` | 30–50 | **Linear** | Lower the tool straight down |
-| `pick` | `retract` | 50–75 | **Linear** | Lift the part straight up |
+| `pick` | `retract` | 50–75 | **Linear** | Lift the tool straight up |
 
 **Joint** interpolates joint values. **Linear** keeps the tool on a straight
 path. A line can run into a joint limit even when both ends are reachable.
+
+![The pick motion from approach to pick, Linear on frames 30 to 50](../assets/images/kinema_generated_motion.png){ .screenshot }
+
+If a row is missing, click **Add** in **Motions** and set its endpoints and
+frames. The job runs in frame order. A gap at the same waypoint holds the
+pose. A gap between different points adds a joint move. Overlaps prevent
+generation. Correct the frames yourself or use **Resolve Overlaps** and
+verify the timing of all later moves.
 
 ## 5. Generate
 
 In **Motions**, click **Generate Motion** and scrub the timeline. Watch the
 arm approach the part, then check that the tool descends and retracts along
 the same line.
+
+Look at the tool on frames 30, 40 and 50. It should be halfway down on 40.
+If a Linear move changes configuration, re-teach an endpoint in the same
+elbow and wrist configuration or use Joint. If the tool stops while the
+goal continues, inspect the reported joint and frame for a limit.
 
 ## 6. Make it look right
 
@@ -79,12 +103,19 @@ To round a corner, set **Blend** on the motion arriving there and run
 **Optimize Motion**. To meet a waypoint at rest, choose **Stop** instead,
 regenerate, and optimize.
 
+You can leave the generated keys as they are or [edit a copy](takes.md)
+for a final performance pass. Regenerating uses the plan. It can replace
+changes made only in the Graph Editor.
+
 ## 7. Check the speeds
 
 Read the Motion Check results under **Motions**. If the robot moves too fast,
 give the move more frames and regenerate. Under **Robot Settings**, open
 [Motion Limits](../reference/sidebar.md#velocity-limits) to see which joints
 have speed and acceleration limits.
+
+See [Check a move](check-motion.md) for the expected speeds at 24 fps,
+path traces, collision shapes and optional optimization.
 
 ## 8. Change your mind
 
@@ -116,23 +147,34 @@ To keep the old pose, record it as a waypoint of its own before you drag.
 If an Empty is out of reach, or past a joint's limit, it's refused, with its name. Move it
 back, or pose the robot there and press **Update**.
 
-Baked keys are never touched.
+### Moving workpiece { #moving-workpiece }
+
+1. Select the approach waypoint, set **Relative To** to the fixture and
+   check that the marker stays put. Repeat for pick and retract. New
+   recordings inherit the highlighted waypoint’s reference.
+2. Move the fixture and generate again. The marker is parented to it and
+   its local transform describes the pose on the fixture. Avoid anything
+   carried by this robot. For a bone on a separate armature, use an Empty
+   attached to the bone as the reference.
+3. For an animated fixture, check every visit. A Linear move follows the
+   line in the moving reference and a hold stays on it. Both need an IK
+   target. A Joint move aims for the endpoint and can take a free path.
+4. Use **Check Again** after changing a driver or constraint that moves
+   the fixture. Deleting the fixture returns the points to their taught
+   robot-relative poses.
+
+### Moving base
+
+Animate **Root** location and rotation if the robot travels during the
+job. Regenerate after editing those keys. Add an IK target for a hold
+while Root moves. Keep Root scale constant and uniform throughout the
+job, including parent transforms and curve handles. If generation reports
+a scale error, inspect the evaluated scale on the reported frame and
+remove non-uniform or changing scale before trying again.
 
 ## 9. Hand it off
 
-When the shot is right, [bake](bake.md). That turns the whole thing — solved linear spans
-included — into plain joint curves that play back with Kinema uninstalled.
-
-## What this is not
-
-You choose the frames available for each move. **Optimize Motion** can change
-the pace within those frames, but a short move may still exceed a joint's
-speed or acceleration limit. Check the report after optimizing.
-
-Collision checks cover the capsules and obstacles you configure. They do
-not check the arm against itself.
-
-## Next
-
-- [Bake and hand off](bake.md) — make it render anywhere
-- [Waypoints and Motions](../reference/sidebar.md#waypoints) — pose and timing controls
+Verify the report and the animation you want to send. For a job with
+live IK, [bake a delivery copy](bake.md) and check it with live solving off.
+If you regenerate an NLA job, overlapping bakes can be muted. Inspect
+which tracks are playing before rendering.

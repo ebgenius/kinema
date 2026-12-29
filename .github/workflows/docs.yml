@@ -7,6 +7,8 @@ on:
     branches: [github-page]
     paths:
       - "docs/**"
+      - "overrides/**"
+      - ".github/scripts/build_docs.py"
       - "mkdocs.yml"
       - "pyproject.toml"
       - "uv.lock"
@@ -26,9 +28,12 @@ concurrency:
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/github-page'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
@@ -41,7 +46,7 @@ jobs:
       # --strict turns broken internal links and anchors into build failures,
       # which is what keeps the site honest as pages move.
       - name: Build site
-        run: uv run mkdocs build --strict
+        run: uv run --group docs python .github/scripts/build_docs.py
 
       - uses: actions/upload-pages-artifact@v3
         with:

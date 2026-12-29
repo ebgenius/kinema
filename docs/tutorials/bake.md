@@ -1,90 +1,63 @@
 # Bake and hand off
 
-While Live IK is running, your animation only exists as long as Kinema is installed and
-solving. **Bake to Keyframes** turns it into ordinary joint keyframes — a `.blend` that
-plays back anywhere, on any machine, with no add-on at all.
+**Hand-keyed FK** already uses ordinary joint curves. If the shot plays correctly
+with Live IK off, keep those sparse keys. You do not need a target or an IK bake
+for that workflow.
 
-This is the step that makes the work portable. Do it before you hand a file to a
-colleague, send it to a render farm, or archive it.
+**Live IK** needs the solver during playback. Bake the evaluated joints before
+sending the file to a machine without Kinema. A mixed job can include joint
+moves, tool-driven spans and holds. Check the full range.
+
+## Before baking
+
+1. Save a working `.blend` and a separate delivery copy. Set the scene range
+   and fps. Check the first and last poses, contacts and any changes of
+   configuration.
+2. Select the local, editable robot and confirm it has an IK target. If
+   **Return to Job** is visible, click it. Bake operates on the job or active
+   working Action. A take you were previewing may look different. Confirm
+   the intended performance is still playing before proceeding.
+3. For an NLA job, apply moved strip timing with **Generate Motion** first.
+   Check the replacement prompt before allowing any curve edits to be replaced.
+   Enable NLA playback and clear soloed tracks. If you compared an optimized
+   move, baking uses the optimized job.
 
 ## Bake it
 
-With an IK target on the rig, click **Bake to Keyframes** in the Inverse Kinematics panel.
+Open **Motions → Bake to Keyframes**. Blender opens **Bake IK to Keyframes**.
 
-![Screenshot:  the Bake to Keyframes dialog.](../assets/images/kinema_bake.png){ .screenshot }
+![Bake dialog covering the example job from 1 through 75, with Step 1 and both checkboxes on](../assets/images/kinema_bake.png){ .screenshot }
 
-| Option | Default | What it does |
-|---|---|---|
-| **Start** | scene start | First frame to bake |
-| **End** | scene end | Last frame to bake |
-| **Step** | 1 | Bake every Nth frame (1–10) |
-| **Disable Live IK** | on | Turn the live solver off afterwards |
-| **Clear Existing Keys** | on | Remove existing joint keys in the range first |
+| Control | How to choose |
+| --- | --- |
+| **Start**, **End** | Defaults to the scene range. Include the whole shot or just the span you want to replace. |
+| **Step** | Use **1** to sample each frame. With 2–10, Blender interpolates between samples and the tip may drift. |
+| **Disable Live IK** | Leave enabled to review the baked motion without the live solver overriding it. |
+| **Clear Existing Keys** | Leave enabled to clear existing joint keys in the range before writing. Retaining them can mix two versions of the gesture. |
 
-Start and End are prefilled from your scene's frame range, so the common case is to open
-the dialog and confirm.
+Confirm with **OK** and let the operation finish. Inspect Blender’s report.
+If it flags unreachable frames, go back to the source file, correct the target
+or configuration and bake again.
 
-Kinema then steps through every frame, solves, and keys the joints. Live solving is
-suspended while it runs, so each frame is solved once — by the bake — rather than twice.
+## Where the keys go
 
-If the [target bone](animate-ik.md#keyframing-which-bone) is keyframed, the bake follows it:
-the chain it solves changes with the target, and every joint that is active anywhere in the
-range gets a key on every frame. A joint that drops out of the chain part-way through still
-has a value, and a channel that simply stopped being keyed would hold its last one — a
-different pose than the one baked.
+- **Active Action** — inspect the joint channels in the Graph Editor.
+  Kinema keeps a **Before Bake** take for the active Action.
+- **NLA job** — the bake appears above the job on a **Kinema Baked** track.
+  A new strip needs at least two frames. Older bakes can still play outside
+  a partial bake. Mute the baked tracks to inspect the live job again.
+  Regenerating an NLA job mutes overlapping bakes.
+- **Your own strip in Tweak Mode** — the tweaked Action receives the keys.
+  Finish tweaking first if that is not your intended destination.
 
-A progress bar runs in
-the status bar; long ranges on big rigs take a while, because it is doing the real solve
-once per frame.
+## Verify the delivery copy
 
-## What you end up with
+With Live IK off, scrub the start, every contact, a frame inside each Linear
+move and the final pose. Compare with a [trace](check-motion.md#trace-the-path)
+of the original. Check the active Action, strip mutes and any animated IK
+switch if the wrong motion plays.
 
-Keyframes on the joint bones — the same channels the [FK sliders](pose-fk.md) drive.
-Nothing exotic, nothing that depends on Kinema. An F-Curve editor shows one curve per
-joint, and you can edit them like any other animation.
-
-The IK target is still there, still keyframed, but with **Disable Live IK** on it is no
-longer driving anything. What plays back is the baked keys.
-
-!!! tip "Keep the IK target"
-    Do not delete the target after baking. It is your source of truth: if the shot needs
-    changing, re-enable Live IK, adjust, and bake again. Deleting it means going back to
-    posing six joints by hand.
-
-## Why the two defaults are on
-
-**Clear Existing Keys** is on because baking over old keys without clearing them leaves
-you with a mix of two takes on the same channels — the new bake where it landed, the old
-animation everywhere it did not. That is very hard to diagnose after the fact.
-
-**Disable Live IK** is on because if the solver keeps running after the bake, it competes
-with the keys you just made. You would be watching the live solve, not the bake, and would
-have no way to tell whether the bake was any good.
-
-## Checking the bake
-
-Turn Live IK off (the bake did this for you) and scrub the timeline. The robot should move
-exactly as it did before.
-
-If some frames look wrong, they are almost certainly frames where the solve did not
-converge — the target was out of reach or a joint limit blocked it. Kinema reports the
-count of failed frames when the bake finishes. Go back to those frames, move the target
-into reach, and bake again.
-
-## Handing the file off
-
-Once baked, the `.blend` is self-contained:
-
-- It plays on a machine that has never had Kinema installed
-- It renders on a farm with no add-ons
-- It survives Kinema being uninstalled entirely
-
-The armature is a normal armature, the meshes are normal meshes parented to it, and the
-animation is normal keyframes. The rig outlives the tool that built it — which is the
-whole point.
-
-!!! info "Baking at a Step above 1"
-    Stepping bakes fewer keys and interpolates between them. That is fine for slow,
-    smooth motion and noticeably wrong for fast or tightly-constrained motion, where the
-    interpolated path between two solved poses is not a path the robot can actually take.
-    When in doubt, bake every frame.
+Use **File → External Data → Report Missing Files**. Pack supported resources
+or supply linked assets separately. Save and reopen the delivery copy. Test
+playback and a representative render with Kinema disabled on the receiving
+setup. Keep the editable source and robot description for later IK revisions.

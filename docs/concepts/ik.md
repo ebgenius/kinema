@@ -80,13 +80,10 @@ wrong — with them off, you can animate poses the real machine cannot achieve.
 
 ## Reach
 
-A robot's **workspace** is the set of points its tool can get to. It is not a sphere: it
-has a hole in the middle (the robot cannot fold into itself), a hard outer boundary, and
-dead zones behind the base.
-
-Targets outside the workspace do not converge. The solver gets as close as it can and
-stops. If the tool consistently stops short, the target is out of reach — move it, or move
-the robot's root closer.
+A robot’s **workspace** is the set of points its tool can reach. Its shape
+depends on link lengths, joint ranges, pinned axes and the requested tool
+orientation. A reachable point may become unreachable when you turn the tool.
+Try a different approach angle, move the base or release a held axis.
 
 ## Several ways to reach one pose
 
@@ -96,7 +93,7 @@ behind. These are the robot's **configurations**. The solver lands on whichever 
 where the arm already was, which is usually what you want. But it's how a shot ends up with
 the elbow on the wrong side of the robot.
 
-**Find Solutions**, in the [Inverse Kinematics panel](../reference/sidebar.md#configuration),
+**Find Solutions**, in the [Target (IK) panel](../reference/sidebar.md#configuration),
 looks for the others. PyRoki converges to the solution nearest its starting point rather
 than listing them all, so the others are *found*, not derived:
 
@@ -104,8 +101,10 @@ than listing them all, so the others are *found*, not derived:
 - keep the ones that reach the goal;
 - fold away duplicates.
 
-What it shows is a lower bound. Flipping between two configurations is two keyed poses,
-which is what a robot programmer would do anyway.
+The search gives a lower bound. Step through results, watch the elbow
+and wrist, then key or record the pose you want. If **Auto Config**
+changes the configuration between two recordings, use a Joint move or
+re-teach the endpoints in a common configuration before using Linear.
 
 ## Spare joints: rails and the elbow
 
@@ -132,10 +131,8 @@ puts a ring on that line, and turning the ring swings the elbow. It's the same i
 control that steers a character's elbow once IK has placed the hand. The ring's one
 rotation channel is the elbow's angle, so it keys as a single curve.
 
-The swivel aims the elbow at a point it can actually reach, on the circle it sweeps. So the
-tool doesn't pay for it: on a seven-axis test arm the tool holds within 0.0003 mm while the
-elbow swings. It needs the PyRoki solver, and it's offered only while more than six joints
-are left to IK.
+Use PyRoki for the swivel. It is offered while more than six joints are
+left to IK. Check the tool stays on its mark through the swing.
 
 ## Joint speed
 
@@ -145,8 +142,8 @@ smoothly as one given two seconds, and the real robot can't do the first.
 
 Kinema checks the frame on screen against those limits. A joint moving faster than its
 limit is flagged in red on its slider and on its dial in the viewport. See
-[Velocity Limits](../reference/sidebar.md#velocity-limits) for where the limits come from
-and how speed is measured. It is a warning, not a limit: fix it by retiming the move.
+[Motion Limits](../reference/sidebar.md#velocity-limits) for where the limits come from
+and how speed is measured. Retime the move to correct the warning.
 
 ## The two solvers
 
@@ -155,69 +152,32 @@ and how speed is measured. It is a warning, not a limit: fix it by retiming the 
 | Joint limits | Enforced | Enforced |
 | Singularities | Handled robustly | Damped, less gracefully |
 | Multi-turn joints | Tracked | Tracked |
-| First solve | ~15 s compile | Instant |
-| Warm solve | ~5–20 ms | ~1 ms |
-| Availability | Needs the bundled solver stack | Always |
+| Startup | Can require compilation | No JAX compilation |
+| Motion optimization | Available | Switch to PyRoki |
 
-**Use PyRoki.** It is the default and it is the reason Kinema exists.
-
-**NumPy** is a damped least-squares fallback — a classical method that is fast and
-adequate away from singularities, and noticeably worse near them. It exists so that the
-add-on still functions when the full stack cannot load, and as an option on very large
-rigs where PyRoki's per-solve cost is too high for live interaction.
-
-If the Solver panel says PyRoki is unavailable, that is a problem to fix rather than a
-choice you made — see [Troubleshooting](../troubleshooting.md#solver-unavailable).
+Choose **PyRoki** for configuration searches and motion optimization.
+**NumPy** uses damped least squares and is a lightweight fallback for
+interactive IK. Choose **Off** to pose the joints directly. If you expect
+PyRoki and see a fallback, [check the installation](../troubleshooting.md#solver-unavailable).
 
 ## Why the first solve is slow
 
-The first solve for a given robot takes roughly **15 seconds**. Every solve after that
-takes a few milliseconds. This is expected, and it is not a performance bug.
+PyRoki loads on demand. A new chain can also require compilation. Allow
+time for the first target on a new robot, a different target bone or a
+changed set of external axes. A tool offset change on the same mounting
+joint normally reuses the solver.
 
-PyRoki is built on JAX, which compiles numerical code into optimised machine code the
-first time it runs — a technique called just-in-time compilation. The compilation is
-specific to the shape of the problem, which means specific to *this robot*: its joint
-count, its structure, its limits.
-
-So the cost is paid once per robot, and Kinema pays it deliberately at the moment you
-click **Add IK Target**, behind a wait cursor. The alternative would be a 15-second freeze
-the first time you drag the control, which is worse.
-
-**What doesn't compile again.** The compiled solver depends only on the robot and on the
-joint the TCP rides, not on the tool offset. So these all reuse it:
-
-- changing the TCP's offset, through **Edit TCP…** or the panel;
-- removing the IK target and adding it back;
-- removing an elbow swivel;
-- holding or releasing a joint, since that cost is always part of the compiled problem.
-
-**What does, and when.** A few things need a new compiled solver:
-
-- **The first time in a session**, there is a cost before the compile: importing the solver
-  stack itself, 2–5 seconds. It happens on first use rather than at Blender startup, so a
-  session where you never touch a robot never pays it.
-- **A second robot** of a different structure compiles again.
-- **Adding an elbow swivel** compiles once more, because an elbow goal makes a different
-  problem.
-- **The TCP moving to another joint, or adding or removing an
-  [external axis](../tutorials/external-axes.md)**, compiles too, but not straight away.
-  These are edits you tend to adjust, and each adjustment in the *Adjust Last Operation*
-  panel would pay another compile. So live IK solves on the simpler NumPy solver while you
-  adjust, and the IK panel says *PyRoki waits until the edit is done*. It compiles once when
-  you move on to something else, or leave the edit alone for ten seconds.
-
-A bake, **Find Solutions**, playback and rendering never wait. They use PyRoki, and compile
-it first if they must, so their results never quietly come from the simpler solver.
+**Keep Compiled Solvers** in Preferences lets later Blender sessions reuse
+cached solvers. During repeated external-axis adjustments, NumPy can
+handle live posing until the edit settles.
 
 ## The solve budget
 
-Kinema measures every solve. If one exceeds the budget — 33 ms by default — live updates
-pause and the panel says **Over budget; live updates paused**.
+If a solve exceeds the default 33 ms budget, Kinema can solve less often
+while you drag. Stop moving the control and let the arm catch up. Check
+**Target (IK) → IK Solver Statistics**. This differs from switching off
+Live IK, which gives control back to the joint animation.
 
-This is a deliberate guard. A solve slower than a frame makes the viewport feel broken,
-and a fifty-joint humanoid is a genuinely bigger problem than a six-jointed arm.
-
-Options when you hit it: raise the budget in
-[Preferences](../reference/preferences.md), switch to the NumPy solver, or keep working
-with live updates off and [bake](../tutorials/bake.md) at the end. Baking is unaffected by
-the budget — it solves every frame however long that takes.
+Adjust the [budget](../reference/preferences.md#solve-budget-ms) if
+needed. The bake solves the requested samples independently of drag
+feedback.

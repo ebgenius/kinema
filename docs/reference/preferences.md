@@ -2,7 +2,35 @@
 
 **Edit → Preferences → Add-ons → Kinema**, then expand the entry.
 
-![Screenshot: the Kinema preferences panel.](../assets/images/kinema_preferences.png){ .screenshot }
+## Quick bar
+
+Expand **Quick Bar**. Move buttons up or down, remove shortcuts or add
+them from the available list. For manual animation try **Key All** and
+**Graph Editor** together. **Reset** restores the shipped layout. The bar
+uses two buttons per row, with the first spanning both columns for an odd count.
+
+## Graph Editor
+
+- **Open In** chooses a split below the 3D Viewport or a new window when
+  there is no existing Graph Editor.
+- **Joints Only** selects the joint bones and filters to selected channels.
+  Disable this or select the target after opening to edit IK curves.
+- **Normalize** compares curve shapes on a common scale. Turn it off for
+  actual values. **Sliders** adds channel controls.
+- **Sidebar Follows Playback** refreshes joint values and limits while playing.
+  Use **Reset** for Kinema’s defaults. In the Graph Editor itself, open
+  **N → Kinema** for **Kinema View** and **Blender Defaults**.
+
+## Motion defaults
+
+**Job as NLA Strips** starts off. Enable it before generating if you want
+to [retime strips](../tutorials/takes.md#work-with-nla-strips). **Blend Radius**
+sets the initial radius for new motions. Zero requests an exact waypoint.
+
+## Catalog Folder
+
+Select the folder containing the local index. Check the entry count and
+any warnings. See [Robot catalog](catalog.md) for the required files.
 
 ## Default Solver
 
@@ -24,17 +52,15 @@ See [the two solvers](../concepts/ik.md#the-two-solvers).
 
 *Default: 33. Range: 4–1000.*
 
-If a live solve takes longer than this, Kinema pauses live updates and says so in the IK
-panel.
+If a solve exceeds the budget, Kinema can solve less often during a
+drag and catch up when you release. A lower budget prioritizes viewport
+responsiveness. Baking is independent of this setting.
 
-33 ms is roughly one frame at 30 fps — the point past which dragging the IK target stops
-feeling connected to the viewport.
+## Keep Compiled Solvers
 
-Raise it for large rigs where you would rather have slow live feedback than none. Lower it
-if you want the guard to trip sooner. Baking ignores this entirely: it solves every frame
-however long that takes.
-
-See [the solve budget](../concepts/ik.md#the-solve-budget).
+Enabled by default. Keep compiled solvers on disk to speed up later sessions.
+Changes take effect on the next Blender start. **Clear** removes cached
+compilations, so the next use may require another compile.
 
 ## Package Search Paths
 
@@ -92,14 +118,5 @@ The preferences also list every component Kinema depends on and whether it loade
 version number or the import error.
 
 This is the detailed version of the [Solver panel](sidebar.md#solver) status, and it is the
-right thing to screenshot when reporting a problem. Nine entries, all of which should read
-`ok`:
-
-`numpy`, `scipy`, `jax`, `jaxlib`, `jaxls`, `pyroki`, `yourdfpy`, `collada`, `trimesh`.
-
-!!! info "Changed in 0.3.0"
-    Two preferences went away. **Robot Cache** pointed at a download directory, and there
-    are no downloads any more. **Preload Solver in Background** imported the solver on a
-    worker thread at startup, and Blender extensions may not start threads — the solver is
-    imported on first use instead, which is where the 2–5 second pause now falls. The
-    `robot_descriptions` row left the dependency list with the downloading catalog.
+right thing to screenshot when reporting a problem. Use **Re-check** to refresh the list. Include the failing row and
+the extension version when filing a report.

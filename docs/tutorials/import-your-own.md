@@ -22,7 +22,7 @@ each one is.
 
 ## Import it
 
-**Kinema panel → Import URDF File…**, then pick your file. The file browser filters to the
+**Kinema Settings → Import → Import URDF File…**, then pick your file. The file browser filters to the
 three extensions above.
 
 The options sit in the sidebar of the file browser, and the same set is in the sidebar's
@@ -34,10 +34,11 @@ The options sit in the sidebar of the file browser, and the same set is in the s
 | **Enforce Joint Limits** | on | Apply the real range-of-motion limits from the file |
 | **Import Meshes** | on | Load the visual geometry and parent it to the rig |
 | **Import Collision Meshes** | off | Also load the planner's coarse hulls, into a hidden collection |
-| **Create TCP** | on | Add a [tool centre point](../concepts/tcp.md) at the end of the chain |
+| **glTF Up Axis** | Z | Match the convention of the asset package if a glTF mesh is rotated relative to its joint. |
+| **Create Tool Bone** | on | Add a [tool centre point](../concepts/tcp.md) at the end of the chain |
 | **Xacro Arguments** | empty | Substitutions for a `.xacro`, as `name:=value` — see [xacro files](#xacro-files) |
 
-![Screenshot: the URDF file browser with the Kinema options sidebar, importing a xacro that declares arguments.](../assets/images/kinema_import_options.png){ .screenshot }
+![Kinema Settings showing catalog and import options](../assets/images/kinema_import_options.png){ .screenshot }
 
 ### When to change them
 
@@ -55,10 +56,11 @@ meshes are enormous and you only need the skeleton. You can always re-import.
 **Import Collision Meshes** — leave off unless you need them. These are the coarse hulls a
 motion planner sweeps, not what the robot looks like: boxes and cylinders where the visual
 mesh has fillets and bolt heads. They arrive in a `⟨robot⟩ Collision` collection that starts
-hidden, so they cost you nothing on screen, but on a large cell they double the object count.
-Useful when checking why a robot fails a reach.
+hidden. When fitting [collision capsules](check-motion.md#check-clearance),
+Kinema prefers a link’s imported collision geometry where available.
+Review the fit before using it to check a job.
 
-**Create TCP** — leave on. Without a TCP there is nothing for an
+**Create Tool Bone** — leave on. Without a TCP there is nothing for an
 [IK target](animate-ik.md) to attach to, and you would have to create one by hand.
 
 ## Where meshes come from
@@ -137,10 +139,18 @@ Two things to know:
   MJCF rig behaves oddly where a URDF one does not, that bridge is the first place to
   look.
 
+## If the source file moves
+
+Use **Locate Description…** when Kinema reports a missing source. Choose
+the same robot description in its new folder with its meshes and packages
+intact. Kinema checks the joint names, types, rest transforms and chain.
+The rig keeps its stored limits. A changed robot needs a fresh import.
+Keep the original file and xacro arguments with the working project.
+
 ## Unsupported joints
 
 **Ball joints are rejected.** A 3-DoF spherical joint has no honest single-axis bone
 equivalent, and pretending otherwise would give you a control that lies about what the
 machine does. A robot containing one will not import.
 
-This is rare — exactly one catalog robot (Cassie) is affected. Everything else parses.
+Cassie’s MJCF is one example. Check the joint types in the specific file you plan to use.

@@ -30,7 +30,9 @@ include tags and the description's licence.
 
 The index can list a model whose files you have yet to download. If an import
 fails, check that the entry's file and meshes exist under the catalog folder.
-Keep the directory structure intact so package paths resolve.
+Keep the directory structure intact so package paths resolve. After fetching
+a missing model, press **Import** on the retained entry to retry. Once a rig
+is selected, scroll to **Kinema Settings → Import** to add another one.
 
 ## When your robot is not listed
 

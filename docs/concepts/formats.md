@@ -76,13 +76,17 @@ have to declare which you have.
 ## What Kinema does not read
 
 - **SDF** (Gazebo's format) — not supported
-- **USD** — Blender reads USD natively, but a USD robot has no joint limits or joint axes
-  to build a rig from
-- **Vendor formats** — KUKA, ABB, FANUC and the rest each have their own; you will need a
-  URDF export
+- **USD** — Blender can open USD assets. Kinema’s robot importer expects
+  a supported robot description to build the joint controls.
+- **Vendor project files** — export a supported description and keep
+  the meshes and package folders alongside it.
 
 ## Which should you want?
 
-If you have a choice, take the **URDF**. It is the best-supported path, it is what the
-solver speaks natively, and it avoids the MJCF bridge. Take MJCF when it is what exists —
-which, for recent research robots, is increasingly the case.
+Choose a URDF or xacro for a ROS description and MJCF for a MuJoCo model.
+Check that the asset includes the visual geometry and that the joints can
+be represented as single-axis controls. For xacro, record the arguments
+you supplied so you can reproduce the import.
+
+[Import a local description](../tutorials/import-your-own.md) or
+[set up the catalog](../reference/catalog.md).

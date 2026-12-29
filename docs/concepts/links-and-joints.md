@@ -54,7 +54,14 @@ you a useless slider.
 
 **Ball joints are rejected.** A 3-DoF spherical joint cannot be represented honestly as
 one single-axis bone, and faking it would give you a control that lies about what the
-machine does. Exactly one catalog robot is affected.
+machine does.
+
+### Mimic joints
+
+A coupled gripper can have two moving fingers but only one independent
+control. When the description specifies a mimic joint, Kinema locks its
+bone and drives it from the source joint. Key the source. Motion Check
+can still flag the follower’s own limits.
 
 ## One bone, one axis
 
@@ -96,7 +103,7 @@ A Kinema rig sorts its bones into four collections:
 | Collection | Contains | Visible on a new rig |
 |---|---|---|
 | `Kinema/FK` | Joint controls and the root | Yes |
-| `Kinema/TCP` | The tool centre point marker | Yes |
+| `Kinema/Tool` | Fixed Flange and the Tool marker when created | Yes |
 | `Kinema/IK` | The IK target | No — until you add one |
 | `Kinema/Mechanism` | Internal bones the rig needs to work | No |
 

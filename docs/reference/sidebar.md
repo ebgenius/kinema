@@ -1,391 +1,157 @@
 # The Kinema sidebar
 
-Everything Kinema does lives in the 3D viewport sidebar. Press <kbd>N</kbd> and click the
-**Kinema** tab.
+In the **3D Viewport**, press **N → Kinema**. Scroll inside the sidebar to reach
+the lower panels. Drag its left edge to widen it if a label is cut off. Panels
+can be collapsed, reordered by their handles or pinned with Shift-click.
 
-The quick bar provides shortcuts to frequent actions. **Kinema Settings**
-contains **Import** and **Solver**. Select a rig to see **Joints (FK)**,
-**Target (IK)**, **Waypoints**, **Motions** and **Robot Settings**.
+## Quick bar
 
-![Screenshot: an IK target being dragged, with the "Last solve" readout visible.](../assets/images/kinema_ik_solve.png){ .screenshot }
+With no rig, use **Import URDF File…** or expand **Kinema Settings → Import**.
 
-## Kinema
+![Quick bar and settings before importing a robot](../assets/images/kinema_panel_empty.png){ .screenshot }
 
-Open **Kinema Settings → Import** for [local files](../tutorials/import-your-own.md),
-**Find a Robot** and **Import Options**.
+With a robot, read its name at the top. In Object Mode the panel can retain the
+last robot when you select a fixture. If it says **Not selected**, check the
+name before changing a setting. The status line also tells you when IK is
+paused, following, out of reach or has changed configuration.
 
-### Import Options
+| Shortcut | Full control |
+| --- | --- |
+| **Add IK Target** or **Live IK** | [Target (IK)](#inverse-kinematics) |
+| **Configurations**, **Auto Config** | [Configuration](#configuration) |
+| **Rest Pose**, **Snap to Tool** | Reset joints or align the control to the current tool |
+| **Record**, **Generate** | [Waypoints](#waypoints) and [Motions](#motions) |
+| **Motion Check**, **Graph Editor** | Inspect the job or open Blender curves |
 
-Closed by default, and read at the moment you import: changing one does nothing to a robot
-already in the scene. The same settings appear in the file browser's sidebar when you pick
-a file, so you can set them either place.
-
-| Control | What it does |
-|---|---|
-| **Bone Size** | Display size of the joint controls. `0` picks one from the robot's own scale |
-| **Enforce Joint Limits** | Add limit constraints from the description. Turn off to pose past a robot's real limits for a shot |
-| **Import Meshes** | Load the robot's visual geometry. Off gives bones only, which imports in a fraction of the time |
-| **Import Collision Meshes** | Also load the coarse hulls a planner uses, into a separate collection that starts hidden — see [collision geometry](#collision-geometry) |
-| **Create TCP** | Add a [tool centre point](../concepts/tcp.md) marker at the end of the chain |
-| **Xacro Arguments** | Substitution arguments for a `.xacro`, in the syntax the `xacro` command line takes: `name:=ur5e ur_type:=ur5e`. Ignored for a plain URDF or MJCF |
-
-Some descriptions cannot render without an argument, and the file browser lists the ones a
-`.xacro` declares once you select it, with their defaults — so you can see what it wants
-before importing rather than after failing. See [xacro files](../tutorials/import-your-own.md#xacro-files).
-
-### Collision geometry
-
-A robot description usually contains the robot twice: the **visual** geometry, which is what
-it looks like, and the **collision** geometry, which is the coarse hull a motion planner
-sweeps for contact. The hulls are cheap boxes and cylinders where the visual mesh has
-fillets and bolt heads.
-
-With **Import Collision Meshes** on, both arrive in their own collection under the robot's —
-`⟨robot⟩ Visual` and `⟨robot⟩ Collision` — so either can be hidden as a group. Collision
-starts hidden and draws as wire, so switching it on over the robot reads as an envelope
-rather than as more casing.
-
-You will not normally want it. It is useful when checking why a robot fails a reach, or when
-exporting to something that needs the hulls.
-
-### Find a Robot
-
-**Set Catalog Folder…** opens Kinema's preferences. Choose a local
-[robot catalog](catalog.md) to enable **Search Catalog…**. Filter by name,
-category or format and select an entry to import it.
+Customize shortcuts in [Preferences](preferences.md#quick-bar).
 
 ## Joints (FK)
 
-One slider per movable joint, labelled with the joint's real name from the robot's
-description file. Each is clamped to that joint's true range of motion.
+Use the sliders to [pose the arm](../tutorials/pose-fk.md). The pin holds a
+joint for IK. A mimic joint follows its source through a driver. **Rest Pose**
+resets the current pose. **Key All** writes joint keys at the current frame to
+the displayed Action or slot. Check Live IK if those keys do not appear to play.
 
-| Control | What it does |
-|---|---|
-| **Rest Pose** | Return every joint to zero — the robot's documented home configuration |
-| **Key All** | Insert a keyframe on every joint channel at the current frame |
-| **Reset Meshes** | Put every link mesh back where the importer placed it |
-| **Meshes at File Origin** | Send every link mesh to the coordinates its own file uses, for editing and export — see below |
-
-Each joint's row has three parts:
-
-| Part of the row | What it does |
-|---|---|
-| **Slider** | The joint's value. Turns **red** while the joint moves faster than its [velocity limit](#velocity-limits) at this frame |
-| **Pin** | [Hold the joint by hand](../concepts/ik.md#spare-joints-rails-and-the-elbow) while IK solves the rest of the arm. Keyframable, so a rail can be handed back to the solver mid-shot |
-| **Limit icon** | Lit when the description gives the joint a range |
-
-*Reset Meshes* and *Meshes at File Origin* appear only on rigs that have visual meshes.
-*Reset Meshes* exists because *Rest Pose* returns the **joints**, and a link mesh nudged by
-accident is not a joint — see
-[a mesh ended up in the wrong place](../troubleshooting.md#a-link-mesh-ended-up-in-the-wrong-place).
-Objects you attached yourself are left alone.
-
-!!! warning "Rest Pose cannot always reach zero"
-    Some robots forbid their own zero configuration — every KUKA quantec limits its second
-    axis to a range that stops short of it, because the real axis cannot reach 0°. With
-    limits enforced the rig rests at the nearest allowed value instead, and says so on
-    import. That is the honest answer rather than a fault; see
-    [the robot will not go to its rest pose](../troubleshooting.md#the-robot-will-not-go-to-its-rest-pose).
-
-### Meshes at File Origin
-
-A tick, not a button, because it is a mode you leave again.
-
-Improving a robot's geometry means editing a mesh and writing it back as a drop-in
-replacement for the file the description points at. Exporters write **world** space, so the
-mesh has to actually *be* at that file's coordinates — and on the rig it never is. The link
-frame, the visual origin, the mesh scale and the file's own units and up-axis all sit
-between the two.
-
-Tick the box and every link mesh goes to the coordinates its own file uses. Edit, export,
-untick, and they return exactly. The meshes stay parented to their bones while it is on, so
-posing the rig drags them out of place — the panel says so while the tick is set, and
-unticking is the way back.
-
-Rigs imported before 0.4.0 recorded nothing about what was baked into their vertices, so
-this cannot work on them; the button says so rather than moving them somewhere wrong.
-Re-import to get it.
-
-A rig with no movable joints — a fixed sensor mount, say — says so instead.
-
-See [Pose a robot by hand](../tutorials/pose-fk.md).
-
-## Motion Limits { #velocity-limits }
-
-Open **Robot Settings → Motion Limits** to compare joint motion at the current
-frame with the configured limits. Expand **Speed** or **Acceleration** for
-measurements, or **Not Checked** to see which limits are missing. The Motion
-Check report under **Motions** covers the job as a whole.
-
-![Screenshot: joint2 keyed too fast. Its slider, its row in Velocity Limits and its dial in the viewport are all red.](../assets/images/kinema_velocity_limits.png){ .screenshot }
-
-| Control | What it does |
-|---|---|
-| **Ignore Motion Limits** | Skip joint speed and acceleration measurements on this rig. Limits remain visible in grey. |
-| **TCP Speed Limit (m/s)** | Set the maximum tool speed on linear moves. Zero disables this check. |
-| **⟨joint⟩  ⟨speed⟩ of ⟨limit⟩** | One row per joint that has a limit. Red, with a warning icon, while it is over |
-| **Frame N at F fps** | The frame being measured, and the frame rate the speeds assume |
-| **Load Joint Limits…** | Read limits from a MoveIt or ros2_control `joint_limits.yaml` |
-
-A joint over its limit is also flagged in the viewport. Its dial or arrow is traced in red,
-with its name and its speed as a percentage of the limit beside it.
-
-Rotary speeds are shown in degrees per second, or radians if the scene's rotation unit is
-radians. Slides are in metres per second.
-
-### Where the limits come from
-
-- **The description.** URDF and xacro give each joint a `<limit velocity>`, and the
-  importer keeps it. A value of `0` is taken as "not given". MJCF has no velocity limits.
-- **A `joint_limits.yaml`** from the robot's MoveIt configuration or its ros2_control
-  setup, which often holds the speeds the robot is actually run at. Joints are matched by
-  name:
-    - `has_velocity_limits: true` sets a limit;
-    - `false` turns it off;
-    - a joint the file doesn't mention keeps the description's value.
-
-Rigs imported before 0.5.0 carry no limits. Import them again, or load a `joint_limits.yaml`.
-
-### How a speed is measured
-
-A joint's speed is how far it moved since the frame before, times the frame rate.
-
-| Joint | Measured against | After a jump or a scrub |
-|---|---|---|
-| Keyed, including joint moves from Generate Motion and baked IK | its own curve, one frame back | exact |
-| Driven by live IK, including linear moves | the pose seen one frame earlier | **—** until you play or step a frame |
-| Neither | the pose seen one frame earlier | still |
-
-- **Dropped frames.** When playback drops frames, the speed is averaged over the gap, up to
-  three frames. An average can miss a spike inside the gap, but it never reports one that
-  isn't there.
-- **Range stops.** A joint pressed against its range stop doesn't count as moving, whatever
-  its curve does.
-- **It warns; it doesn't change the motion.** To clear the red, retime the move: spread its
-  keys, or give the waypoint a later frame.
-
-## Bones
-
-One row per bone, answering the two questions that come up as soon as a robot is imported:
-what does IK aim at, and what is bolted to this link?
-
-![Screenshot: the Bones panel, with something attached to elbow_joint and a gripper on the TCP, and the attachment's offset from the bone open below.](../assets/images/kinema_bones_panel.png){ .screenshot }
-
-| Part of the row | What it does |
-|---|---|
-| **◉ radio** | Aim the solver at this bone. Offered on joint bones and on the TCP marker, which is the default |
-| **Object / Collection** | Whether this bone takes a linked copy of an object, or an instance of a collection |
-| **Picker** | The thing to attach. Pick one and a copy appears on the bone; clear it and the copy goes |
-| **✕** | Unparent the attachment but leave it in the scene, where it appears |
-
-The IK control bone is hidden from the list — it is a goal, not a part of the robot. Root
-gets no radio, because there is nothing to solve to.
-
-Below the list, for the highlighted row:
-
-| Control | What it does |
-|---|---|
-| **⟨attachment name⟩** | Select the attachment, ready to move it |
-| **Offset from the Bone** | Its location, rotation mode, rotation and scale — the offset from the joint |
-| **Reset** | Sit the attachment exactly on the bone, with no offset |
-
-An attachment is a **linked copy**: it shares mesh and materials with what you picked, so
-the same harness can dress six links and be edited in one place. Its transform is its offset
-from the bone, which is why scaling the *source* does not change it — scale the attachment
-here instead. See [dressing a rig](../concepts/links-and-joints.md#attaching-things-to-a-link).
-
-## Waypoints
-
-**Record** stores the tool pose and the joints that reached it. Waypoints have
-no timing. Each motion owns its **Start** and **End** frames.
-
-- Click **▶** (Go To Waypoint) beside a name to restore the pose.
-- **Update** replaces the selected waypoint with the current pose.
-- **Relative To** attaches the waypoint to an object.
-- **✕** removes the selected waypoint, its marker and all motions to and from it.
-
-Drag a waypoint's Empty and regenerate to redirect every motion that uses
-it, including joint moves. See [what happens to a waypoint you drag](../tutorials/teach-a-job.md#what-happens-to-a-waypoint-you-drag)
-for how Kinema handles the joints on fixed and moving bases.
-
-## Motions
-
-A motion connects two waypoints. **From** and **To** select the poses.
-**Start** and **End** set the timing. Recording another waypoint on a later
-frame creates a joint motion automatically. Use **Add** to connect existing
-waypoints, for example to return to the first pose.
-
-### Joint or Linear
-
-| Move | What it does | Use it for |
-|---|---|---|
-| **Joint** | Interpolates the joints | Crossing the workspace. Fast, always reachable, and the tool takes whatever path falls out |
-| **Linear** | Drives the tool along the straight line between the two poses | The part of the job that has to be straight — a weld seam, a plunge, a dispensing pass |
-
-Linear needs an IK target on the rig; the panel says so if one is missing.
-
-### What Generate Motion writes
-
-Ordinary keyframes. Joint channels for joint moves, the IK goal for linear ones, and the
-live-IK switch keyed so each span is solved the way it should be.
-
-Nothing about the result is special, which is the point — Blender's own graph editor shapes
-it afterwards, and [Bake to Keyframes](../tutorials/bake.md) still reduces the whole thing to
-plain joint curves that render with Kinema uninstalled.
-
-Regenerating replaces the previous motion rather than layering on it, and only over the
-frames the job actually covers: animation you keyed outside that range survives.
-
-To keep a timing change, update the motion's **Start** and **End** frames
-and regenerate. **Optimize Motion** can smooth the job and apply a **Blend**
-radius. Review the Motion Check results below the controls.
-
-## External Axes
-
-Collapsed by default. [Tracks, turntables, positioners and tool spindles](../tutorials/external-axes.md)
-the robot description doesn't have, added to the rig as joint bones.
-
-Each axis on the rig is listed with its mount (*Under the Robot*, *On the Tool* or
-*Standalone*) and a **✕** that removes it, putting back everything adding it changed. Their
-sliders and hold pins are with the other joints, in **Joints (FK)**.
-
-| Control | What it does |
-|---|---|
-| **Add External Axis…** | Open the dialog: a preset, the mount, the motion and its limits, where the axis sits and what it carries. The viewport previews the result until **OK** |
-
-## Tool Centre Point
-
-The [TCP](../concepts/tcp.md) is the working point of the robot: the tip of the tool, and
-what IK aims at by default.
-
-With a TCP on the rig, the panel shows which link it is measured from, its live X/Y/Z
-position and its R/P/Y orientation, reported as the **tool** frame, not the marker bone's.
-
-| Control | What it does |
-|---|---|
-| **Edit TCP…** / **Place TCP…** | Open the dialog: place the TCP by offset, on the 3D cursor or on an object's origin, with a preview in the viewport. Reads *Place* when the rig has no TCP yet |
-| **Parent Bone** | The joint bone the TCP rides. Only joint bones can host it |
-| **Tool Offset** | Location and roll/pitch/yaw from that joint's mounting flange (`tool0`), or its link frame where it has none. The section's first line says which |
-| **Reset** | Zero the offset, putting the TCP on the flange itself, or on the joint's link frame where the offset is measured from there (no flange, or a rig imported before 0.6.0) |
-| **Update TCP** / **Create TCP** | Apply the parent bone and offset. Reads *Create* when the rig has no TCP yet |
-| **Move TCP to Active Bone** | The older route: place it on whichever bone is active in Pose or Edit mode |
-
-A fresh import puts the TCP on the flange with a zero offset, so a TCP from a tool's drawing
-goes in unchanged. On a robot with no flange, and on rigs imported before 0.6.0, the offset
-is measured from the joint's link frame instead. See
-[where zero is](../concepts/tcp.md#where-zero-is-the-mounting-flange).
-
-Changing the TCP leaves the robot where it is, and an IK target aimed at the TCP comes along
-to the new one.
+- **Teach Waypoint…** saves the pose with optional keys and a connecting move.
+- **Waypoints from Selected Keys…** [samples whole poses](../tutorials/takes.md#reuse-selected-poses)
+  from selected FK frames. It leaves the original handles in the source Action.
 
 ## Target (IK) { #inverse-kinematics }
 
-Before you add a target, this panel has one button:
+**Add IK Target** creates a pose control at the tool. **Live IK** follows that
+control. Use **Snap to Tool** after posing by hand. **Delete Target** removes
+the control. To pause solving, toggle Live IK instead. **Target Bone** has a
+diamond for keying the choice. Confirm the result on the **Solving to** line.
 
-| Control | What it does |
-|---|---|
-| **Add IK Target** | Create a keyframable control at the TCP. On a chain with more than six joints, it also [holds the slides](../concepts/ik.md#spare-joints-rails-and-the-elbow), base first, while more than six are left |
-
-Adding a target compiles the solver — roughly 15 seconds. It happens once per **bone** you
-aim at, not once per robot, so pointing the target at a bone the solver has not seen before
-pays it again. A handful of recent ones stay compiled, so scrubbing back and forth over a
-hand-off is free after the first pass, and removing the target and adding it back costs
-nothing. It requires a TCP.
-
-Once a target exists:
-
-| Control | What it does |
-|---|---|
-| **Live IK** | Toggle continuous solving as the target moves. Enabled when the target is created. |
-| **Solver** | PyRoki, NumPy or Off — see [the two solvers](../concepts/ik.md#the-two-solvers) |
-| **Target Bone** | Which bone the solver aims at, by index. `-1` is the TCP |
-| **Key Target Bone** | Keyframe that choice, so a shot can hand the goal from one bone to another |
-| **Solving to '⟨bone⟩'** | Which bone that index currently resolves to |
-| **Snap to Tool** | Move the target back onto the tool's current position |
-| **✕** | Remove the IK target; the rig returns to plain FK |
-| **Bake to Keyframes** | [Solve every frame and key the joints](../tutorials/bake.md) |
-
-The friendly way to change the target is the radio column in the **Bones** panel; the field
-here is the raw channel, and the button beside it is how you key it. Use the button rather
-than <kbd>I</kbd>: the target is an index, not a quantity, and its keys have to *step*
-between values. Interpolated, a hand-off from the tool point to joint 3 would pass through
-joints 1 and 2 on the frames in between and solve two chains nobody asked for.
+![The active tool target and its configuration and statistics sections](../assets/images/kinema_ik_solve.png){ .screenshot }
 
 ### Configuration
 
-Collapsible. A six-axis arm can put its tool in one place up to eight different ways: elbow
-up or down, wrist flipped, base swung round.
-
-| Control | What it does |
-|---|---|
-| **Find Solutions** | Search for the other configurations that reach the target's pose |
-| **◀ Solution N of M ▶** | Step through what was found. Applying one only writes joint values, so **Key All** keys it |
-
-The search seeds the solver from configurations scattered across the joint limits, and
-keeps the distinct ones that reach the goal. So **M** is what turned up, a lower bound
-rather than a proof that nothing else exists. Solutions belong to one pose. Move the target
-and the section says **The target moved; search again**. Held joints stay put in every
-solution.
+**Find Solutions** searches for alternative arm poses. Step through results
+with the arrows. Search again if the goal changes. **Auto Config** can switch
+when the current pose fails. Inspect the new elbow and wrist before recording.
+A straight move between incompatible configurations can fail.
 
 ### Elbow Swivel
 
-Collapsible. It appears when more than six joints are left to IK, which on a seven-axis arm
-means the elbow can swing round the shoulder-to-wrist line while the tool holds still.
+On a suitable arm with spare joints, use **Add Elbow Swivel** with PyRoki.
+Turn the ring or edit **Swivel**. Pin a rail if it should stay still.
+[Animate the target](../tutorials/animate-ik.md) for a hand-directed reach.
 
-| Control | What it does |
-|---|---|
-| **Add Elbow Swivel** | Put a ring on the shoulder-to-wrist line. Turning the ring swings the elbow |
-| **Swivel** | The ring's one rotation channel, which is the elbow's angle, with its own keyframe dot |
-| **⟨shoulder⟩ - ⟨elbow⟩ - ⟨wrist⟩** | The three joints the line and the swing are measured from |
-| **Elbow Strength** | How firmly the elbow is held at its angle, against the tool's own weight of 50 |
-| **Remove** | Take the swivel off |
+## Waypoints
 
-Adding the swivel pays one more compile, because an elbow goal makes a different problem.
-It needs the PyRoki solver, and says so under NumPy.
+**Record** stores the pose and adds a marker. Recording at a later frame can
+connect the new point to the last recording. **Update** changes the selected
+pose everywhere it is used. **Go To** visits the first motion endpoint that
+uses it. With an unused waypoint in a current job, the frame stays put.
+Removing a waypoint also removes motions to and from it.
 
-Pin a joint so that six or fewer are left, and the section stays put. The slider greys out,
-the header shows a warning, and it reads **Only N joints left to IK: nothing to swing**.
-Release a held joint and the swivel works again.
+**Relative To** anchors the marker to an object. Leave it empty for a
+base-relative point. See [moving workpieces](../tutorials/teach-a-job.md#moving-workpiece).
 
-Below sits a readout box:
+## Motions
 
-- **Last solve: N ms** — with a tick if within the solve budget, a warning if not
-- **Over budget; live updates paused** — the guard described in
-  [the solve budget](../concepts/ik.md#the-solve-budget)
-- A one-line summary of how the last solve converged
-- **PyRoki unavailable for this rig** plus the reason, if the good solver could not be
-  used for this particular robot
-- **PyRoki waits until the edit is done** / *Solving on NumPy meanwhile*: after an edit
-  that needs the solver compiled again, such as an external axis or a TCP on another joint.
-  It compiles once the edit settles; see
-  [why the first solve is slow](../concepts/ik.md#why-the-first-solve-is-slow)
+Select a row to edit **From**, **To**, **Move**, **Start** and **End**.
+**Joint** keys joint motion. **Linear** follows a tool line with IK.
+**Blend** and **Stop** guide optimization. **Resolve Overlaps** shifts later
+moves to make room. Review the new end frame before generating.
 
-See [Animate with an IK target](../tutorials/animate-ik.md).
+**Playback and keys** identifies what you are editing. [Edit Copy](../tutorials/takes.md)
+creates a separate take. Choose **Return to Job** for job operations.
 
-## Solver
+| Button | When to use it |
+| --- | --- |
+| **Generate Motion** | Build keys from the [motion plan](../tutorials/teach-a-job.md) and check playback. |
+| **Check Motion** or **Check Again** | Compare playback with the plan and available limits. |
+| **Optimize Motion** | Optionally reshape the job with PyRoki, then compare and recheck. |
+| **Bake to Keyframes** | [Deliver solved motion](../tutorials/bake.md) as ordinary joint keys. |
+| **Graph Editor** | [Animate by hand](../tutorials/animate-by-hand.md), even with no waypoints. |
+| **Trace Tool** | [Save the path and measured speeds](../tutorials/check-motion.md#trace-the-path) for comparison. |
 
-Global solver status, independent of which robot is selected. This is the panel to check
-when something is wrong.
+## Robot Settings
 
-| It says | It means |
-|---|---|
-| ✓ **PyRoki ready** | The full solver is loaded. This is what you want. |
-| **Solver loading…** / Using NumPy fallback | The solver stack has not been imported yet. It loads on first use, so click **Re-check** or add an IK target — expect a 2–5 second pause. |
-| **PyRoki unavailable** + an error + Using NumPy fallback | The solver stack failed to load. The add-on still works, with the simpler solver. |
+### Meshes at File Origin
 
-| Control | What it does |
-|---|---|
-| **Re-check** | Re-run the dependency check and refresh this panel |
+Use **Meshes at File Origin** to inspect geometry in its file placement.
+Return to the normal display before judging alignment. **Reset Meshes** can
+restore imported link meshes after accidental edits. Check intended offsets
+first. Keep props as separate attachments.
 
-The error line is the actual import failure, truncated to fit. It is the most useful piece
-of information you can give in a bug report — see
-[Solver unavailable](../troubleshooting.md#solver-unavailable).
+### Studio Look
 
-## Menu entries
+For a lighting preview save your scene, then choose **Studio Look**. Pick a
+Blender environment, background and optional floor. **Show Environment**
+reveals the HDRI to the camera. Kinema creates a studio world, packs the HDRI,
+sets EEVEE with ray tracing and switches the scene’s viewports to Rendered.
+Undo restores the scene setup. Change viewport shading back manually.
 
-Kinema also adds two entries outside the sidebar, under **File → Import**:
+### Bones
 
-| Entry | What it does |
-|---|---|
-| **Robot URDF (.urdf/.xacro)** | Same as Import URDF File… |
-| **COLLADA (.dae)** | Import a `.dae` mesh — Blender 5.0 removed its own importer |
+![Flange and Tool rows with the Tool selected as the IK goal](../assets/images/kinema_bones_panel.png){ .screenshot }
+
+Use the circle by a joint or **Tool** to choose the IK goal. To mount a prop,
+choose the object or collection picker on its parent row. For example, put
+a gripper on **Flange**. Kinema creates a linked copy without the source’s
+animation and constraints. Position the copy with **Offset from the Bone** or
+**G**, **R**, **S**. The offset is measured from the bone head. Scale the
+attachment itself. Clearing the picker removes the copy. The separate detach
+button keeps the object in place.
+
+### Tool Centre Point
+
+Use **Place Tool…** if you have no tool bone, otherwise **Edit Tool…**.
+For direct entry set **Parent Bone**, expand **Tool Offset**, then choose
+**Create Tool** or **Update Tool**. See [the tool frame](../concepts/tcp.md).
+
+### External Axes
+
+[Add a track, positioner or tool axis](../tutorials/external-axes.md).
+Use its FK slider and hold pin like the other joints.
+
+### Motion Limits { #velocity-limits }
+
+Review the current frame, frame rate, speed and acceleration readouts.
+Use **Load Joint Limits…** for a matching YAML file. **Ignore Motion Limits**
+disables monitoring for this rig. [Check the available limits](../tutorials/check-motion.md).
+
+### Collision
+
+Fit the robot’s capsules, add selected obstacle objects and inspect the
+[collision shapes and clearance](../tutorials/check-motion.md#check-clearance)
+before relying on the report.
+
+## Kinema Settings
+
+### Import
+
+Open a [local description](../tutorials/import-your-own.md). **Find a Robot**
+uses a [local catalog](catalog.md). **Import Options** controls the next
+import, including mesh choices, tool creation, glTF orientation and xacro
+arguments.
+
+### Solver
+
+Choose the current rig’s **PyRoki**, **NumPy** or **Off**. Expand **IK Solver
+Statistics** under **Target (IK)** for live solve feedback. Use **Re-check**
+to refresh availability. If PyRoki is unavailable, see
+[Troubleshooting](../troubleshooting.md#solver-unavailable).

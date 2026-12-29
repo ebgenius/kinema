@@ -23,7 +23,7 @@ Intel Macs are not currently built. If you need one, open an issue.
 ## Install the extension
 
 Download the zip for your platform from the
-[releases page](https://github.com/ebgenius/kinema/releases), then:
+[releases page](https://github.com/ebgenius/kinema/releases/tag/v0.7.0), then:
 
 === "Drag and drop"
 
@@ -43,7 +43,7 @@ Download the zip for your platform from the
         The bundled maths library unpacks into very deeply nested folders. On a Windows
         profile without long-path support the install fails partway through with
         `WinError 206`. See [Troubleshooting](../troubleshooting.md#windows-winerror-206)
-        for the one-line fix.
+        for recovery steps.
 
 === "macOS"
 
@@ -71,14 +71,20 @@ If you see **PyRoki unavailable** and **Using NumPy fallback**, check the
 error message and the platform in the ZIP filename. See
 [Solver unavailable](../troubleshooting.md#solver-unavailable).
 
-!!! tip "The first solve pauses. Once."
-    The solver compiles itself the first time it runs on a given robot, which takes
-    roughly 15 seconds behind a wait cursor. Every solve after that is a few milliseconds,
-    and editing the tool or re-adding the IK target doesn't compile again. This is normal
-    and is explained in
-    [why the first solve is slow](../concepts/ik.md#why-the-first-solve-is-slow).
+!!! tip "Allow time for first use"
+    PyRoki can pause while loading or compiling for a new chain. With
+    **Keep Compiled Solvers** enabled, later sessions can reuse cached solvers.
+    [Learn what triggers compilation](../concepts/ik.md#why-the-first-solve-is-slow).
+
+## Updating an existing installation
+
+Save your work. If you installed through Blender’s extension repository,
+check for an update there. For a manually installed build, use the matching
+platform ZIP. Avoid enabling a second copy from another repository. Restart
+Blender after replacing the extension and verify the version under
+**Preferences → Add-ons → Kinema**. Open an existing project as a copy and
+check its tool reference, playback and active Action before saving.
 
 ## Next
 
 You have a working install. Now [load a robot and pose it](first-robot.md).
-
