@@ -85,6 +85,9 @@ def test_opening_files_reuses_the_function_but_reads_each_robot(
     # Same names and joint count, different wrist limits.
     paths = []
     for model in ("arm6", "arm6_wide"):
+        # Start each file without the other robot's meshes, IK target or collections.
+        assert "FINISHED" in bpy.ops.wm.read_homefile(use_empty=True)
+        assert not bpy.data.objects
         _arm6_with_ik(fixture_dir, manager, model + ".urdf")
         rig = bpy.context.view_layer.objects.active
         rig.name = "Robot"
@@ -92,7 +95,6 @@ def test_opening_files_reuses_the_function_but_reads_each_robot(
         path = str(tmp_path / (model + ".blend"))
         assert "FINISHED" in bpy.ops.wm.save_as_mainfile(filepath=path, copy=True)
         paths.append(path)
-        bpy.data.objects.remove(rig, do_unlink=True)
 
     def reopen(path):
         assert "FINISHED" in bpy.ops.wm.open_mainfile(filepath=path, load_ui=False)

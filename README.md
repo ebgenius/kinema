@@ -635,9 +635,10 @@ is never retimed.
   pose, or the frame rate. So do the obstacles, the capsules, where the robot stands, and
   Keep Clear By, while it keeps clear. Scrubbing the timeline meanwhile is fine.
 - The first run can take several seconds to compile. JAX can reuse the compiled
-  solve across files with the same robot structure, padded job length and padded
-  obstacle sizes. New combinations can use more memory for the rest of the session.
-  The optional disk cache can shorten the wait in later sessions.
+  solve across files with the same robot structure and padded job length. When
+  avoiding obstacles, the padded counts of fitted robot capsules and scene
+  obstacles must also match. New combinations can use more memory for the rest
+  of the session. The optional disk cache can shorten the wait in later sessions.
 - It needs the PyRoki solver, whichever solver live IK uses.
 
 **Optimize keeps the job as it was.** Before it writes, it copies the job's action to one
