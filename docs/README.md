@@ -21,13 +21,23 @@ uv run --isolated --locked --only-group docs mkdocs build --strict
 
 ## Build all releases
 
-Use a full clone with tags and the authenticated GitHub CLI. If you
-work from a fork, fetch the upstream tags. Before the one-time archive
-run, also fetch the upstream `docs/guide-070` branch for the original
-source commits.
+Use a full clone with GitHub CLI access. Fetch tags from the upstream
+repository even when your own origin is a fork.
 
 ```sh
-git fetch origin --tags
+git fetch https://github.com/ebgenius/kinema.git --tags
+```
+
+Before the archival tags exist, also fetch the original docs branch. Skip
+this step once the five `docs-v*` tags are available.
+
+```sh
+git fetch https://github.com/ebgenius/kinema.git refs/heads/docs/guide-070:refs/remotes/kinema/docs/guide-070
+```
+
+Run the checks and build from the repository root.
+
+```sh
 uv run --isolated --locked --only-group docs python .github/scripts/test_docs.py
 uv run --isolated --locked --only-group docs python .github/scripts/build_docs.py
 uv run --no-project python -m http.server 8000 --bind 127.0.0.1 --directory site
@@ -35,7 +45,8 @@ uv run --no-project python -m http.server 8000 --bind 127.0.0.1 --directory site
 
 Open [the local site](http://127.0.0.1:8000/) and switch versions from a
 nested article. Missing articles fall back to that guide’s home. The full
-build replaces `site/` and adds the picker. For offline testing, pass
+build cleans non-hidden output under `site/` before rebuilding the root,
+version directories and picker. For offline testing, pass
 `--releases FILE` to the builder with one published stable tag per line.
 
 ## Publication
@@ -48,7 +59,9 @@ build replaces `site/` and adds the picker. For offline testing, pass
 | Manual **docs** run on `main` | Rebuild published releases with approved corrections. |
 
 A release needs a published GitHub release and a matching `vX.Y.Z` tag.
-The builder reads the tag’s `docs/` and `mkdocs.yml`. The common switcher
+From 0.7.1 onward the builder reads the tag’s `docs/` and `mkdocs.yml`.
+Through 0.7.0 it reads the corresponding pinned documentation commit
+in `.github/scripts/docs_history.py`. The common switcher
 comes from `overrides/` on `main`. Prereleases, drafts and unpublished tags
 stay out of the menu. Update the install links before tagging as described
 in [Releasing](../RELEASING.md).

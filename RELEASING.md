@@ -88,7 +88,7 @@ The release tag freezes the user guide alongside the extension. Include the
 following in the release PR against `main` before creating the tag.
 
 - Update `docs/index.md`, `docs/getting-started/install.md` and any other
-  release-specific references. Check the tagged release URL, all three ZIP
+  release-specific references. Set the intended release URL. Check all three ZIP
   names and their decimal MB sizes against the builds. Preserve accurate
   historical notes and the actual version shown in screenshots.
 - Walk through the first robot, sidebar and affected tutorials in Blender.
@@ -208,7 +208,8 @@ draft, prerelease or ordinary merge does not publish documentation.
 2. Open the [stable guide](https://ebgenius.github.io/kinema/) and the
    corresponding `/kinema/vX.Y.Z/` page. The highest stable version owns
    the root, including when you publish a maintenance release for an older line.
-3. Check the install links, search, a screenshot and a version switch to
+3. Follow the install page’s release link and verify it opens the correct
+   GitHub release. Check search, a screenshot and a version switch to
    the previous guide from a nested article.
 
 If publication fails, inspect the failed run. After fixing the problem,

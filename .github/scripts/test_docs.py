@@ -12,7 +12,16 @@ from docs_history import LEGACY, archive_refs
 
 class ReleaseTests(unittest.TestCase):
     def test_numeric_order_and_published_stable_only(self):
-        published = [*LEGACY, "v0.9.0", "v0.10.0", "v1.0.0-rc.1", "docs-v0.7.0"]
+        published = [
+            *LEGACY,
+            "v0.9.0",
+            "v0.10.0",
+            "v1.0.0-rc.1",
+            "docs-v0.7.0",
+            "v01.0.0",
+            "v1.02.0",
+            "v1.2.03",
+        ]
         self.assertEqual(
             build_docs.stable_versions(published, [*published, "v2.0.0"]),
             ["v0.10.0", "v0.9.0", *reversed(LEGACY)],
@@ -73,7 +82,11 @@ class ReleaseTests(unittest.TestCase):
             correction.parent.mkdir(parents=True)
             correction.write_text("# Corrected")
             with patch.object(build_docs, "ROOT", root), patch.object(build_docs, "SITE", site):
+                stale = site / "v0.6.1/index.html"
+                stale.parent.mkdir(parents=True)
+                stale.write_text("Obsolete")
                 build_docs.build_site(["v0.7.2", "v0.7.1"])
+                self.assertFalse(stale.exists())
                 for prefix in ("", "v0.7.2"):
                     html = (site / prefix / "index.html").read_text(encoding="utf-8")
                     self.assertIn("Published v0.7.2", html)

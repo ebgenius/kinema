@@ -98,7 +98,7 @@ key the positioner’s slider by hand. Follow these steps to drive the positione
 3. In Pose Mode rotate the target about the positioner’s axis. Stay within
    its travel. The positioner now follows the target.
 4. To resume arm work, pin the positioner again and select **Tool** in
-   **Bones**. Check **Solving to** before posing the arm.
+   **Bones**. On older rigs the tool bone may be named **TCP**. Check **Solving to** before posing the arm.
 
 !!! tip "No waiting while you adjust it"
     Right after **OK**, the *Adjust Last Operation* panel lets you change the axis, and every

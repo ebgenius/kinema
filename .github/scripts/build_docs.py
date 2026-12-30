@@ -23,7 +23,9 @@ def git(*args):
 
 
 def stable_versions(published, tags):
-    versions = {v for v in published if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", v)}
+    versions = {
+        v for v in published if re.fullmatch(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", v)
+    }
     missing = (LEGACY.keys() - versions) | (versions - set(tags))
     if missing:
         raise ValueError(
