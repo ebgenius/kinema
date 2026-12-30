@@ -5,7 +5,7 @@ site_author: Eugenio Bernardi
 
 repo_url: https://github.com/ebgenius/kinema
 repo_name: ebgenius/kinema
-edit_uri: edit/github-page/docs/
+edit_uri: edit/main/docs/
 
 copyright: GPL-3.0-or-later — vendored PyRoki and jaxls remain MIT
 

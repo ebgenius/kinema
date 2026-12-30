@@ -8,14 +8,14 @@ description's meshes can be COLLADA, STL, OBJ, PLY or glTF (`.glb`, `.gltf`). Li
 that share a finish, such as one blue paint, share one material, and its colour shows in
 Solid view as well as in a render.
 
-> Status: released as [v0.6.0]. Import (URDF, xacro or MJCF), rig, pose, solve and
+> [Download the latest stable release][latest]. Import (URDF, xacro or MJCF), rig, pose, solve and
 > bake all function, and the built extension installs and runs from a clean Blender
 > profile. Nothing is downloaded, no threads are started, and no environment
 > variables are written — an import blocks Blender while it works.
 >
-> Docs: <https://ebgenius.github.io/kinema/>
+> [Stable user guide](https://ebgenius.github.io/kinema/) · [Development guide source](docs/index.md)
 
-[v0.6.0]: https://github.com/ebgenius/kinema/releases/tag/v0.6.0
+[latest]: https://github.com/ebgenius/kinema/releases/latest
 
 ## Why this exists
 

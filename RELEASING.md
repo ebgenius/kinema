@@ -82,6 +82,21 @@ platform's ~200 MB limit.
    `import jax` and check that `print(jax.__file__)` points inside the profile.
    Then import a UR5e and verify that PyRoki solves an IK target.
 
+### Prepare the versioned guide before tagging
+
+The release tag freezes the user guide alongside the extension. Include the
+following in the release PR against `main` before creating the tag.
+
+- Update `docs/index.md`, `docs/getting-started/install.md` and any other
+  release-specific references. Check the tagged release URL, all three ZIP
+  names and their decimal MB sizes against the builds. Preserve accurate
+  historical notes and the actual version shown in screenshots.
+- Walk through the first robot, sidebar and affected tutorials in Blender.
+  Refresh outdated screenshots. Run the [strict docs check](docs/README.md).
+  Confirm the extension ZIPs contain only add-on files and bundled dependencies.
+- Keep existing release tags intact. New releases with guides in Git need
+  no changes to the archive mapping.
+
 ## 4. Tag and publish
 
 ```bash
@@ -182,44 +197,21 @@ The manifest **cannot be edited on the website** — a change means a new upload
 converting the extension to a draft. Get `website`, `tagline`, `tags` and `permissions`
 right before submitting.
 
-## 6. Update the docs site
+## 6. Verify documentation publication
 
-The site at <https://ebgenius.github.io/kinema/> lives on the **`github-page` branch**, not
-`main`. Nothing links the two, so it does not update itself and it drifts silently — by
-v0.1.0 the catalog page still described a fetcher that had been replaced two months earlier.
+Publishing a stable GitHub release named `vX.Y.Z` starts the **docs**
+workflow. The release run requests a second run from `main`, where the
+Pages environment allows deployment. Verify **both** runs. A tag push,
+draft, prerelease or ordinary merge does not publish documentation.
 
-Create a feature branch from `github-page` and open a PR back into `github-page`, rather than pushing directly to `github-page`: that branch deploys on push, so a direct push publishes unreviewed. Note that the `copilot_review` ruleset
-targets the default branch only, so nothing reviews these PRs automatically.
+1. Check that `gh release view vX.Y.Z` lists all three ZIPs.
+2. Open the [stable guide](https://ebgenius.github.io/kinema/) and the
+   corresponding `/kinema/vX.Y.Z/` page. The highest stable version owns
+   the root, including when you publish a maintenance release for an older line.
+3. Check the install links, search, a screenshot and a version switch to
+   the previous guide from a nested article.
 
-**Always:**
-
-- `docs/getting-started/install.md` — **six** occurrences of the version across three
-  filenames, plus the three sizes. Take the sizes from the release assets and note the page
-  quotes **decimal MB**, which is what GitHub's own asset listing shows.
-
-**Whenever the sidebar changed** — which is most releases, and the part that actually rots:
-
-| File | What goes stale |
-|---|---|
-| `docs/reference/sidebar.md` | The panel reference. First to fall behind, and it states the panel *count* in its opening line. |
-| `docs/concepts/tcp.md` | Any change to how the TCP is placed, or to what IK aims at. |
-| `docs/concepts/ik.md` | Solver behaviour, the budget, what a solve costs. |
-| `docs/tutorials/animate-ik.md` | Its "panel while you work" table mirrors the IK panel row for row. |
-| `docs/tutorials/bake.md` | Mirrors the bake dialog's options. |
-| `docs/getting-started/first-robot.md` | The five-minute tour names each panel in order. |
-| `docs/assets/images/*.png` | `kinema_ik_solve.png` and `kinema_viewport_overview.png` both show the sidebar; the second is the site's hero image. |
-
-Two traps:
-
-- `mkdocs build --strict` is what CI runs, and it turns a broken internal link or a dead
-  anchor into a build failure. Renaming a heading means updating every inbound link in the
-  same commit. Run it locally first — `uv sync --group docs && uv run mkdocs build --strict`.
-- The workflow's `paths:` filter is `docs/**`, `mkdocs.yml`, `pyproject.toml`, `uv.lock`,
-  `.github/workflows/docs.yml`. A push touching only `README.md`, `src/`, `tests/` or
-  `tools/` **does not deploy**. Use `workflow_dispatch` if you need it to.
-
-## 7. After
-
-- Confirm `gh release view vX.Y.Z` lists three assets.
-- Confirm the docs site actually rebuilt: the *docs* workflow run should be green and the
-  install page should show the new version.
+If publication fails, inspect the failed run. After fixing the problem,
+request publication again with `gh workflow run docs.yml --ref main -f expected_tag=vX.Y.Z`.
+See [guide maintenance](docs/README.md) for corrections and the one-time
+migration from the former Pages branch.
