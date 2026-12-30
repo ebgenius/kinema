@@ -40,7 +40,12 @@ them afterwards:
 The **Mount** says what the axis carries:
 
 - **Under the Robot:** the robot rides it.
-- **On the Tool:** it rides the flange, and carries the TCP.
+- **On the Tool** inserts the axis between the tool bone and its current
+  parent. On a new rig that parent is usually **Flange**. If an earlier
+  tool axis already carries the TCP, the new axis mounts on that axis.
+  On older rigs without a Flange bone it can mount directly on a joint.
+  For example, adding a slide after a spindle gives
+  **Flange → Spindle → Slide → Tool**.
 - **Standalone:** it stands on its own and carries nothing, until you attach a part to it in
   the [Bones panel](../reference/sidebar.md#bones).
 
