@@ -48,6 +48,9 @@ dev = [
     # tests/unit/test_catalog_folder.py. Blender carries no validator.
     "jsonschema>=4.26",
 ]
+docs = [
+    "mkdocs-material==9.7.7",
+]
 
 [tool.uv]
 # brentyi/jaxls is NOT on PyPI -- the PyPI name "jaxls" is an unrelated

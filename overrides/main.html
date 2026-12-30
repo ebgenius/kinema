@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block content %}
+  {% if page %}
+    <details class="kinema-releases">
+      <summary>Kinema {{ config.extra.release }} · Change version</summary>
+      <nav aria-label="Documentation versions">
+        {% for tag, pages in config.extra.guides.items() %}
+          <a href="{{ base_url }}/{{ config.extra.prefix }}{% if tag %}{{ tag }}/{% endif %}{% if page.file.src_uri in pages %}{{ page.url }}{% endif %}">{{ tag or 'Latest' }}</a>
+        {% endfor %}
+      </nav>
+    </details>
+    {% if config.extra.release != config.extra.latest %}
+      <p><strong>Archived guide.</strong>
+        {% if config.extra.shared %}Shared with {{ config.extra.shared | join(', ') }}.{% endif %}
+        <a href="{{ base_url }}/../">Read the latest guide</a>
+      </p>
+    {% endif %}
+  {% endif %}
+  {{ super() }}
+{% endblock %}

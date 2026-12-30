@@ -1,0 +1,111 @@
+name: docs
+
+on:
+  pull_request:
+    branches: [main]
+    paths: &paths
+      - "docs/**"
+      - "docs-fixes/**"
+      - "overrides/**"
+      - "mkdocs.yml"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/scripts/*docs*.py"
+      - ".github/workflows/docs.yml"
+  push:
+    branches: [main]
+    paths: *paths
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      expected_tag:
+        description: Require this published stable release (optional)
+        type: string
+      archive_history:
+        description: Preserve the five original guide commits with docs-v* tags on first deployment
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Serialize whole publications, without queuing PR checks behind deployments.
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && 'pages' || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  # Release events run on tag refs. Request publication from main, the branch
+  # allowed by the Pages environment, using the current builder and corrections.
+  publish-release:
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Request stable guide publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          part='(0|[1-9][0-9]*)'
+          [[ "$TAG" =~ ^v$part\.$part\.$part$ ]] || exit 0
+          gh workflow run docs.yml --repo "$GITHUB_REPOSITORY" --ref main -f expected_tag="$TAG"
+
+  check:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.7"
+          enable-cache: true
+      - run: uv sync --locked --only-group docs
+      - name: Validate working guide
+        if: github.event_name != 'workflow_dispatch'
+        run: uv run --locked --only-group docs mkdocs build --strict --site-dir "$RUNNER_TEMP/preview"
+      - name: Test release selection and archives
+        run: uv run --locked --only-group docs python .github/scripts/test_docs.py
+      - name: Build stable guides
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_TAG: ${{ inputs.expected_tag }}
+        run: uv run --locked --only-group docs python .github/scripts/build_docs.py --expect "$EXPECTED_TAG"
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          path: site
+
+  archive:
+    needs: check
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.archive_history
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: python3 .github/scripts/docs_history.py
+
+  deploy:
+    needs: [check, archive]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'workflow_dispatch' &&
+          github.ref == 'refs/heads/main' && needs.check.result == 'success' &&
+          (needs.archive.result == 'success' || needs.archive.result == 'skipped') }}
+    permissions:
+      pages: write
+      id-token: write
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
