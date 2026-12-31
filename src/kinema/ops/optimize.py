@@ -804,18 +804,23 @@ def solve_again(job: Job) -> bool:
     conceded = trajectory.conceded(
         collision, job.pending.clearances(taught=True), reached, job.stretches
     )
-    lines = job.problem.lines
-    eased = trajectory.eased(
-        conceded or collision, job.segments, reached, job.stretches,
-        lines.zone_weight if lines is not None else None,
-    )
-    eased_off = eased or conceded
-    if eased_off is None:
+    # A conceded crossing can move to different frames as the robot slows.
+    # A combined retry would then fail the no-new-penetration check and undo
+    # the concession. Give that crossing priority in our one remaining solve.
+    retry = conceded
+    if conceded is None or not np.any((conceded.allow < 0) & (reached < 0)):
+        lines = job.problem.lines
+        eased = trajectory.eased(
+            conceded or collision, job.segments, reached, job.stretches,
+            lines.zone_weight if lines is not None else None,
+        )
+        if eased is not None:
+            job.original = job.problem, job.pending
+            retry = eased
+    if retry is None:
         return False
-    if eased is not None:
-        job.original = job.problem, job.pending
     job.iterations += job.pending.result()[1]
-    job.problem = replace(job.problem, collision=eased_off)
+    job.problem = replace(job.problem, collision=retry)
     job.conceded = True
     dispatch(job)
     return True

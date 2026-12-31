@@ -1766,6 +1766,36 @@ class TestKeepingClear:
             if row.speed_ratio > 1.0:
                 raise HurriedPast((row.name, row.speed_ratio))
 
+    def test_a_close_pin_does_not_undo_a_conceded_crossing(self, arm6, builder, modules):
+        """A second box approaches joint3 at C while the lug still has to cross the post."""
+        import bpy
+
+        optimize = modules("ops.optimize")
+        trajectory = modules("solver.trajectory")
+        _lug_through_a_post(builder, arm6)
+        c = ROOMY[2]
+        box = _in_the_way(builder, modules, arm6, frame=c, up=0.10)
+        height = box.location.z
+        for offset, rise in ((-2, 0.3), (-1, 0.008), (0, 0), (1, 0.008), (2, 0.3)):
+            box.location.z = height + rise
+            box.keyframe_insert("location", frame=c + offset)
+        bpy.context.scene.frame_set(ROOMY[0])
+        job = optimize.prepare(bpy.context, arm6)
+        optimize.dispatch(job)
+        reached = job.pending.clearances()
+        conceded = trajectory.conceded(
+            job.problem.collision, job.pending.clearances(taught=True), reached, job.stretches
+        )
+        assert conceded.allow.min() < -0.05, "precondition: the lug is conceded"
+        assert trajectory.eased(conceded, job.segments, reached, job.stretches) is not None
+        assert optimize.solve_again(job)
+        assert not optimize.solve_again(job)
+        written, _, message = optimize.finish(bpy.context, job)
+        assert written and "solved again" in message
+        path = _joint_path(modules, builder, arm6, range(1, ROOMY[-1] + 1))[:, 0]
+        for start, end in itertools.pairwise(ROOMY):
+            assert max(_wind_back_and_overshoot(path[start - 1 : end])) <= LUG_BOUND
+
     def test_from_the_panel_it_is_solved_again_too(self, arm6, builder, modules, monkeypatch):
         """The lug again, the operator run as the panel runs it: a solve, then one more."""
         import bpy
