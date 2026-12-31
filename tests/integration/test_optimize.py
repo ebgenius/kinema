@@ -1712,8 +1712,10 @@ class TestKeepingClear:
         clear[0, 0, 0] = 0.01
         # Simulate both completed solves. The retry has a single huge jump.
         first = problem.q_init.copy()
+        name, column = job.free[0]
+        first[3, column] += 0.001  # Distinguish the first solve from the generated keys.
         retry = first.copy()
-        retry[3, 0] += 10.0
+        retry[3, column] += 10.0
         results = iter([first, retry])
 
         def dispatch(robot, problem):
@@ -1732,6 +1734,11 @@ class TestKeepingClear:
         assert "14 iterations" in message
         assert job.pending is original and job.problem is problem
         assert not job.conceded
+        curves = modules("ops.ik").joint_curves(arm6)
+        for bone, index in job.free:
+            keyed = [curves[bone].evaluate(frame) for frame in range(job.first, job.last + 1)]
+            np.testing.assert_allclose(keyed, first[:, index], atol=1e-6)
+        assert curves[name].evaluate(job.first + 3) != pytest.approx(retry[3, column])
 
     def test_a_lug_that_can_t_get_clear_doesn_t_hurry_past(self, arm6, builder, modules):
         """A lug on joint 1, swept through a post on move B and back through it on D.
