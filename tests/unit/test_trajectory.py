@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -630,6 +631,106 @@ class TestKeepingClear:
         np.testing.assert_allclose(
             short, [0.0, 7.0 * level * np.log1p(rounded / level), 0.0], atol=1e-6
         )
+
+
+class TestEasing:
+    def test_only_the_close_pair_on_the_moves_beside_the_pin(self):
+        collision = _collision()
+        reached = np.full((10, 3, 2), 0.02)
+        reached[3, 1, 0] = 0.002
+        # The capsule rides with the box except for its far end.
+        segments = np.zeros((10, 3, 2, 3))
+        segments[..., 0] = np.arange(10)[:, None, None]
+        segments[:, 1, 1, 1] = np.arange(10) * 0.008
+        moves = [(0, 3), (3, 6), (6, 9)]
+        eased = trajectory.eased(collision, segments, reached, moves)
+        expected = trajectory.asked(collision)
+        expected[[1, 2, 4, 5], 1, 0] = [0.006, 0.004, 0.004, 0.006]
+        np.testing.assert_allclose(eased.allow, expected)
+        assert collision.allow is None
+        # A waypoint blended past is not pinned.
+        blend = np.arange(10) == 3
+        assert trajectory.eased(collision, segments, reached, moves, blend) is None
+
+    def test_only_a_conceded_penetration_between_pins_takes_priority(self):
+        collision = _collision(frames=7, capsules=2, obstacles=1)
+        moves = [(0, 3), (3, 6)]
+        allow = trajectory.asked(collision)
+        allow[:, 0, 0] = -0.02
+        concession = replace(collision, allow=allow)
+        reached = np.full_like(allow, 0.02)
+        reached[[0, 3, 6], 0, 0] = -0.01
+        reached[2, 1, 0] = -0.01  # A different pair was not conceded.
+        assert not trajectory.conceded_crossing(concession, reached, moves)
+        reached[4, 0, 0] = -0.01
+        assert trajectory.conceded_crossing(concession, reached, moves)
+
+    def test_motion_shared_with_the_box_earns_no_gap(self):
+        collision = _collision(frames=3, capsules=1, obstacles=1)
+        collision.frame[1, 0, :2, :2] = [[0, -1], [1, 0]]
+        segments = np.array([[1, 0, 0], [1, 1, 0], [3, 0, 0]])[:, None, None, :]
+        segments = np.repeat(segments, 2, axis=2)
+        reached = np.array([0.007, 0.015, 0.004])[:, None, None]
+        eased = trajectory.eased(collision, segments, reached, [(0, 2)])
+        assert eased.allow[1, 0, 0] == pytest.approx(0.004)
+        assert trajectory.eased(eased, segments, reached, [(0, 2)]) is None
+        assert trajectory.eased(collision, segments, reached, [(0, 1), (1, 2)]) is None
+
+
+class TestKeepingTheRetry:
+    def setup_method(self):
+        self.problem = replace(_problem(), collision=_collision())
+        self.first = np.full((10, 3, 2), 0.02)
+        self.retry = self.first.copy()
+        self.q = np.zeros_like(self.problem.q_init)
+        self.robot = SimpleNamespace(joints=SimpleNamespace(lower_limits=-1, upper_limits=1))
+
+    def keep(self):
+        return trajectory.keep_retry(self.problem, self.robot, self.first, self.retry, self.q)
+
+    def test_surplus_clearance_can_go_but_no_pair_can_fall_short(self):
+        self.retry[3, 2, 1] = 0.01
+        assert self.keep()
+        self.retry[3, 2, 1] = 0.008
+        assert not self.keep()
+        self.first[3, 2, 1] = 0.009
+        assert not self.keep()
+        self.retry[3, 2, 1] = 0.009
+        assert self.keep()
+
+    @pytest.mark.parametrize("gap", [0.0001, -0.003])
+    def test_no_new_or_deeper_collision_even_within_the_tolerance(self, gap):
+        self.first[5, 1, 0] = gap
+        self.retry[5, 1, 0] = gap - 0.0002
+        assert not self.keep()
+
+    def test_no_joint_limit_can_be_exceeded_even_braking_to_rest(self):
+        self.q[:] = 1.1
+        assert not self.keep()
+        self.q[:] = 0.0
+        self.q[-1, 1] = 0.01
+        assert not self.keep()
+        self.problem = replace(self.problem, acceleration_limit=np.full(2, 1000.0))
+        assert self.keep()
+        self.q[-1, 1] = 0.1
+        assert not self.keep()
+        self.q[-1, 1] = np.nan
+        assert not self.keep()
+
+    def test_tcp_speed_on_a_line_in_the_rig_frame(self):
+        self.problem = replace(self.problem, lines=_lines())
+        poses = np.zeros((10, 4, 7))
+        poses[..., 0] = 1
+        self.robot.forward_kinematics = lambda q: poses
+        poses[1, 3, 4] = 0.1  # Before the line.
+        assert self.keep()
+        poses[4, 3, 4] = 0.01  # At twice the scale, 0.6 m/s on the line.
+        assert not self.keep()
+        root = np.repeat(np.eye(4)[None, :3], 12, axis=0)
+        self.problem = replace(self.problem, lines=replace(self.problem.lines, root=root))
+        assert self.keep()
+        root[5, 0, 3] = 0.01
+        assert not self.keep()
 
 
 class TestConceding:

@@ -1657,6 +1657,89 @@ class TestKeepingClear:
             if left_kept > 1.25 * left_free + 0.005:
                 raise HurriedPast((k, left_kept, left_free))
 
+    def test_the_base_does_not_rush_back_to_a_close_pin(self, arm6, builder, modules):
+        """One base turn in 100 frames. The last pose holds joint3 58 mm from the box.
+
+        On #192's first solve the arm gets farther out mid-move, so the pair
+        is not conceded. At 100 and 250 mm the base overshot by 0.48 and
+        0.92 rad, returning 0.13 and 0.17 rad in the last five frames alone.
+        """
+        import bpy
+
+        api = modules("api")
+        bpy.context.scene.render.fps = 24
+        api.add_waypoint(arm6, "A", list(HOME))
+        api.add_waypoint(arm6, "B", list(HOME + np.array([0.9, 0, 0, 0, 0, 0])))
+        api.add_motion(arm6, "A", "B", 1, 101)
+        assert api.generate(arm6).done
+        _in_the_way(builder, modules, arm6, frame=65, up=0.09, size=0.03)
+        frames = range(1, 102)
+
+        arm6.kinema_avoid_obstacles = False
+        assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+        free = _joint_path(modules, builder, arm6, frames)[:, 0]
+        approach = abs(free[-1] - free[-6])
+        arm6.kinema_avoid_obstacles = True
+        for keep in (0.05, 0.10, 0.25):
+            arm6.kinema_keep_clear = keep
+            assert "FINISHED" in bpy.ops.kinema.generate_motion()
+            assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+            base = _joint_path(modules, builder, arm6, frames)[:, 0]
+            assert base[[0, -1]] == pytest.approx([0.0, 0.9], abs=1e-4)
+            assert max(_wind_back_and_overshoot(base)) < 0.03, keep
+            assert abs(base[-1] - base[-6]) <= 1.25 * approach + 0.005, keep
+            row = _closest(arm6)
+            assert row.speed_ratio <= 1.0 and row.accel_ratio <= 1.0
+            if keep == 0.05:
+                assert row.clearance >= keep
+            else:
+                assert row.clearance_frame == 101
+                assert row.clearance == pytest.approx(0.058, abs=0.001)
+
+    def test_a_retry_over_a_limit_is_discarded_before_keying(
+        self, arm6, builder, modules, monkeypatch
+    ):
+        import bpy
+
+        optimize = modules("ops.optimize")
+        trajectory = modules("solver.trajectory")
+        _job(builder, arm6, ROOMY)
+        _in_the_way(builder, modules, arm6)
+        arm6.kinema_keep_clear = 0.05
+        job = optimize.prepare(bpy.context, arm6)
+        problem = job.problem
+        clear = np.full_like(trajectory.asked(problem.collision), 0.1)
+        clear[0, 0, 0] = 0.01
+        # Simulate both completed solves. The retry has a single huge jump.
+        first = problem.q_init.copy()
+        name, column = job.free[0]
+        first[3, column] += 0.001  # Distinguish the first solve from the generated keys.
+        retry = first.copy()
+        retry[3, column] += 10.0
+        results = iter([first, retry])
+
+        def dispatch(robot, problem):
+            return trajectory.Pending(
+                q=next(results), iterations=7, own=slice(None),
+                clear=(clear, clear), count=clear.shape[1:],
+            )
+
+        monkeypatch.setattr(job.optimizer, "dispatch", dispatch)
+        optimize.dispatch(job)
+        original = job.pending
+        assert optimize.solve_again(job)
+        assert not optimize.solve_again(job)
+        written, _, message = optimize.finish(bpy.context, job)
+        assert written and "kept the first solve" in message
+        assert "14 iterations" in message
+        assert job.pending is original and job.problem is problem
+        assert not job.conceded
+        curves = modules("ops.ik").joint_curves(arm6)
+        for bone, index in job.free:
+            keyed = [curves[bone].evaluate(frame) for frame in range(job.first, job.last + 1)]
+            np.testing.assert_allclose(keyed, first[:, index], atol=1e-6)
+        assert curves[name].evaluate(job.first + 3) != pytest.approx(retry[3, column])
+
     def test_a_lug_that_can_t_get_clear_doesn_t_hurry_past(self, arm6, builder, modules):
         """A lug on joint 1, swept through a post on move B and back through it on D.
 
@@ -1682,6 +1765,36 @@ class TestKeepingClear:
         for row in arm6.kinema_motion_check:
             if row.speed_ratio > 1.0:
                 raise HurriedPast((row.name, row.speed_ratio))
+
+    def test_a_close_pin_does_not_undo_a_conceded_crossing(self, arm6, builder, modules):
+        """A second box approaches joint3 at C while the lug still has to cross the post."""
+        import bpy
+
+        optimize = modules("ops.optimize")
+        trajectory = modules("solver.trajectory")
+        _lug_through_a_post(builder, arm6)
+        c = ROOMY[2]
+        box = _in_the_way(builder, modules, arm6, frame=c, up=0.10)
+        height = box.location.z
+        for offset, rise in ((-2, 0.3), (-1, 0.008), (0, 0), (1, 0.008), (2, 0.3)):
+            box.location.z = height + rise
+            box.keyframe_insert("location", frame=c + offset)
+        bpy.context.scene.frame_set(ROOMY[0])
+        job = optimize.prepare(bpy.context, arm6)
+        optimize.dispatch(job)
+        reached = job.pending.clearances()
+        conceded = trajectory.conceded(
+            job.problem.collision, job.pending.clearances(taught=True), reached, job.stretches
+        )
+        assert conceded.allow.min() < -0.05, "precondition: the lug is conceded"
+        assert trajectory.eased(conceded, job.segments, reached, job.stretches) is not None
+        assert optimize.solve_again(job)
+        assert not optimize.solve_again(job)
+        written, _, message = optimize.finish(bpy.context, job)
+        assert written and "solved again" in message
+        path = _joint_path(modules, builder, arm6, range(1, ROOMY[-1] + 1))[:, 0]
+        for start, end in itertools.pairwise(ROOMY):
+            assert max(_wind_back_and_overshoot(path[start - 1 : end])) <= LUG_BOUND
 
     def test_from_the_panel_it_is_solved_again_too(self, arm6, builder, modules, monkeypatch):
         """The lug again, the operator run as the panel runs it: a solve, then one more."""

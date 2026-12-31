@@ -99,5 +99,11 @@ For an engineered job, start with a generated plan and a saved copy.
    Checking or baking switches back to the optimized job. Use **Edit Copy**
    to keep an untouched optimized result before reverting.
 
+If an exact waypoint holds the arm closer than **Keep Clear By**, the
+optimizer can try a gentler approach on the adjacent moves. This can take
+one extra solve. If the report says it kept the first solve, the alternative
+lost too much clearance or exceeded a motion limit. Check the closest frame
+and move the waypoint if you need more space there.
+
 For a deliberately stylized gesture, a few [hand-edited curves](animate-by-hand.md)
 are often easier to revise than a key on every frame.
