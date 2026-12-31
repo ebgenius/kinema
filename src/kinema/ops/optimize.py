@@ -143,6 +143,10 @@ class Job:
     iterations: int = 0
     #: Whether the last solve asked less of some pair than Keep Clear By.
     conceded: bool = False
+    #: Taught capsule endpoints in world space, in the solver's capsule order.
+    segments: np.ndarray | None = None
+    #: The unchanged first solve, until the eased alternative has been checked.
+    original: tuple[trajectory.Problem, trajectory.Pending] | None = None
     #: The job traced as it played before, with Trace Before and After on: kept,
     #: with the trace after, once the keys are written.
     before: trace_ops.Traced | None = None
@@ -269,7 +273,11 @@ def prepare(context, rig) -> Job:
         rig, plan, samples, solver, pyroki, 1.0 / wp.scene_fps(context.scene), placement,
         detour=avoid_limit or riding is not None,
     )
+    segments = None
     if riding is not None:
+        segments = np.array([
+            sample.segments[riding[0]] for sample in samples if first <= sample.frame <= last
+        ])
         problem = replace(
             problem,
             collision=keep_clear(riding, samples, first, last, rig.kinema_keep_clear),
@@ -297,6 +305,7 @@ def prepare(context, rig) -> Job:
         optimizer=optimizer,
         free=free,
         flagged_before=flagged_before,
+        segments=segments,
         stretches=tuple((span.start_frame - first, span.end_frame - first) for span in plan),
         before=before,
     )
@@ -785,20 +794,26 @@ def solve_again(job: Job) -> bool:
     """Solve once more where the first solve left a pair that can't get clear.
 
     Reads the first solve's result, so it waits for one that isn't ready.
-    Returns whether another was dispatched: at most one is
-    (``trajectory.conceded``).
+    A concession and easing near pins share one retry. Keep the first
+    result until finish can check whether easing made the job worse.
     """
     collision = job.problem.collision
     if collision is None or job.solves != 1:
         return False
-    eased_off = trajectory.conceded(
-        collision,
-        job.pending.clearances(taught=True),
-        job.pending.clearances(),
-        job.stretches,
+    reached = job.pending.clearances()
+    conceded = trajectory.conceded(
+        collision, job.pending.clearances(taught=True), reached, job.stretches
     )
+    lines = job.problem.lines
+    eased = trajectory.eased(
+        conceded or collision, job.segments, reached, job.stretches,
+        lines.zone_weight if lines is not None else None,
+    )
+    eased_off = eased or conceded
     if eased_off is None:
         return False
+    if eased is not None:
+        job.original = job.problem, job.pending
     job.iterations += job.pending.result()[1]
     job.problem = replace(job.problem, collision=eased_off)
     job.conceded = True
@@ -839,6 +854,16 @@ def finish(context, job: Job) -> tuple[bool, str, str]:
         )
     q, iterations = job.pending.result()
     iterations += job.iterations
+    discarded = False
+    if job.original is not None:
+        problem, original = job.original
+        if not trajectory.keep_retry(
+            job.problem, job.robot, original.clearances(), job.pending.clearances(), q,
+        ):
+            job.problem, job.pending = problem, original
+            q, _ = job.pending.result()
+            job.conceded = False
+            discarded = True
     seconds = time.perf_counter() - job.solve_started
     frames = range(job.first, job.last + 1)
     job.writing = True
@@ -862,7 +887,9 @@ def finish(context, job: Job) -> tuple[bool, str, str]:
     detail = f"{iterations} iterations, {seconds:.1f} s"
     if job.compile_seconds:
         detail += f", after compiling for {job.compile_seconds:.0f} s"
-    if job.conceded:
+    if discarded:
+        detail += "; kept the first solve for clearance or motion limits"
+    elif job.conceded:
         detail += "; solved again, asking less of what couldn't get clear"
     message += f" ({detail})"
     if flagged:

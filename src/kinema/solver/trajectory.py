@@ -248,7 +248,7 @@ class Collision:
     keep_clear: float
     #: (frames, C, O) the most each capsule is asked to keep from each obstacle
     #: on each frame, in metres, where that is less than ``keep_clear``: see
-    #: :func:`conceded`. None asks ``keep_clear`` of every pair on every frame.
+    #: :func:`conceded` and :func:`eased`. None for a uniform request.
     allow: np.ndarray | None = None
 
     @property
@@ -394,6 +394,85 @@ def conceded(
         floor = np.minimum(was, now) - CONCEDE_SLACK
         allow[rows] = np.where(give[None], np.minimum(allow[rows], floor[None]), allow[rows])
     return replace(collision, allow=allow) if found else None
+
+
+def eased(
+    collision: Collision, segments: np.ndarray, reached: np.ndarray, stretches, blended=None
+) -> Collision | None:
+    """Ease a short pair's clearance only on moves touching the pin (#192).
+
+    Measure each taught capsule end in the obstacle's own coordinates. A
+    common translation or rotation then earns no extra clearance. Travel
+    bounds how much clearance can change, but asking for that whole bound
+    still forces the robot to hurry when it moves obliquely to the surface.
+    Allow a quarter of the travel for opening the gap. On arm6, half still
+    wound the base back 0.50 rad at 250 mm.
+    """
+    aim = asked(collision)
+    allow = aim.copy()
+    for first, last in stretches:
+        if last - first < 2:
+            continue
+        rows = slice(first + 1, last)
+        span = slice(first, last + 1)
+        for pin in (first, last):
+            if blended is not None and blended[pin]:
+                continue
+            close = reached[pin] < collision.keep_clear - SHORT
+            for capsule, obstacle in np.argwhere(close):
+                frame = collision.frame[span, obstacle]
+                points = segments[span, capsule]
+                local = (points - frame[:, None, :3, 3]) @ frame[:, :3, :3]
+                moved = np.linalg.norm(local[1:-1] - local[pin - first], axis=-1).max(axis=-1)
+                cap = max(0.0, reached[pin, capsule, obstacle]) + 0.25 * moved
+                target = allow[rows, capsule, obstacle]
+                np.minimum(target, cap, out=target)
+    return replace(collision, allow=allow) if np.any(allow < aim) else None
+
+
+def _within_tcp_limit(problem: Problem, robot, q: np.ndarray) -> bool:
+    """Check TCP speed on linear steps, in the rig's frame as in the Motion Check."""
+    lines = problem.lines
+    if lines is None or lines.speed_limit >= UNLIMITED or not np.any(lines.step):
+        return True
+
+    from .pyroki_backend import _wxyz_xyz_to_matrix
+
+    links = np.asarray(robot.forward_kinematics(q.astype(np.float32)))[:, problem.link_index]
+    offset = np.linalg.inv(lines.correction)[:, 3]
+    tool = np.array([_wxyz_xyz_to_matrix(link) @ offset for link in links])
+    if lines.root is None:
+        positions = tool[:, :3] @ lines.measure.T
+    else:
+        positions = np.einsum("fij,fj->fi", lines.root[1:-1], tool)
+    travel = np.linalg.norm(np.diff(positions, axis=0), axis=1)
+    return bool(np.all(travel[lines.step[1:] > 0] <= lines.speed_limit * problem.dt))
+
+
+def keep_retry(
+    problem: Problem, robot, first: np.ndarray, retry: np.ndarray, q: np.ndarray
+) -> bool:
+    """Accept an eased solve only within joint limits and with clearance preserved.
+
+    Compare every pair on every frame up to the local request. Surplus
+    clearance from rushing away from a pin is precisely what can be traded
+    for a gentler approach. Never trade a clear path for a collision.
+    """
+    if not all(np.isfinite(a).all() for a in (first, retry, q)):
+        return False
+    joints = robot.joints
+    if np.any(q < np.asarray(joints.lower_limits)) or np.any(q > np.asarray(joints.upper_limits)):
+        return False
+    # As in the padded solve, the robot is at rest either side of the job.
+    speed = np.diff(q, axis=0, prepend=q[:1], append=q[-1:]) / problem.dt
+    accel = np.diff(speed, axis=0) / problem.dt
+    if np.any(np.abs(speed) > problem.speed_limit) or np.any(
+        np.abs(accel) > problem.acceleration_limit
+    ):
+        return False
+    floor = np.minimum(first, asked(problem.collision) - CLEARANCE_MARGIN)
+    floor = np.maximum(floor - SHORT, np.minimum(first, 0.0))
+    return bool(np.all(retry >= floor)) and _within_tcp_limit(problem, robot, q)
 
 
 def padded(count: int, buckets: tuple) -> int:
