@@ -808,7 +808,7 @@ def solve_again(job: Job) -> bool:
     # A combined retry would then fail the no-new-penetration check and undo
     # the concession. Give that crossing priority in our one remaining solve.
     retry = conceded
-    if conceded is None or not np.any((conceded.allow < 0) & (reached < 0)):
+    if not trajectory.conceded_crossing(conceded, reached, job.stretches):
         lines = job.problem.lines
         eased = trajectory.eased(
             conceded or collision, job.segments, reached, job.stretches,

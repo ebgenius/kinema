@@ -396,6 +396,21 @@ def conceded(
     return replace(collision, allow=allow) if found else None
 
 
+def conceded_crossing(concession: Collision | None, reached: np.ndarray, stretches) -> bool:
+    """Is there a conceded penetration on a frame the retry can move?
+
+    A pinned endpoint inside an obstacle cannot change which frame it is
+    on. Only a crossing between pins can shift as the motion slows down.
+    """
+    if concession is None or concession.allow is None:
+        return False
+    for first, last in stretches:
+        inner = slice(first + 1, last)
+        if np.any((concession.allow[inner] < 0) & (reached[inner] < 0)):
+            return True
+    return False
+
+
 def eased(
     collision: Collision, segments: np.ndarray, reached: np.ndarray, stretches, blended=None
 ) -> Collision | None:

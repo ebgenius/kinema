@@ -652,6 +652,19 @@ class TestEasing:
         blend = np.arange(10) == 3
         assert trajectory.eased(collision, segments, reached, moves, blend) is None
 
+    def test_only_a_conceded_penetration_between_pins_takes_priority(self):
+        collision = _collision(frames=7, capsules=2, obstacles=1)
+        moves = [(0, 3), (3, 6)]
+        allow = trajectory.asked(collision)
+        allow[:, 0, 0] = -0.02
+        concession = replace(collision, allow=allow)
+        reached = np.full_like(allow, 0.02)
+        reached[[0, 3, 6], 0, 0] = -0.01
+        reached[2, 1, 0] = -0.01  # A different pair was not conceded.
+        assert not trajectory.conceded_crossing(concession, reached, moves)
+        reached[4, 0, 0] = -0.01
+        assert trajectory.conceded_crossing(concession, reached, moves)
+
     def test_motion_shared_with_the_box_earns_no_gap(self):
         collision = _collision(frames=3, capsules=1, obstacles=1)
         collision.frame[1, 0, :2, :2] = [[0, -1], [1, 0]]
