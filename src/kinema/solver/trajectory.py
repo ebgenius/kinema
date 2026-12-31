@@ -63,7 +63,12 @@ ORDER_BAND = 1e-4
 #: How hard the tool's acceleration is kept down where a linear move meets the
 #: move before or after it, per m/s², and over how many frames either side of
 #: the waypoint.
-CORNER_WEIGHT = 0.1
+#: At an exact corner a solve can stop on a tiny step before slowing
+#: sufficiently (#219). On a blend it must also carry speed through the
+#: corner. With obstacles leave room to detour for clearance (#208).
+CORNER_WEIGHT = 0.3
+BLEND_CORNER_WEIGHT = 0.2
+DETOUR_CORNER_WEIGHT = 0.1
 CORNER_FRAMES = 2
 #: Where a motion blends past its waypoint: the share of the blend's radius,
 #: inside it, over which a line lets go of the tool and the pull back into it
@@ -281,8 +286,8 @@ class Lines:
     #: the excess is measured against it instead, so as not to outweigh the
     #: waypoints the more, the lower the limit is set.
     pace: np.ndarray
-    #: (frames,): 1 within :data:`CORNER_FRAMES` of a linear move's end, where
-    #: the tool's acceleration is kept down.
+    #: (frames,): weight on tool acceleration around a line end or blend,
+    #: zero elsewhere. Capped for jobs that require detours.
     corner: np.ndarray
     #: (4, 4): the solver's link in the tool's frame. The tool runs along the
     #: line, and the link wherever that puts it.
@@ -712,7 +717,7 @@ class Optimizer:
                     batched, joint(lines["corner_rows"] - 1), joint(lines["corner_rows"]),
                     joint(lines["corner_rows"] + 1), lines["correction"][None],
                     link_index[None], lines["measure"][None], dt,
-                    lines["corner_weight"] * CORNER_WEIGHT,
+                    lines["corner_weight"],
                     None if root is None else root[:-2],
                     None if root is None else root[1:-1],
                     None if root is None else root[2:],

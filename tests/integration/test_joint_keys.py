@@ -10,7 +10,7 @@ The claims:
 * a motion with Stop ticked, or a joint that turns back, comes to rest at the
   waypoint, and so does the joint move across a gap at both its ends;
 * Blender's Default Interpolation doesn't reach the keys;
-* a key outside the job, or one a linear move touches, is left as Blender keys it.
+* a key outside the job, or one belonging only to lines, is left as Blender keys it.
 """
 
 from __future__ import annotations
@@ -269,22 +269,23 @@ class TestKeys:
         arriving = (curve.evaluate(25) - curve.evaluate(25 - STEP)) / STEP * FPS
         assert arriving == pytest.approx(0.0, abs=AT_REST)
 
-    def test_those_a_line_touches_are_left_to_blender(self, addon, api, arm6):
-        """Optimize Motion starts from them, and shaped, it found a rougher end
-        to test_optimize's TIGHT line."""
+    @pytest.mark.parametrize("line_first", [False, True])
+    def test_a_line_shares_a_shaped_key_with_a_joint_move(self, addon, api, arm6, line_first):
         api.add_ik_target(arm6)
         api.add_waypoint(arm6, "a", A)
         api.add_waypoint(arm6, "b", B)
         api.add_waypoint(arm6, "c", C)
-        api.add_motion(arm6, "a", "b", 1, 25)
-        api.add_motion(arm6, "b", "c", 25, 49, move="LINEAR")
+        api.add_motion(arm6, "a", "b", 1, 25, move="LINEAR" if line_first else "JOINT")
+        api.add_motion(arm6, "b", "c", 25, 49, move="JOINT" if line_first else "LINEAR")
         assert api.generate(arm6).done
         handles = {
             int(point.co[0]): (point.handle_left_type, point.handle_right_type)
             for point in _curve(addon, arm6).keyframe_points
         }
-        assert handles[1] == ("FREE", "FREE"), "precondition: the joint move's are shaped"
-        assert handles[25] == handles[49] == ("AUTO_CLAMPED", "AUTO_CLAMPED")
+        first, last = (25, 49) if line_first else (1, 25)
+        assert handles[first] == handles[last] == ("FREE", "FREE")
+        assert handles[1 if line_first else 49] == ("AUTO_CLAMPED", "AUTO_CLAMPED")
+        _within_timing(_curve(addon, arm6), first, last, 0.6)
 
     def test_one_outside_the_job_is_left_as_it_is(self, addon, api, arm6):
         builder = importlib.import_module(f"{addon.__name__}.rig.builder")

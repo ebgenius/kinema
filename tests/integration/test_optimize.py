@@ -606,11 +606,13 @@ class TestOptimizing:
             assert 1000.0 * np.linalg.norm(tool - on_empty(name)) < 0.01, name
 
     def test_a_job_over_its_limits_comes_back_within_them(self, arm6, builder, modules):
-        """As generated, joint 1 runs at 153% of its acceleration limit, and 113% of its speed."""
+        """Both joins are within limits. The last move still asks too much speed."""
         import bpy
 
         _job(builder, arm6, TIGHT)
-        assert all(_problems(modules, arm6).values()), "precondition: every move flagged"
+        generated = _problems(modules, arm6)
+        assert generated["B"] == generated["C"] == []
+        assert generated["D"] == ["joint1 at 113% of its speed limit"]
 
         assert "FINISHED" in bpy.ops.kinema.optimize_motion()
         assert _problems(modules, arm6) == {"B": [], "C": [], "D": []}

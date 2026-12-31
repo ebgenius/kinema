@@ -225,6 +225,7 @@ def prepare(context, rig) -> Job:
     # no trajectory keeps to a line that runs a joint into one. Walked by the
     # solver aimed at the tool, as the optimizer is.
     limited = wp.lines_into_limits(rig, plan, placement, solver)
+    avoid_limit = bool(limited)
     if limited:
         radii = wp.blend_radii(plan, placement)
         limited = [
@@ -265,7 +266,8 @@ def prepare(context, rig) -> Job:
     if samples is None:
         raise Refused("This rig has no tool bone to aim by")
     problem, free = assemble(
-        rig, plan, samples, solver, pyroki, 1.0 / wp.scene_fps(context.scene), placement
+        rig, plan, samples, solver, pyroki, 1.0 / wp.scene_fps(context.scene), placement,
+        detour=avoid_limit or riding is not None,
     )
     if riding is not None:
         problem = replace(
@@ -488,7 +490,7 @@ def _matrix(matrix) -> np.ndarray:
 
 
 def assemble(
-    rig, plan, samples, solver, pyroki, dt, placement=None
+    rig, plan, samples, solver, pyroki, dt, placement=None, *, detour=False
 ) -> tuple[trajectory.Problem, list]:
     """The trajectory problem for ``plan``, starting from the job as ``samples`` played it.
 
@@ -601,7 +603,8 @@ def assemble(
             # kept down: easing along the line is what can lower it.
             for end_frame in (span.start_frame, span.end_frame):
                 low = max(end_frame - trajectory.CORNER_FRAMES - first, 0)
-                corner[low : end_frame + trajectory.CORNER_FRAMES - first + 1] = 1.0
+                high = end_frame + trajectory.CORNER_FRAMES - first
+                corner[low : high + 1] = trajectory.CORNER_WEIGHT
             # The tool's line, carried to the link afterwards: the link's own
             # origin doesn't travel in a straight line when the tool does. Its
             # place along the line on each frame is the solve's to choose, from
@@ -679,7 +682,15 @@ def assemble(
         ) <= radius:
             high += 1
         around = trajectory.CORNER_FRAMES
-        corner[max(low - around - first, 0) : high + around - first + 1] = 1.0
+        # Only relax this corner. A different line end in the same job
+        # can still need the full weight to slow down at its waypoint.
+        start = max(low - around - first, 0)
+        corner[start : high + around - first + 1] = trajectory.BLEND_CORNER_WEIGHT
+
+    # Keep the original, gentler cost where the solve has to steer
+    # around an obstacle or a joint limit inside a blend.
+    if detour:
+        np.minimum(corner, trajectory.DETOUR_CORNER_WEIGHT, out=corner)
 
     # The limits the Motion Check measures against: the bones'.
     speed = np.full(dof, trajectory.UNLIMITED)

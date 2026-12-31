@@ -30,8 +30,8 @@ pytestmark = requires_bpy
 #: The linear move, before and after Optimize Motion: its fastest speed, and its
 #: acceleration entering the line and leaving it. Optimize Motion paces the line
 #: itself (#170), easing in and out of it, so it runs faster in the middle.
-BEFORE = (0.129, 7.92, 5.83)
-AFTER = (0.183, 0.143, 0.766)
+BEFORE = (0.132, 1.37, 3.91)
+AFTER = (0.198, 0.0121, 0.154)
 #: A TCP Speed Limit a line on a moving workpiece can keep to, m/s.
 LIMIT_ON_THE_MOVE = 0.15
 
@@ -85,15 +85,17 @@ class TestTheTightJob:
         _job(builder, arm6, TIGHT)
         lines = _panel(addon).tool_lines
         rows = _rows(arm6)
-        assert lines(rows["C"], degrees=True)[0] == "Tool 0.129 m/s, 7.92 → 5.83 m/s²"
+        assert lines(rows["C"], degrees=True)[0] == "Tool 0.132 m/s, 1.37 → 3.91 m/s²"
         assert lines(rows["C"], degrees=True)[1].startswith("Turning ")
         assert "FINISHED" in bpy.ops.kinema.optimize_motion()
         rows = _rows(arm6)
-        assert lines(rows["C"], degrees=True)[0] == "Tool 0.183 m/s, 0.143 → 0.766 m/s²"
+        assert lines(rows["C"], degrees=True)[0] == (
+            "Tool 0.198 m/s, 0.0121 → 0.154 m/s², most 0.616 m/s² at 114"
+        )
         # B's hardest is inside it, at 54, harder than at either end: said so.
         tool = lines(rows["B"], degrees=True)[0]
         assert rows["B"].tool_accel > max(rows["B"].tool_accel_start, rows["B"].tool_accel_end)
-        assert tool == "Tool 0.652 m/s, 0.621 → 0.143 m/s², most 1.54 m/s² at 54"
+        assert tool == "Tool 0.594 m/s, 0.873 → 0.0121 m/s², most 1.01 m/s² at 54"
 
     def test_a_check_from_before_shows_none(self, addon):
         assert _panel(addon).tool_lines(SimpleNamespace(tool_speed=-1.0), degrees=True) == []
@@ -125,7 +127,7 @@ class TestTheTightJob:
 
 class TestTheTcpSpeedLimit:
     def test_it_flags_the_linear_move_only(self, arm6, builder, modules):  # noqa: F811
-        """0.1 m/s: C goes 0.129. B and D, joint moves, go faster still, and are
+        """0.1 m/s: C goes 0.132. B and D, joint moves, go faster still, and are
         held to the joints' limits alone."""
         import bpy
 
@@ -138,13 +140,21 @@ class TestTheTcpSpeedLimit:
         found = {row.name: check.problems(row) for row in arm6.kinema_motion_check}
         line = _rows(arm6)["C"]
         assert (
-            f"the tool at 129% of its speed limit at frame {line.tool_speed_frame}" in found["C"]
+            f"the tool at 132% of its speed limit at frame {line.tool_speed_frame}" in found["C"]
         )
         for name in ("B", "D"):
             assert not any("the tool" in problem for problem in found[name]), name
 
+    def test_generate_keeps_a_steady_pace_when_there_is_no_room_for_ramps(
+        self, arm6, builder, modules  # noqa: F811
+    ):
+        # The mean fits, but accelerating and braking would need 0.131 m/s.
+        arm6.kinema_tcp_speed_limit = 0.130
+        _job(builder, arm6, TIGHT)
+        assert _rows(arm6)["C"].tool_speed <= 0.130
+
     def test_optimize_motion_keeps_a_line_under_it(self, arm6, builder, modules):  # noqa: F811
-        """Paced by the solve, C runs at 0.183 m/s in its middle: at 0.15 m/s it is
+        """Paced by the solve, C runs at 0.198 m/s in its middle: at 0.15 m/s it is
         held under that instead, and the check finds nothing."""
         import bpy
 
@@ -157,7 +167,7 @@ class TestTheTcpSpeedLimit:
         assert "FINISHED" in bpy.ops.kinema.optimize_motion()
         line = _rows(arm6)["C"]
         assert line.tool_speed <= 0.15
-        assert line.tool_accel_end < 1.0
+        assert line.tool_accel_end < 0.2
         assert not any(check.problems(row) for row in arm6.kinema_motion_check)
 
     def test_a_line_a_workpiece_carries_is_held_under_it_as_the_check_measures(

@@ -84,7 +84,7 @@ from ..rig.waypoints import (
 from ..rig.waypoints import (
     plan as plan_motions,
 )
-from ..solver import branches, manager, numpy_backend
+from ..solver import branches, manager, numpy_backend, trajectory
 from ..solver.chain import chain_from_rig, mimic_rules
 from ..ui.panel import active_rig
 from . import before_optimize, playback, references, strips, velocity
@@ -1476,13 +1476,21 @@ def generate_job(context, rig) -> Outcome:
         # hemisphere: see _key_linear_span.
         previous = None
         stops = {id(span): stop for span, _, _, stop in limited if stop is not None}
+        joint_ends = {
+            frame for span in plan if keyed_as(span, placement) == MOVE_JOINT
+            for frame in (span.start_frame, span.end_frame)
+        }
+        max_step = float(getattr(rig, "kinema_tcp_speed_limit", 0.0)) / scene_fps(context.scene)
+        limited_lines = {id(span) for span, *_ in limited}
         for span in plan:
             if keyed_as(span, placement) == MOVE_JOINT:
                 _key_joint_span(rig, span, changed)
             else:
-                previous = _key_linear_span(
-                    rig, span, ik_name, previous, placement, changed
-                )
+                # A line stopped by a joint limit must reach it on the frame
+                # found by the walk, which assumes a steady pace.
+                ramps = () if id(span) in limited_lines else joint_ends
+                goals = line_of(span, placement, ramps, max_step)
+                previous = _key_linear_span(rig, span, ik_name, previous, changed, goals, placement)
                 if id(span) in stops:
                     _key_stop(rig, span, *stops[id(span)])
         if ends_linear:
@@ -1495,7 +1503,7 @@ def generate_job(context, rig) -> Outcome:
             rig.kinema_ik_enabled = False
             rig.keyframe_insert(data_path="kinema_ik_enabled", frame=owned[1])
         _set_linear_interpolation(rig, ik_name)
-        _shape_joint_keys(rig, plan, placement)
+        _shape_joint_keys(rig, plan, joint_ends, placement)
         muted = strips.lay_out(rig, plan)
     rig.kinema_generated_range = owned
     takes.record_job(rig)
@@ -1618,7 +1626,7 @@ def _key_joint_span(rig, span, changed) -> None:
         for pose_bone in builder.joint_bones(rig):
             key_joint_value(pose_bone, frame)
 
-def _key_linear_span(rig, span, ik_name: str, previous, placement, changed):
+def _key_linear_span(rig, span, ik_name: str, previous, changed, goals, placement):
     """Key the IK goal along the move and switch live IK on for the span.
 
     The solver tracks the goal every frame, so keying the goal's own
@@ -1647,7 +1655,7 @@ def _key_linear_span(rig, span, ik_name: str, previous, placement, changed):
     # Blender converts goal.matrix to channels through the *current* parent.
     # Give it the same local transform it would see at the key's own frame.
     current = manager.root_pose(rig) if placement.roots and goal.parent else None
-    for frame, pose in line_of(span, placement):
+    for frame, pose in goals:
         if current is not None:
             pose = Matrix(current @ placement.to_solver[frame] @ np.asarray(pose))
         goal.matrix = pose
@@ -1728,7 +1736,7 @@ def keyed_as(span, placement) -> str:
     return MOVE_JOINT
 
 
-def line_of(span, placement) -> list[tuple[int, Matrix]]:
+def line_of(span, placement, joint_ends=(), max_step=0.0) -> list[tuple[int, Matrix]]:
     """The frames a linear move keys its goal on, each with where the goal is then.
 
     Still frames of reference: :func:`_linear_key_frames` along the one line.
@@ -1745,9 +1753,29 @@ def line_of(span, placement) -> list[tuple[int, Matrix]]:
             out.append((frame, _between(start, end, fraction)))
         return out
     start, end = pose_of(span.start, placement, first), pose_of(span.end, placement, last)
+    frames = _linear_key_frames(span, start, end)
+    # Live IK overrides the joint curves on the line. At a joint move the
+    # arm can reverse direction, so give the tool one frame to accelerate
+    # or brake there. A constant ramp covers half a cruising step. Keep the
+    # old pace if making up the distance would exceed a TCP speed limit.
+    into, out = first in joint_ends, last in joint_ends
+    length = (end.translation - start.translation).length
+    cruise = span.frames - 0.5 * (into + out)
+    if (into or out) and span.frames >= 3 and length >= trajectory.SHORTEST_LINE and (
+        max_step <= 0.0 or length <= max_step * cruise
+    ):
+        if into:
+            frames.append(first + 1)
+        if out:
+            frames.append(last - 1)
+        interior = [
+            (f, _between(start, end, (f - first - 0.5 * into) / cruise))
+            for f in sorted(set(frames)) if first < f < last
+        ]
+        return [(first, start), *interior, (last, end)]
     return [
         (frame, _between(start, end, (frame - first) / span.frames))
-        for frame in _linear_key_frames(span, start, end)
+        for frame in frames
     ]
 
 
@@ -3197,8 +3225,8 @@ def _set_linear_interpolation(rig, ik_name: str | None) -> None:
         curve.update()
 
 
-def _shape_joint_keys(rig, plan, placement=None) -> None:
-    """Give the joint keys between joint moves the curve those moves are timed for.
+def _shape_joint_keys(rig, plan, joint_ends, placement) -> None:
+    """Give the keys of joint moves the curve those moves are timed for.
 
     Blender keys from Python with Auto Clamped handles whatever the
     preferences say, and those slope a key by its neighbours alone: a short
@@ -3214,11 +3242,10 @@ def _shape_joint_keys(rig, plan, placement=None) -> None:
     timing, at Blender's own slope where that is no faster: a run of even moves
     keeps the near-steady pace Blender gives it.
 
-    Left to Blender: keys outside the job, though a neighbour there sets the
-    slope like any other, and keys on a move ``placement`` keys as a line, or
-    at either end of one, but for a motion's Stop and the gap move's ends.
-    Optimize Motion starts from those, and shaped, the line of test_optimize's
-    TIGHT job came out of it ending at 1.44 m/s² where it ended at 0.77.
+    Leave keys outside the job and keys belonging only to lines to Blender,
+    except for stops and gap moves. Where a joint move meets a line the
+    shared key still sets the timing of the joint move. Stop there as
+    the line's IK can reverse any joint, whatever its taught ends suggest (#219).
     """
     if not plan:
         return
@@ -3238,7 +3265,7 @@ def _shape_joint_keys(rig, plan, placement=None) -> None:
         for frame in (span.start_frame, span.end_frame)
     ]
     flat = [first, last, *held]
-    # A key on a line, its ends included.
+    shaped = held + [at(frame) for frame in joint_ends]
     lined = [
         sorted((at(span.start_frame), at(span.end_frame)))
         for span in plan
@@ -3258,12 +3285,12 @@ def _shape_joint_keys(rig, plan, placement=None) -> None:
                 if not first - 1e-3 <= frame <= last + 1e-3:
                     continue
                 on_line = any(a - 1e-3 <= frame <= b + 1e-3 for a, b in lined)
-                if on_line and not among(frame, held):
+                if on_line and not among(frame, shaped):
                     continue
                 before = keys[index - 1] if index else None
                 after = keys[index + 1] if index + 1 < len(keys) else None
                 slope = (
-                    0.0 if among(frame, flat)
+                    0.0 if on_line or among(frame, flat)
                     else through_slope(before, keys[index], after, natural[index])
                 )
                 point.interpolation = "BEZIER"

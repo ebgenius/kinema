@@ -150,8 +150,15 @@ class TestBlending:
         frames = (1, 61, 81, 166)
         _job(builder, arm6, frames, TWO_LINES)
         _motion(arm6, "B").blend = _motion(arm6, "C").blend = 0.02
-        keep = optimize.prepare(bpy.context, arm6).problem.lines.keep
+        lines = optimize.prepare(bpy.context, arm6).problem.lines
+        keep = lines.keep
         a, b, c, d = (frame - frames[0] for frame in frames)
+        # A is still an exact line end. Blending at B and C only changes
+        # how strongly the tool slows down around those corners.
+        trajectory = modules("solver.trajectory")
+        assert lines.corner[a] == trajectory.CORNER_WEIGHT
+        assert lines.corner[b] == lines.corner[c] == trajectory.BLEND_CORNER_WEIGHT
+        assert lines.corner[d] == 0.0
         at_b, at_c = keep[b, 1], keep[c + 1, 0]
         assert at_b > 0.0 and at_c > 0.0
         assert at_b != pytest.approx(at_c), "precondition: the blends keep different speeds"
