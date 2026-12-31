@@ -89,7 +89,16 @@ In **Motions**, click **Generate Motion** and scrub the timeline. Watch the
 arm approach the part, then check that the tool descends and retracts along
 the same line.
 
-Look at the tool on frames 30, 40 and 50. It should be halfway down on 40.
+Look at the tool on frames 30, 40 and 50. It should be about halfway down
+on 40. At frame 30 the Joint move ends and the Linear move starts. Generate
+Motion uses the first frame of the line to speed up. A line ending at a
+Joint move slows down over its last frame. Both keep the same straight path.
+
+This easing needs a fixed path of at least 1 mm and at least three frame
+intervals. Lines that follow a moving object, run into a joint limit or
+would exceed the **TCP Speed Limit** during the faster middle section
+keep their regular pace instead.
+
 If a Linear move changes configuration, re-teach an endpoint in the same
 elbow and wrist configuration or use Joint. If the tool stops while the
 goal continues, inspect the reported joint and frame for a limit.

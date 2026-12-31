@@ -198,12 +198,13 @@ class TestTracing:
             assert speed[frame] == pytest.approx(moved, abs=1e-5), frame
             change = np.linalg.norm(where[row + 1] - 2.0 * where[row] + where[row - 1]) * fps**2
             assert acceleration[frame] == pytest.approx(change, abs=1e-3), frame
-        # The line's steady speed, and the hard change entering it.
+        # One frame to accelerate and brake at the joint moves. Each
+        # covers half a cruising step. Live IK adds a few microns of error.
         along = [speed[f] for f in range(LINE[0] + 1, LINE[1] + 1)]
-        # Steady to live IK's tolerance on the line, a few microns a frame.
-        assert max(along) - min(along) < 1e-3
-        assert along[0] == pytest.approx(0.129, abs=1e-3)
-        assert acceleration[LINE[0]] > 5.0
+        assert along[1:-1] == pytest.approx([0.131] * (len(along) - 2), abs=0.002)
+        assert along[0] == pytest.approx(0.0655, abs=1e-3)
+        assert along[-1] == pytest.approx(0.0655, abs=1e-3)
+        assert 1.0 < acceleration[LINE[0]] < 2.0
         turning = _keys(empty, '["Angular Speed"]')
         assert max(turning.values()) > 0.1, "precondition: the tool turns on the joint moves"
 
@@ -525,20 +526,18 @@ class TestTracing:
         # changes speed gently at both its ends.
         tool = {name: _keys(e, '["Acceleration"]') for name, e in (("b", before), ("a", after))}
         for end in LINE:
-            assert tool["b"][end] > 5.0 and tool["a"][end] < 1.0, end
+            assert tool["b"][end] > 1.0 and tool["a"][end] < 0.2, end
         entering = {}
         # The joints, smoothed: entering the line each changes speed far less hard,
-        # and none is over its 6 rad/s² anywhere, where one was before.
+        # and none exceeds its acceleration limit before or after.
         joints = [bone.bone[builder.PROP_JOINT_NAME] for bone in builder.joint_bones(job)]
         peak = {}
         for name, e in (("b", before), ("a", after)):
             rates = [_keys(e, f'["{joint} Acceleration"]') for joint in joints]
             peak[name] = max(max(r.values()) for r in rates)
             entering[name] = max(r[LINE[0]] for r in rates)
-        # Paced by the solve, the line's ends are eased by the tool's acceleration
-        # rather than the joints': 0.55 rad/s² where a steady pace left 0.38.
-        assert entering["b"] > 5.0 and entering["a"] < 1.0, entering
-        assert peak["b"] > 6.0 > peak["a"], peak
+        assert entering["b"] > 1.0 and entering["a"] < 1.0, entering
+        assert peak["b"] < 6.0 and peak["a"] < 6.0, peak
 
 
 

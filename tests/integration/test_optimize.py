@@ -606,11 +606,13 @@ class TestOptimizing:
             assert 1000.0 * np.linalg.norm(tool - on_empty(name)) < 0.01, name
 
     def test_a_job_over_its_limits_comes_back_within_them(self, arm6, builder, modules):
-        """As generated, joint 1 runs at 153% of its acceleration limit, and 113% of its speed."""
+        """Both joins are within limits. The last move still asks too much speed."""
         import bpy
 
         _job(builder, arm6, TIGHT)
-        assert all(_problems(modules, arm6).values()), "precondition: every move flagged"
+        generated = _problems(modules, arm6)
+        assert generated["B"] == generated["C"] == []
+        assert generated["D"] == ["joint1 at 113% of its speed limit"]
 
         assert "FINISHED" in bpy.ops.kinema.optimize_motion()
         assert _problems(modules, arm6) == {"B": [], "C": [], "D": []}
@@ -1549,13 +1551,11 @@ class TestKeepingClear:
         assert _waypoint_error_mm(modules, arm6) < 0.01
 
     def test_the_second_start_doesn_t_end_settled_on_its_schedule(self, arm6, builder, modules):
-        """TIGHT past the crate at 20 mm, where the second start's first pass, at
+        """TIGHT past the crate at 40 mm, where the second start's first pass, at
         the schedule's 0.2, ends on jaxls's cost or gradient rule.
 
-        Whether it does is sensitive. With ROOMY and the crate 55 mm higher it
-        did until linear moves were paced by the solve (#170), and then no
-        height from 40 to 70 mm did. Here it holds at 20 and 30 mm, and not at
-        10.
+        The starting motion matters. Before easing joint/line transitions
+        (#219), this happened at 20 mm. That case now stops on step size.
 
         That settles the problem at 0.2, not the one each pass is judged by, so
         the start goes on, as it would after any pass that stopped short and
@@ -1568,7 +1568,7 @@ class TestKeepingClear:
         trajectory = modules("solver.trajectory")
         _job(builder, arm6, TIGHT)
         _in_the_way(builder, modules, arm6, up=0.0, size=CRATE)
-        arm6.kinema_keep_clear = 0.02
+        arm6.kinema_keep_clear = 0.04
         job = optimize.prepare(bpy.context, arm6)
         optimize.dispatch(job)
         written, _, _ = optimize.finish(bpy.context, job)
