@@ -278,14 +278,17 @@ class TestKeys:
         api.add_motion(arm6, "a", "b", 1, 25, move="LINEAR" if line_first else "JOINT")
         api.add_motion(arm6, "b", "c", 25, 49, move="JOINT" if line_first else "LINEAR")
         assert api.generate(arm6).done
-        handles = {
-            int(point.co[0]): (point.handle_left_type, point.handle_right_type)
-            for point in _curve(addon, arm6).keyframe_points
-        }
+        curve = _curve(addon, arm6)
+        keys = {int(point.co[0]): point for point in curve.keyframe_points}
         first, last = (25, 49) if line_first else (1, 25)
-        assert handles[first] == handles[last] == ("FREE", "FREE")
-        assert handles[1 if line_first else 49] == ("AUTO_CLAMPED", "AUTO_CLAMPED")
-        _within_timing(_curve(addon, arm6), first, last, 0.6)
+        for frame in (first, last):
+            assert keys[frame].handle_left_type == keys[frame].handle_right_type == "FREE"
+        boundary = keys[25]
+        assert boundary.handle_left[1] == pytest.approx(boundary.co[1], abs=1e-6)
+        assert boundary.handle_right[1] == pytest.approx(boundary.co[1], abs=1e-6)
+        outer = keys[1 if line_first else 49]
+        assert outer.handle_left_type == outer.handle_right_type == "AUTO_CLAMPED"
+        _within_timing(curve, first, last, 0.6)
 
     def test_one_outside_the_job_is_left_as_it_is(self, addon, api, arm6):
         builder = importlib.import_module(f"{addon.__name__}.rig.builder")

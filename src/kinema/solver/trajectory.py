@@ -64,10 +64,11 @@ ORDER_BAND = 1e-4
 #: move before or after it, per m/s², and over how many frames either side of
 #: the waypoint.
 #: At an exact corner a solve can stop on a tiny step before slowing
-#: sufficiently (#219). On a blend it must also carry speed through the
-#: corner. With obstacles leave room to detour for clearance (#208).
+#: sufficiently (#219). A blend or an infeasibly fast joint move needs
+#: speed through the corner. Leave room for detours around obstacles
+#: or joint limits inside a blend (#208).
 CORNER_WEIGHT = 0.3
-BLEND_CORNER_WEIGHT = 0.2
+FAST_CORNER_WEIGHT = 0.2
 DETOUR_CORNER_WEIGHT = 0.1
 CORNER_FRAMES = 2
 #: Where a motion blends past its waypoint: the share of the blend's radius,

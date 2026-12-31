@@ -157,7 +157,7 @@ class TestBlending:
         # how strongly the tool slows down around those corners.
         trajectory = modules("solver.trajectory")
         assert lines.corner[a] == trajectory.CORNER_WEIGHT
-        assert lines.corner[b] == lines.corner[c] == trajectory.BLEND_CORNER_WEIGHT
+        assert lines.corner[b] == lines.corner[c] == trajectory.FAST_CORNER_WEIGHT
         assert lines.corner[d] == 0.0
         at_b, at_c = keep[b, 1], keep[c + 1, 0]
         assert at_b > 0.0 and at_c > 0.0
@@ -166,6 +166,19 @@ class TestBlending:
         assert np.all(keep[b + 1 : c + 1, 0] == at_b)  # B to C, out of B
         assert np.all(keep[b + 1 : c + 1, 1] == at_c)  # B to C, into C
         assert np.all(keep[c + 1 : d + 1, 0] == at_c)  # C to D, out of C
+
+    def test_a_blend_does_not_relax_the_other_end_of_a_short_line(
+        self, arm6, builder, modules  # noqa: F811
+    ):
+        import bpy
+
+        trajectory = modules("solver.trajectory")
+        frames = (1, 61, 61 + trajectory.CORNER_FRAMES, 166)
+        _job(builder, arm6, frames, TWO_LINES)
+        _motion(arm6, "B").blend = 0.02
+        lines = modules("ops.optimize").prepare(bpy.context, arm6).problem.lines
+        assert lines.corner[frames[1] - frames[0]] == trajectory.FAST_CORNER_WEIGHT
+        assert lines.corner[frames[2] - frames[0]] == trajectory.CORNER_WEIGHT
 
     def test_a_blends_speed_on_an_object_that_moves_is_its_mean(self, modules):  # noqa: F811
         """Waypoints 0.1 m apart that close to 0.01 m on one frame of eleven: the

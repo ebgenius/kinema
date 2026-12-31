@@ -67,7 +67,7 @@ from bpy.props import BoolProperty, FloatProperty
 from bpy.types import Operator
 
 from ..rig import builder, motion_check
-from ..rig.waypoints import MOVE_LINEAR, MotionsOverlap, WaypointError
+from ..rig.waypoints import MOVE_JOINT, MOVE_LINEAR, MotionsOverlap, WaypointError
 from ..solver import manager, trajectory
 from ..solver.base import SolverError
 from ..ui.panel import active_rig
@@ -578,6 +578,7 @@ def assemble(
     line_weight, step = np.zeros(count), np.zeros(count)
     from_start, to_end, pace = np.zeros(count), np.zeros(count), np.zeros(count)
     corner = np.zeros(count)
+    line_ends = np.zeros(count, dtype=bool)
 
     for span in plan:
         aim(span.start_frame, wp.pose_of(span.start, placement, span.start_frame))
@@ -602,6 +603,7 @@ def assemble(
             # Where it meets the moves either side, the tool's acceleration is
             # kept down: easing along the line is what can lower it.
             for end_frame in (span.start_frame, span.end_frame):
+                line_ends[end_frame - first] = True
                 low = max(end_frame - trajectory.CORNER_FRAMES - first, 0)
                 high = end_frame + trajectory.CORNER_FRAMES - first
                 corner[low : high + 1] = trajectory.CORNER_WEIGHT
@@ -682,15 +684,8 @@ def assemble(
         ) <= radius:
             high += 1
         around = trajectory.CORNER_FRAMES
-        # Only relax this corner. A different line end in the same job
-        # can still need the full weight to slow down at its waypoint.
         start = max(low - around - first, 0)
-        corner[start : high + around - first + 1] = trajectory.BLEND_CORNER_WEIGHT
-
-    # Keep the original, gentler cost where the solve has to steer
-    # around an obstacle or a joint limit inside a blend.
-    if detour:
-        np.minimum(corner, trajectory.DETOUR_CORNER_WEIGHT, out=corner)
+        corner[start : high + around - first + 1] = trajectory.FAST_CORNER_WEIGHT
 
     # The limits the Motion Check measures against: the bones'.
     speed = np.full(dof, trajectory.UNLIMITED)
@@ -704,6 +699,28 @@ def assemble(
         ):
             if limit is not None:
                 limits[index] = limit
+
+    # If even the mean joint speed exceeds a limit, braking harder at
+    # the join can push acceleration into the preceding line and make
+    # Motion Check ask for extra frames on the wrong move (#219).
+    fast = zone_weight > 0
+    for span in plan:
+        if span.move == MOVE_JOINT and span.frames > 0:
+            a, b = span.start_frame - first, span.end_frame - first
+            if np.any(np.abs(q_job[b] - q_job[a]) > speed * dt * span.frames):
+                fast[a] = fast[b] = True
+
+    # A corner can overlap the opposite end of a short line. Give each
+    # endpoint its own weight even when the neighbourhoods overlap.
+    around = trajectory.CORNER_FRAMES
+    for row in np.flatnonzero(line_ends & fast):
+        corner[max(0, row - around) : row + around + 1] = trajectory.FAST_CORNER_WEIGHT
+    corner[line_ends & ~fast] = trajectory.CORNER_WEIGHT
+
+    # Keep the original, gentler cost where the solve has to steer
+    # around an obstacle or a joint limit inside a blend.
+    if detour:
+        np.minimum(corner, trajectory.DETOUR_CORNER_WEIGHT, out=corner)
 
     problem = trajectory.Problem(
         q_init=q_job,
