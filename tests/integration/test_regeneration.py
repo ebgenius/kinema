@@ -194,8 +194,8 @@ def test_auxiliary_joints(addon, api, fixture_dir, clean_scene, robot, manual):
             )
 
 
-@pytest.mark.parametrize("intact", [False, True])
-def test_legacy_linear_range(arm6, wp, api, addon, intact):
+@pytest.mark.parametrize("case", ["intact", "deleted_check", "deleted_target", "deleted_switch"])
+def test_legacy_linear_range(arm6, wp, api, addon, case):
     import bpy
 
     assert "FINISHED" in bpy.ops.kinema.add_ik()
@@ -212,13 +212,27 @@ def test_legacy_linear_range(arm6, wp, api, addon, intact):
     del arm6[wp.PROP_ACTION_RANGE], arm6[wp.PROP_SWITCHES], arm6[wp.PROP_JOINT_KEYS]
     arm6.kinema_generated_range = 1, 62
     arm6.kinema_generated_keys = wp.written_keys(arm6, 1, 62)
-    if not intact:
+    if case == "deleted_target":
+        # The user removed the target curves and edited the legacy guard.
+        switch.keyframe_points[-1].co.y = 1.0
+        target = wp._target_channels(arm6, wp.ik_bone_name(arm6))
+        for bag in wp.own_fcurve_containers(arm6):
+            for curve in list(bag):
+                if (curve.data_path, curve.array_index) in target:
+                    bag.remove(curve)
+        assert _switches(wp, arm6)[62]
+    elif case == "deleted_check":
         arm6.kinema_motion_check.clear()
+        _hand_key(wp, arm6, 62, 0.9)
+    elif case == "deleted_switch":
+        switch.keyframe_points.remove(switch.keyframe_points[-1])
         _hand_key(wp, arm6, 62, 0.9)
     motion.frame_start, motion.frame_end = 81, 141
     assert api.generate(arm6).done
-    if intact:
+    if case == "intact":
         assert 62 not in _switches(wp, arm6)
+    elif case == "deleted_target":
+        assert _switches(wp, arm6)[62]
     else:
         assert _curve(addon, arm6).evaluate(62) == pytest.approx(0.9)
 

@@ -3106,15 +3106,29 @@ def _generated_range(rig) -> tuple[int, int] | None:
     if last < first:
         return None
     if PROP_ACTION_RANGE not in rig and last > first:
-        # 0.7.0 counted the final switch as a motion frame. Motion Check
-        # can describe a different plan, so require evidence on the curves.
+        # 0.7.0 counted the final switch as a motion frame. Either the
+        # target or the switch can since have been deleted. A matching
+        # Linear check can corroborate the remaining key, but never proves
+        # the boundary on its own: a check can be rerun on another plan.
+        checks = rig.kinema_motion_check
+        checked = (
+            bool(checks) and checks[0].start_frame == first
+            and checks[-1].end_frame == last - 1 and checks[-1].move == MOVE_LINEAR
+        )
         containers = list(before_optimize.write_containers(rig))
         targets = _target_channels(rig, ik_bone_name(rig))
-        end = _action_span(rig, last - 1, last - 1)
-        if targets and (
-            _switch_signature(containers, _action_span(rig, last, last)[0])
-            and _key_signature(containers, dict.fromkeys(targets, (end,)))
-        ):
+
+        def keyed(channels, frame):
+            time = _action_span(rig, frame, frame)[0]
+            return any(
+                point.co.x == time for bag in containers for curve in bag
+                if (curve.data_path, curve.array_index) in channels
+                for point in curve.keyframe_points
+            )
+
+        switch = keyed({SWITCH}, last)
+        target = keyed(targets, last - 1)
+        if (switch and target) or (checked and (switch or target)):
             last -= 1
     return first, last
 
