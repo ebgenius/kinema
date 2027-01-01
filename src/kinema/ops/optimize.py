@@ -963,6 +963,7 @@ def write_keys(context, rig, frames, q, free, plan=None) -> int:
     with handlers.suspended(), strips.editing(rig, context):
         # The job as it was, to revert to and to play: see ops/before_optimize.py.
         before_optimize.keep(rig, first, last, list(paths))
+        written = wp.recorded_joints(rig)
         for container in own_fcurve_containers(rig):
             for curve in list(container):
                 if (curve.data_path, curve.array_index) not in paths:
@@ -974,6 +975,10 @@ def write_keys(context, rig, frames, q, free, plan=None) -> int:
             for pose_bone, index in bones:
                 set_joint_value(pose_bone, row[index])
                 key_joint_value(pose_bone, frame)
+        # Only the free joints just written have new generated keys.
+        # Keep the original baseline for held joints, including any edits.
+        written.update(wp.joint_signatures(rig, (bone for bone, _ in bones), first, last))
+        rig[wp.PROP_JOINT_KEYS] = written
         existing = wp.switch_edges(rig, first, last)
         _key_switch_off(rig, first, last)
         # Never adopt a hand key already at either boundary.

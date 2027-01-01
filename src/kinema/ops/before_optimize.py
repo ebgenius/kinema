@@ -116,8 +116,9 @@ def keep(rig, first: int, last: int, channels) -> None:
     copy[PROP_FROM] = action
     copy[PROP_FRAMES] = (int(first), int(last))
     copy[PROP_KEYS] = rig.kinema_generated_keys
-    if wp.PROP_SWITCHES in rig:
-        copy[wp.PROP_SWITCHES] = dict(rig[wp.PROP_SWITCHES])
+    for prop in (wp.PROP_SWITCHES, wp.PROP_JOINT_KEYS):
+        if prop in rig:
+            copy[prop] = dict(rig[prop])
     # Compare in the original strip's time while it is still active.
     # An edit made before Optimize must survive as a reason to warn too.
     clean = wp.written_keys(rig, *rig.kinema_generated_range) == rig.kinema_generated_keys
@@ -512,10 +513,11 @@ def revert(context, rig) -> Outcome:
     context.scene.frame_set(original)
     rig.kinema_optimized_job = ""
     rig.kinema_generated_keys = copy.get(PROP_KEYS, "")
-    if wp.PROP_SWITCHES in copy:
-        rig[wp.PROP_SWITCHES] = dict(copy[wp.PROP_SWITCHES])
-    elif wp.PROP_SWITCHES in rig:
-        del rig[wp.PROP_SWITCHES]
+    for prop in (wp.PROP_SWITCHES, wp.PROP_JOINT_KEYS):
+        if prop in copy:
+            rig[prop] = dict(copy[prop])
+        elif prop in rig:
+            del rig[prop]
     drop(rig)
 
     message = f"Reverted Optimize Motion over frames {first}-{last}"

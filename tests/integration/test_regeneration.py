@@ -314,3 +314,79 @@ def test_locked_target_does_not_block_joint_motion(arm6, wp, api):
     assert wp.replacement_range(arm6) is None
     assert api.generate(arm6).done
     assert [p.co.x for p in target().keyframe_points] == [100]
+
+
+def _legacy_joint_job(arm6, api, wp):
+    assert api.generate(arm6).done
+    # 0.7.0 recorded the whole job but no per-joint hashes or Action bounds.
+    del arm6[wp.PROP_ACTION_RANGE], arm6[wp.PROP_JOINT_KEYS]
+
+
+@pytest.mark.parametrize("edit", [None, 31, 100])
+def test_legacy_held_joint(arm6, api, wp, addon, edit):
+    _legacy_joint_job(arm6, api, wp)
+    bone = wp.builder.joint_bones(arm6)[0]
+    bone.kinema_ik_hold = True
+    if edit:
+        _hand_key(wp, arm6, edit, 0.42)
+    motion = arm6.kinema_motions[0]
+    motion.frame_start, motion.frame_end = 81, 141
+    assert api.generate(arm6).done
+    curve = _curve(addon, arm6)
+    if edit:
+        assert curve.evaluate(edit) == pytest.approx(0.42)
+        assert bone.name not in arm6[wp.PROP_JOINT_KEYS]
+    else:
+        assert [p.co.x for p in curve.keyframe_points] == [81, 141]
+        assert bone.name in arm6[wp.PROP_JOINT_KEYS]
+
+
+def test_legacy_range_after_check(arm6, api, wp, addon):
+    _legacy_joint_job(arm6, api, wp)
+    motion = arm6.kinema_motions[0]
+    motion.frame_end = 60
+    assert api.check(arm6).done
+    assert arm6.kinema_motion_check[-1].end_frame == 60
+    motion.frame_start, motion.frame_end = 81, 141
+    assert api.generate(arm6).done
+    assert [p.co.x for p in _curve(addon, arm6).keyframe_points] == [81, 141]
+
+
+@pytest.mark.parametrize("mode", ["optimized", "reverted", "edited"])
+def test_hold_after_optimize(arm6, api, wp, addon, mode):
+    import bpy
+
+    assert api.generate(arm6).done
+    before = dict(arm6[wp.PROP_JOINT_KEYS])
+    assert "FINISHED" in bpy.ops.kinema.optimize_motion()
+    assert len(_curve(addon, arm6).keyframe_points) == 61
+    if mode == "reverted":
+        assert "FINISHED" in bpy.ops.kinema.revert_optimize()
+        assert dict(arm6[wp.PROP_JOINT_KEYS]) == before
+    if mode == "edited":
+        _hand_key(wp, arm6, 31, 0.42)
+    wp.builder.joint_bones(arm6)[0].kinema_ik_hold = True
+    motion = arm6.kinema_motions[0]
+    motion.frame_start, motion.frame_end = 81, 141
+    assert api.generate(arm6).done
+    curve = _curve(addon, arm6)
+    if mode == "edited":
+        assert curve.evaluate(31) == pytest.approx(0.42)
+    else:
+        assert [p.co.x for p in curve.keyframe_points] == [81, 141]
+
+
+@pytest.mark.parametrize("move", ["JOINT", "LINEAR"])
+def test_lone_future_switch(arm6, api, wp, move):
+    import bpy
+
+    assert "FINISHED" in bpy.ops.kinema.add_ik()
+    arm6.kinema_ik_enabled = True
+    assert arm6.keyframe_insert("kinema_ik_enabled", frame=200)
+    motion = arm6.kinema_motions[0]
+    motion.frame_start, motion.frame_end, motion.move = 21, 121, move
+    for _ in range(2):
+        assert api.generate(arm6).done
+        for frame in (10, 20, 21, 121, 122, 199, 200):
+            bpy.context.scene.frame_set(frame)
+            assert arm6.kinema_ik_enabled == (move == "LINEAR" or not 21 <= frame <= 121)

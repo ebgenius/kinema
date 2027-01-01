@@ -477,7 +477,7 @@ def test_group_changes(arm6, wp, api, addon, retained):
 
 
 @pytest.mark.parametrize("moving", [False, True])
-def test_switch_after_final_hold(arm6, wp, api, moving):
+def test_switch_after_final_hold(arm6, wp, api, addon, moving):
     import bpy
 
     assert "FINISHED" in bpy.ops.kinema.add_ik()
@@ -490,13 +490,19 @@ def test_switch_after_final_hold(arm6, wp, api, moving):
     empty.location.x = 0.01 if moving else 0.0
     empty.keyframe_insert("location", frame=61)
     bone = wp.builder.joint_bones(arm6)[0]
-    bone.keyframe_insert("rotation_euler", index=1, frame=62)
+    bone.rotation_euler.y = 0.7
+    assert bone.keyframe_insert("rotation_euler", index=1, frame=62)
     assert wp.replacement_range(arm6) is None
     assert api.generate(arm6).done
     assert tuple(arm6.kinema_generated_range) == (1, 61)
     assert bool(arm6.get(wp.PROP_SWITCHES)) == moving
     assert wp.replacement_range(arm6) is None
+    curve = _curve(addon, arm6)
+    point = next(p for p in curve.keyframe_points if p.co.x == 62)
+    assert point.co.y == pytest.approx(0.7)
     assert wp.written_keys(arm6, 62, 62)
+    curve.keyframe_points.remove(point)
+    assert not wp.written_keys(arm6, 62, 62)
 
 
 @pytest.mark.parametrize("edit", ["marker", "ancestor"])

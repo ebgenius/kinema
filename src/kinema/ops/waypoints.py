@@ -1513,11 +1513,7 @@ def generate_job(context, rig) -> Outcome:
     elif PROP_TARGET_SPANS in rig:
         del rig[PROP_TARGET_SPANS]
     takes.record_job(rig)
-    containers = list(before_optimize.write_containers(rig))
-    rig[PROP_JOINT_KEYS] = {
-        bone.name: _key_signature(containers, {joint_channel(bone): (action_span,)})
-        for bone in bones
-    }
+    rig[PROP_JOINT_KEYS] = joint_signatures(rig, bones, first, last)
     written = _generated_channels(rig, bones, (action_span,), targets)
     rig.kinema_generated_keys = _fingerprint(rig, written)
     # What was generated, so Optimize Motion can tell when the keys no
@@ -2969,6 +2965,45 @@ PROP_ACTION_RANGE = "kinema_generated_action_range"
 PROP_JOINT_KEYS = "kinema_generated_joint_keys"
 
 
+def joint_signatures(rig, bones, first, last):
+    """Fingerprint only the joints actually written by Generate or Optimize."""
+    containers = list(before_optimize.write_containers(rig))
+    ranges = (_action_span(rig, first, last),)
+    return {
+        bone.name: _key_signature(containers, {joint_channel(bone): ranges})
+        for bone in bones
+    }
+
+
+def _legacy_intact(rig):
+    """Match the 0.7.0 hash, including all joint axes and the extra switch frame."""
+    if PROP_ACTION_RANGE in rig or not rig.kinema_generated_keys:
+        return False
+    first, last = rig.kinema_generated_range
+    if first > last:
+        return False
+    channels = {SWITCH} | _target_channels(rig, ik_bone_name(rig))
+    for bone in builder.joint_bones(rig):
+        for prop in ("location", "rotation_euler"):
+            channels.update((bone.path_from_id(prop), axis) for axis in range(3))
+    # Legacy tweak mode hashed the scene interval followed by the mapped one.
+    span = (first, last)
+    signature = _fingerprint(rig, dict.fromkeys(channels, (span,)))
+    mapped = _action_span(rig, first, last)
+    if mapped != span:
+        signature += _fingerprint(rig, dict.fromkeys(channels, (mapped,)))
+    return signature == rig.kinema_generated_keys
+
+
+def recorded_joints(rig):
+    """Upgrade intact old jobs in memory without claiming any new hand keys."""
+    if PROP_JOINT_KEYS in rig:
+        return dict(rig[PROP_JOINT_KEYS])
+    if _legacy_intact(rig):
+        return joint_signatures(rig, builder.joint_bones(rig), *rig.kinema_generated_range)
+    return {}
+
+
 def _job_bones(rig, ranges):
     """Free arm joints follow the job. A hand-keyed gripper or held rail
     keeps its curve. Without hand edits it follows the taught waypoints,
@@ -2980,7 +3015,7 @@ def _job_bones(rig, ranges):
         return bones
     free = {name for name in chain.bone_names if not rig.pose.bones[name].kinema_ik_hold}
     containers = list(before_optimize.write_containers(rig))
-    written = rig.get(PROP_JOINT_KEYS, {})
+    written = recorded_joints(rig)
     result = []
     for bone in bones:
         if bone.name not in free:
@@ -3071,15 +3106,12 @@ def _generated_range(rig) -> tuple[int, int] | None:
     if last < first:
         return None
     if PROP_ACTION_RANGE not in rig and last > first:
-        # 0.7.0 counted a final IK-off key as one more frame of motion.
-        # Motion Check can be cleared or rerun after editing the plan, so
-        # also recognize a keyed target ending one frame before the switch.
-        checks = rig.kinema_motion_check
-        checked = checks and checks[0].start_frame == first and checks[-1].end_frame == last - 1
+        # 0.7.0 counted the final switch as a motion frame. Motion Check
+        # can describe a different plan, so require evidence on the curves.
         containers = list(before_optimize.write_containers(rig))
         targets = _target_channels(rig, ik_bone_name(rig))
         end = _action_span(rig, last - 1, last - 1)
-        if checked or (
+        if targets and (
             _switch_signature(containers, _action_span(rig, last, last)[0])
             and _key_signature(containers, dict.fromkeys(targets, (end,)))
         ):
@@ -3203,8 +3235,12 @@ def _fingerprint(rig, channels):
 
 def written_keys(rig, first, last):
     """Read the job and any hand keys strips.editing will merge into it."""
-    ranges = (_action_span(rig, first, last),)
-    channels = _generated_channels(rig, _job_bones(rig, ranges), ranges, _old_targets(rig))
+    low, high = _action_span(rig, first, last)
+    ranges = ((low, high),)
+    targets = tuple(
+        (max(low, a), min(high, b)) for a, b in _old_targets(rig) if a <= high and b >= low
+    )
+    channels = _generated_channels(rig, _job_bones(rig, ranges), ranges, targets)
     return _fingerprint(rig, channels)
 
 
@@ -3284,10 +3320,8 @@ def _clear_generated(rig, channels):
     if old and old[1] < rig.kinema_generated_range[1]:
         # Older files have no per-switch signature. Only retire their
         # trailing guard when the original whole-job fingerprint matches.
-        last = old[1] + 1
-        span = _action_span(rig, old[0], last)
-        if _fingerprint(rig, dict.fromkeys(channels, (span,))) == rig.kinema_generated_keys:
-            guards.add(action_frame(rig, last))
+        if _legacy_intact(rig):
+            guards.add(action_frame(rig, old[1] + 1))
     if PROP_SWITCHES in rig:
         del rig[PROP_SWITCHES]
     for container in containers:
@@ -3330,7 +3364,11 @@ def _switch_guards(rig, first, last, starts_linear, ends_linear):
     """Read surviving switch animation before keying the job."""
     low, high = _action_span(rig, first, last)
     before, after = action_frame(rig, first - 1), action_frame(rig, last + 1)
-    reverse = before > after
+    if before > after:
+        # Work in increasing Action time. A reversed strip swaps both
+        # the neighbouring frames and the switches at the ends of the job.
+        before, after = after, before
+        starts_linear, ends_linear = ends_linear, starts_linear
     keys = sorted(
         (p.co.x, bool(p.co.y))
         for container in own_fcurve_containers(rig) for curve in container
@@ -3338,23 +3376,15 @@ def _switch_guards(rig, first, last, starts_linear, ends_linear):
         for p in curve.keyframe_points
     )
     guards = {}
-    if reverse:
-        # Earlier scene keys are above the job in Action time. A lower
-        # key holds backwards in playback, or the first key extrapolates.
-        previous = [(f, value) for f, value in keys if f > high]
-        following = [value for f, value in keys if f < low]
-        restore = following[-1] if following else bool(previous and previous[0][1])
-        if starts_linear != restore and not any(f <= before for f, _ in previous):
-            guards[before] = restore
-        if ends_linear != restore and not following:
-            guards[after] = restore
-    else:
-        previous = [value for frame, value in keys if frame < low]
-        if starts_linear and not previous:
-            guards[before] = False
-        restore = previous[-1] if previous else False
-        if ends_linear != restore and not any(high < f <= after for f, _ in keys):
-            guards[after] = restore
+    # Boolean curves hold the last key, extrapolating the first one
+    # backwards if there are no earlier keys. Only an unkeyed rig defaults
+    # to FK. Never overwrite an existing neighbouring switch.
+    previous = [value for frame, value in keys if frame < low]
+    restore = previous[-1] if previous else bool(keys and keys[0][1])
+    if starts_linear != restore and not previous:
+        guards[before] = restore
+    if ends_linear != restore and not any(high < f <= after for f, _ in keys):
+        guards[after] = restore
     return guards
 
 
