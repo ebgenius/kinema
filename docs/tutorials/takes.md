@@ -99,9 +99,11 @@ move may need to switch Live IK off one frame before or after the job.
 You can still key a joint or the target there. Kinema respects existing
 switch keys and retires its own unedited switches when the job moves.
 
-To animate a gripper independently, key its joints by hand. For a rail
-on the tool chain, pin the rail joint first. Generate leaves those hand-keyed
-curves alone. Without hand keys the joints follow the taught waypoints.
+To animate a gripper independently, check the selected tool chain first.
+You can key joints outside that chain by hand. For a finger or rail on
+the chain, pin the joint with **Hold** before keying it. Generate replaces
+keys on unpinned chain joints. Without hand keys, the pinned and off-chain
+joints follow their taught waypoints.
 
 Back on the job, **×** unlinks a take. An unused Action can disappear on reload.
 Before opening the file with an older Kinema that lacks takes, return to the job

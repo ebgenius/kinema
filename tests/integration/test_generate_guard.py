@@ -258,13 +258,12 @@ def test_hand_channel_absent_from_strip_job(arm6, api, wp, prefs, channel):
         bone, prop = wp.builder.joint_bones(arm6)[0], "scale"
     assert bone.keyframe_insert(prop, index=0, frame=31)
     assert arm6.animation_data.action != arm6.kinema_job_action
-    assert wp.replacement_range(arm6) == ((1, 61) if channel == "IK" else None)
+    assert wp.replacement_range(arm6) is None  # Joint motion writes neither hand channel.
     assert api.generate(arm6).done
-    if channel == "scale":
-        assert any(
-            c.data_path == bone.path_from_id(prop) and c.keyframe_points[0].co.x == 31
-            for bag in wp.own_fcurve_containers(arm6) for c in bag
-        )
+    assert any(
+        c.data_path == bone.path_from_id(prop) and c.keyframe_points[0].co.x == 31
+        for bag in wp.own_fcurve_containers(arm6) for c in bag
+    )
 
 
 def test_other_slot_of_the_same_action(arm6, api, wp):
@@ -281,10 +280,14 @@ def test_other_slot_of_the_same_action(arm6, api, wp):
 
 
 @pytest.mark.parametrize(
-    "repeat, animated",
-    [(0, False), (1, False), (2, False), (2.25, False), (2.5, False), (1, True), (2, True)],
+    "repeat, animated, end",
+    [
+        (0, False, 129), (1, False, 129), (2, False, 250),
+        (2.25, False, 399), (2.5, False, 399),
+        (1, True, 250), (2, True, 399),
+    ],
 )
-def test_key_in_offset_strip(arm6, wp, api, repeat, animated):
+def test_key_in_offset_strip(arm6, wp, api, repeat, animated, end):
     import bpy
 
     if repeat:
@@ -312,9 +315,12 @@ def test_key_in_offset_strip(arm6, wp, api, repeat, animated):
     try:
         motion = arm6.kinema_motions[0]
         motion.frame_end, motion.frame_start = 129, 101
-        # Animated time maps away from the hand-keyed joint. No strip
-        # ever needs a warning for the untouched scale keys.
-        assert wp.replacement_range(arm6) == (None if animated else (101, 129))
+        # Only the affected joint key extends the warning on repeated
+        # playback. Scale keys stay untouched, even with animated time.
+        if animated:
+            assert wp.replacement_range(arm6) is None
+            assert bone.keyframe_insert("rotation_euler", index=1, frame=110)
+        assert wp.replacement_range(arm6) == (101, end)
         assert anim.use_tweak_mode
         assert api.generate(arm6).done
         assert tuple(arm6.kinema_generated_range) == (101, 129)

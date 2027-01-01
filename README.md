@@ -324,7 +324,9 @@ and that copy. **Replace Keys** rebuilds the working job from the motion plan.
 
 Generate replaces motion keys in the previous and current job intervals. Move
 a job from frames 21–141 to 201–321 and a hand-keyed pose at 178 stays in place.
-Target keys outside those intervals keep their interpolation. A Linear move
+Only Linear moves and holds that use IK replace target transforms. Outside
+those spans, target keys keep their interpolation. On repeated NLA strips,
+the warning includes later playback of the same Action keys. A Linear move
 can need a Live IK switch just before or after the job. At those frames
 Kinema leaves joint and target keys alone and respects existing switches.
 Retiming removes obsolete switches that Kinema added and you left unchanged.

@@ -1396,6 +1396,8 @@ class KINEMA_OT_generate_motion(KinemaWaypointOperator):
         spans = _intervals(_generated_range(rig), (plan[0].start_frame, plan[-1].end_frame))
         frames = " and ".join(f"{a}–{b}" for a, b in spans)
         message = f"Replace animation in frames {frames}?"
+        if affected != (spans[0][0], spans[-1][1]):
+            message += f" Strip playback is affected over {affected[0]}–{affected[1]}."
         if before_optimize.kept(rig) is not None:
             message += " This ends the comparison with the job from before Optimize."
         message += " Edited takes stay in Motions. Cancel to teach poses first in Joints (FK)."
@@ -1436,7 +1438,8 @@ def generate_job(context, rig) -> Outcome:
     action_span = _action_span(rig, first, last)
     ranges = _intervals(_old_span(rig), action_span)
     bones = _job_bones(rig, ranges)
-    channels = _generated_channels(rig, bones)
+    targets = _target_spans(rig, plan, placement)
+    channels = _generated_channels(rig, bones, ranges, _old_targets(rig) + targets)
     blocked = _blocked_channels(rig, bones, channels)
     if blocked:
         return Outcome(False, "ERROR", (
@@ -1473,7 +1476,7 @@ def generate_job(context, rig) -> Outcome:
     # fight the values being written. Written into the job's action, which
     # is then laid out as one NLA strip per motion: see ops/strips.py.
     with _handlers_suspended(), strips.editing(rig, context):
-        _clear_generated(rig, channels, ranges)
+        _clear_generated(rig, channels)
         guards = _switch_guards(rig, first, last, starts_linear, ends_linear)
         # The target's last keyed rotation, so the next is keyed in the same
         # hemisphere: see _key_linear_span.
@@ -1498,19 +1501,25 @@ def generate_job(context, rig) -> Outcome:
                 )
                 if id(span) in stops:
                     _key_stop(rig, span, bones, *stops[id(span)])
+        _key_job_switches(rig, plan, placement, stops)
         _write_guards(rig, guards)
-        _set_linear_interpolation(rig, ik_name, action_span)
+        _set_linear_interpolation(rig, ik_name, targets)
         _shape_joint_keys(rig, plan, joint_ends, placement, bones)
         muted = strips.lay_out(rig, plan)
     rig.kinema_generated_range = first, last
     rig[PROP_ACTION_RANGE] = [float(f) for f in action_span]
+    if targets:
+        rig[PROP_TARGET_SPANS] = [float(f) for span in targets for f in span]
+    elif PROP_TARGET_SPANS in rig:
+        del rig[PROP_TARGET_SPANS]
     takes.record_job(rig)
     containers = list(before_optimize.write_containers(rig))
     rig[PROP_JOINT_KEYS] = {
-        bone.name: _key_signature(containers, {joint_channel(bone)}, (action_span,))
+        bone.name: _key_signature(containers, {joint_channel(bone): (action_span,)})
         for bone in bones
     }
-    rig.kinema_generated_keys = _fingerprint(rig, (action_span,), channels)
+    written = _generated_channels(rig, bones, (action_span,), targets)
+    rig.kinema_generated_keys = _fingerprint(rig, written)
     # What was generated, so Optimize Motion can tell when the keys no
     # longer follow the waypoints.
     rig.kinema_generated_job = job_signature(rig, blending=False)
@@ -1613,14 +1622,12 @@ def lines_into_limits(rig, plan, placement=None, solver=None) -> list:
 
 
 def _key_joint_span(rig, span, changed, bones) -> None:
-    """Key the joints at both ends and switch live IK off for the span.
+    """Key the joints at both ends. _key_job_switches disables IK for the span.
 
     The joints are what carry a MoveJ, so the solver must not be writing
     over them while it runs. Each end's are the waypoint's as the job meets
     it there (``changed``: see :func:`values_at`).
     """
-    rig.kinema_ik_enabled = False
-    rig.keyframe_insert(data_path="kinema_ik_enabled", frame=span.start_frame)
     for waypoint, frame in (
         (span.start, span.start_frame),
         (span.end, span.end_frame),
@@ -1630,7 +1637,7 @@ def _key_joint_span(rig, span, changed, bones) -> None:
             key_joint_value(pose_bone, frame)
 
 def _key_linear_span(rig, span, ik_name: str, previous, changed, goals, placement, bones):
-    """Key the IK goal along the move and switch live IK on for the span.
+    """Key the goal along the move. _key_job_switches enables IK for the span.
 
     The solver tracks the goal every frame, so keying the goal's own
     transform LINEAR is what makes the tool travel a straight line: the
@@ -1651,8 +1658,6 @@ def _key_linear_span(rig, span, ik_name: str, previous, changed, goals, placemen
     every frame, where the line is on that frame. So is a hold there, which
     follows the object as the tool would follow a conveyor.
     """
-    rig.kinema_ik_enabled = True
-    rig.keyframe_insert(data_path="kinema_ik_enabled", frame=span.start_frame)
     goal = rig.pose.bones[ik_name]
     goal.rotation_mode = "QUATERNION"
     # Blender converts goal.matrix to channels through the *current* parent.
@@ -1694,10 +1699,6 @@ def _key_stop(rig, span, bones, first: int, values) -> None:
 
     The same channels as the rest of the move, so regenerating clears them.
     """
-    rig.kinema_ik_enabled = False
-    rig.keyframe_insert(data_path="kinema_ik_enabled", frame=first)
-    rig.kinema_ik_enabled = True
-    rig.keyframe_insert(data_path="kinema_ik_enabled", frame=span.end_frame)
     apply_joint_values(rig, values)
     for frame in sorted({first, span.end_frame - 1}):
         for pose_bone in bones:
@@ -2963,6 +2964,7 @@ def _target_channels(rig, ik_name):
 
 
 SWITCH = (builder.PROP_IK_ENABLED, 0)
+PROP_TARGET_SPANS = "kinema_generated_target_spans"
 PROP_ACTION_RANGE = "kinema_generated_action_range"
 PROP_JOINT_KEYS = "kinema_generated_joint_keys"
 
@@ -2982,7 +2984,7 @@ def _job_bones(rig, ranges):
     result = []
     for bone in bones:
         if bone.name not in free:
-            keys = _key_signature(containers, {joint_channel(bone)}, ranges)
+            keys = _key_signature(containers, {joint_channel(bone): ranges})
             if keys and keys != written.get(bone.name):
                 continue
         result.append(bone)
@@ -2994,7 +2996,9 @@ def _blocked_channels(rig, bones, channels):
     names = {joint_channel(b): b.name for b in bones}
     names[SWITCH] = "Live IK"
     target = ik_bone_name(rig)
-    groups = {b.name for b in bones} | {target}
+    groups = {b.name for b in bones}
+    if channels.keys() & _target_channels(rig, target):
+        groups.add(target)
     blocked = set()
     for container in before_optimize.write_containers(rig):
         for curve in container:
@@ -3012,8 +3016,50 @@ def _blocked_channels(rig, bones, channels):
     return sorted(blocked)
 
 
-def _generated_channels(rig, bones):
-    return {joint_channel(b) for b in bones} | {SWITCH} | _target_channels(rig, ik_bone_name(rig))
+def _target_spans(rig, plan, placement=None):
+    """Where Generate keys a target. Preview moving holds without sampling the scene."""
+    def linear(span):
+        if placement is not None:
+            return keyed_as(span, placement) == MOVE_LINEAR
+        if span.move == MOVE_LINEAR:
+            return True
+        if not is_still(span):
+            return False
+        reference = references.reference_of(rig, span.end)
+        return references.root_may_move(rig) or (reference is not None and (
+            before_optimize.playing_before(rig) or any(
+                references.may_move(obj, span.start_frame, span.end_frame)
+                for obj in (rig, reference)
+            )
+        ))
+
+    return tuple(_action_span(rig, s.start_frame, s.end_frame) for s in plan if linear(s))
+
+
+def _old_targets(rig):
+    if PROP_ACTION_RANGE in rig:
+        frames = iter(rig.get(PROP_TARGET_SPANS, ()))
+        return tuple(zip(frames, frames, strict=True))
+    # Older files only have the motion check and the trailing switch.
+    old = _generated_range(rig)
+    if old is None:
+        return ()
+    spans = tuple(
+        _action_span(rig, check.start_frame, check.end_frame)
+        for check in rig.kinema_motion_check if check.move == MOVE_LINEAR
+        and old[0] <= check.start_frame <= check.end_frame <= old[1]
+    )
+    if not spans and old[1] < rig.kinema_generated_range[1]:
+        return (_action_span(rig, *old),)
+    return spans
+
+
+def _generated_channels(rig, bones, ranges, targets):
+    """Map each keyed channel to the Action intervals it can replace."""
+    channels = dict.fromkeys({joint_channel(b) for b in bones} | {SWITCH}, ranges)
+    if targets:
+        channels.update(dict.fromkeys(_target_channels(rig, ik_bone_name(rig)), targets))
+    return channels
 
 
 def _generated_range(rig) -> tuple[int, int] | None:
@@ -3035,7 +3081,7 @@ def _generated_range(rig) -> tuple[int, int] | None:
         end = _action_span(rig, last - 1, last - 1)
         if checked or (
             _switch_signature(containers, _action_span(rig, last, last)[0])
-            and _key_signature(containers, targets, (end,))
+            and _key_signature(containers, dict.fromkeys(targets, (end,)))
         ):
             last -= 1
     return first, last
@@ -3071,7 +3117,7 @@ def _old_span(rig):
     return _action_span(rig, *old)
 
 
-def _key_signature(containers, channels=None, ranges=None, skip_switches=()):
+def _key_signature(containers, channels=None, skip_switches=()):
     """Keys Generate would clear, independent of selection and curve order.
 
     Auto and Vector handles follow neighbouring keys, even ones outside the job.
@@ -3081,11 +3127,12 @@ def _key_signature(containers, channels=None, ranges=None, skip_switches=()):
     manual = {"FREE", "ALIGNED"}
     for container in containers:
         for curve in container:
-            if channels is not None and (curve.data_path, curve.array_index) not in channels:
+            channel = curve.data_path, curve.array_index
+            if channels is not None and channel not in channels:
                 continue
             keys = []
             for point in curve.keyframe_points:
-                if ranges is not None and not _inside(point.co[0], ranges):
+                if channels is not None and not _inside(point.co[0], channels[channel]):
                     continue
                 if curve.data_path == builder.PROP_IK_ENABLED and point.co[0] in skip_switches:
                     continue
@@ -3124,7 +3171,7 @@ PROP_SWITCHES = "kinema_generated_switches"
 
 
 def _switch_signature(containers, time):
-    return _key_signature(containers, {SWITCH}, ((time, time),))
+    return _key_signature(containers, {SWITCH: ((time, time),)})
 
 
 def switch_edges(rig, first, last):
@@ -3139,25 +3186,26 @@ def switch_edges(rig, first, last):
     return edges
 
 
-def _fingerprint(rig, ranges, channels):
+def _fingerprint(rig, channels):
     containers = list(before_optimize.write_containers(rig))
     skip = set()
     changed = False
     for key, saved in rig.get(PROP_SWITCHES, {}).items():
         frame = float(key)
-        if _inside(frame, ranges):
+        if _inside(frame, channels[SWITCH]):
             if _switch_signature(containers, frame) == saved:
                 skip.add(frame)
             else:
                 changed = True
     # A deleted switch leaves no key to hash.
-    return ("!" if changed else "") + _key_signature(containers, channels, ranges, skip)
+    return ("!" if changed else "") + _key_signature(containers, channels, skip)
 
 
 def written_keys(rig, first, last):
     """Read the job and any hand keys strips.editing will merge into it."""
     ranges = (_action_span(rig, first, last),)
-    return _fingerprint(rig, ranges, _generated_channels(rig, _job_bones(rig, ranges)))
+    channels = _generated_channels(rig, _job_bones(rig, ranges), ranges, _old_targets(rig))
+    return _fingerprint(rig, channels)
 
 
 def _preview_spans(rig):
@@ -3174,6 +3222,27 @@ def _preview_spans(rig):
         return []  # Generate itself reports the refusal.
 
 
+def _key_times(rig, strip, frame):
+    """Scene bounds for an Action key on a tweaked strip."""
+    # Animated strip time can revisit a key even with a single repeat.
+    # There is no unique inverse, so warn over the whole strip.
+    if strip is not None and strip.use_animated_time:
+        return strip.frame_start, strip.frame_end
+    scene = rig.animation_data.nla_tweak_strip_time_to_scene(frame)
+    if strip is None or strip.repeat <= 1:
+        return scene, scene
+    # Blender maps to the first cycle (the last when reversed). Count only
+    # occurrences that fit, including a partial cycle at the far end.
+    length = (strip.action_frame_end - strip.action_frame_start) * strip.scale
+    if length <= 0 or not strip.action_frame_start <= frame <= strip.action_frame_end:
+        return scene, scene
+    room = scene - strip.frame_start if strip.use_reverse else strip.frame_end - scene
+    cycles = min(math.ceil(strip.repeat) - 1, max(0, math.floor(room / length + 1e-6)))
+    if strip.use_reverse:
+        return scene - cycles * length, scene
+    return scene, scene + cycles * length
+
+
 def replacement_range(rig, plan=None):
     """Bounds for the confirmation. Compare only keys in the actual intervals."""
     if plan is None:
@@ -3182,17 +3251,29 @@ def replacement_range(rig, plan=None):
         return None
     new = plan[0].start_frame, plan[-1].end_frame
     ranges = _intervals(_old_span(rig), _action_span(rig, *new))
-    channels = _generated_channels(rig, _job_bones(rig, ranges))
+    targets = _old_targets(rig) + _target_spans(rig, plan)
+    channels = _generated_channels(rig, _job_bones(rig, ranges), ranges, targets)
     copy = before_optimize.kept(rig)
-    if _fingerprint(rig, ranges, channels) != rig.kinema_generated_keys or (
-        copy is not None and before_optimize.copy_changed(copy)
-    ):
-        spans = _intervals(_generated_range(rig), new)
-        return spans[0][0], spans[-1][1]
-    return None
+    edited = _fingerprint(rig, channels) != rig.kinema_generated_keys
+    if not edited and (copy is None or not before_optimize.copy_changed(copy)):
+        return None
+    spans = _intervals(_generated_range(rig), new)
+    first, last = spans[0][0], spans[-1][1]
+    if edited and _tweaked_action(rig):
+        # Replacing one Action key can affect several playback occurrences.
+        # Extend only the warning, never the intervals used to clear keys.
+        strip = strips.tweaked_strip(rig)
+        for bag in before_optimize.write_containers(rig):
+            for curve in bag:
+                owned = channels.get((curve.data_path, curve.array_index), ())
+                for point in curve.keyframe_points:
+                    if _inside(point.co.x, owned):
+                        low, high = _key_times(rig, strip, point.co.x)
+                        first, last = min(first, math.floor(low)), max(last, math.ceil(high))
+    return first, last
 
 
-def _clear_generated(rig, channels, ranges):
+def _clear_generated(rig, channels):
     """Clear only job channels and intact generated switch guards."""
     containers = list(own_fcurve_containers(rig))
     guards = {
@@ -3205,7 +3286,7 @@ def _clear_generated(rig, channels, ranges):
         # trailing guard when the original whole-job fingerprint matches.
         last = old[1] + 1
         span = _action_span(rig, old[0], last)
-        if _fingerprint(rig, (span,), channels) == rig.kinema_generated_keys:
+        if _fingerprint(rig, dict.fromkeys(channels, (span,))) == rig.kinema_generated_keys:
             guards.add(action_frame(rig, last))
     if PROP_SWITCHES in rig:
         del rig[PROP_SWITCHES]
@@ -3213,6 +3294,7 @@ def _clear_generated(rig, channels, ranges):
         for curve in list(container):
             if (curve.data_path, curve.array_index) not in channels:
                 continue
+            ranges = channels[curve.data_path, curve.array_index]
             switch = curve.data_path == builder.PROP_IK_ENABLED
             for point in reversed(list(curve.keyframe_points)):
                 frame = point.co.x
@@ -3224,28 +3306,55 @@ def _clear_generated(rig, channels, ranges):
                 curve.update()
 
 
+def _key_job_switches(rig, plan, placement, stops):
+    """Boolean curves hold towards increasing Action time, even in reverse."""
+    changes = {}
+    for span in plan:
+        changes[span.start_frame] = keyed_as(span, placement) == MOVE_LINEAR
+        if id(span) in stops:
+            changes[stops[id(span)][0]] = False
+            changes[span.end_frame] = True
+    last = plan[-1].end_frame
+    reverse = action_frame(rig, plan[0].start_frame) > action_frame(rig, last)
+    starts = list(changes)
+    for index, start in enumerate(starts):
+        # In reverse, key the last included scene frame of each run.
+        frame = start
+        if reverse:
+            frame = starts[index + 1] - 1 if index + 1 < len(starts) else last
+        rig.kinema_ik_enabled = changes[start]
+        rig.keyframe_insert(data_path=builder.PROP_IK_ENABLED, frame=frame)
+
+
 def _switch_guards(rig, first, last, starts_linear, ends_linear):
-    """After clearing, read the remaining hand animation before keying the job."""
+    """Read surviving switch animation before keying the job."""
     low, high = _action_span(rig, first, last)
-    left, right = action_frame(rig, first - 1), action_frame(rig, last + 1)
-    if left > right:  # Reversed NLA strip.
-        left, right = right, left
-        starts_linear, ends_linear = ends_linear, starts_linear
+    before, after = action_frame(rig, first - 1), action_frame(rig, last + 1)
+    reverse = before > after
     keys = sorted(
         (p.co.x, bool(p.co.y))
         for container in own_fcurve_containers(rig) for curve in container
         if curve.data_path == builder.PROP_IK_ENABLED
         for p in curve.keyframe_points
     )
-    # A previous switch already holds up to the start. With no previous
-    # switch, keep a first Linear key from extrapolating back over earlier FK.
     guards = {}
-    previous = [value for frame, value in keys if frame < low]
-    if starts_linear and not previous:
-        guards[left] = False
-    restore = previous[-1] if previous else False
-    if ends_linear != restore and not any(high < f <= right for f, _ in keys):
-        guards[right] = restore
+    if reverse:
+        # Earlier scene keys are above the job in Action time. A lower
+        # key holds backwards in playback, or the first key extrapolates.
+        previous = [(f, value) for f, value in keys if f > high]
+        following = [value for f, value in keys if f < low]
+        restore = following[-1] if following else bool(previous and previous[0][1])
+        if starts_linear != restore and not any(f <= before for f, _ in previous):
+            guards[before] = restore
+        if ends_linear != restore and not following:
+            guards[after] = restore
+    else:
+        previous = [value for frame, value in keys if frame < low]
+        if starts_linear and not previous:
+            guards[before] = False
+        restore = previous[-1] if previous else False
+        if ends_linear != restore and not any(high < f <= after for f, _ in keys):
+            guards[after] = restore
     return guards
 
 
@@ -3260,15 +3369,17 @@ def _write_guards(rig, guards):
     rig[PROP_SWITCHES] = {str(f): _switch_signature(containers, f) for f in guards}
 
 
-def _set_linear_interpolation(rig, ik_name, span):
+def _set_linear_interpolation(rig, ik_name, targets):
     """Only newly keyed target transforms should play at a steady speed."""
+    if not targets:
+        return
     channels = _target_channels(rig, ik_name)
     for container in own_fcurve_containers(rig):
         for curve in container:
             if (curve.data_path, curve.array_index) not in channels:
                 continue
             for point in curve.keyframe_points:
-                if span[0] <= point.co.x <= span[1]:
+                if _inside(point.co.x, targets):
                     point.interpolation = "LINEAR"
             curve.update()
 

@@ -40,15 +40,22 @@ def test_disjoint_jobs(addon, arm6, api, wp, prefs, nla, earlier):
         old, new = new, old
     motion.frame_start, motion.frame_end = old
     assert api.generate(arm6).done
-    _hand_key(wp, arm6, 178, 0.3)
+    angles = (0.3, -0.5, 0.8, 0.1, 0.4, -0.2)
+    bones = wp.builder.joint_bones(arm6)
+    for bone, angle in zip(bones, angles, strict=True):
+        bone.rotation_euler.y = angle
+        assert bone.keyframe_insert("rotation_euler", index=1, frame=178)
     motion.frame_start, motion.frame_end = new
     assert wp.replacement_range(arm6) is None
     for _ in range(2):
         assert api.generate(arm6).done
         assert wp.replacement_range(arm6) is None
-        assert {p.co.x for p in _curve(addon, arm6).keyframe_points} == {178, *new}
         bpy.context.scene.frame_set(178)
-        assert wp.builder.joint_bones(arm6)[0].rotation_euler.y == pytest.approx(0.3)
+        for i, angle in enumerate(angles):
+            curve = _curve(addon, arm6, i)
+            assert {p.co.x for p in curve.keyframe_points} == {178, *new}
+            assert curve.evaluate(178) == pytest.approx(angle)
+            assert bones[i].rotation_euler.y == pytest.approx(angle)
 
 
 @pytest.mark.parametrize("nla", [False, True])
@@ -177,11 +184,14 @@ def test_auxiliary_joints(addon, api, fixture_dir, clean_scene, robot, manual):
         curve = _curve(addon, rig, column)
         if manual:
             assert [p.co.x for p in curve.keyframe_points] == [1, 30, 61]
+            assert [p.co.y for p in curve.keyframe_points] == pytest.approx([0, 0.03, 0])
             bpy.context.scene.frame_set(30)
             assert bone.location.y == pytest.approx(0.03)
         else:
             assert [p.co.x for p in curve.keyframe_points] == [1, end_frame]
-            assert curve.evaluate(end_frame) == pytest.approx(end[column])
+            assert [p.co.y for p in curve.keyframe_points] == pytest.approx(
+                [start[column], end[column]]
+            )
 
 
 @pytest.mark.parametrize("intact", [False, True])
@@ -243,3 +253,64 @@ def test_disjoint_warning(arm6, wp, api, monkeypatch):
         scene=bpy.context.scene, window_manager=SimpleNamespace(invoke_confirm=cancel)
     )
     assert wp.KINEMA_OT_generate_motion.invoke(None, context, None) == {"CANCELLED"}
+
+@pytest.mark.parametrize("move", ["JOINT", "LINEAR"])
+def test_reversed_switch_playback(arm6, wp, api, move):
+    import bpy
+
+    assert "FINISHED" in bpy.ops.kinema.add_ik()
+    for frame in (1, 150):
+        arm6.keyframe_insert("scale", index=0, frame=frame)
+    anim = arm6.animation_data
+    track = anim.nla_tracks.new()
+    strip = track.strips.new("reversed", 101, anim.action)
+    strip.use_reverse = True
+    anim.action = None
+    anim.nla_tracks.active = track
+    track.select = strip.select = True
+    anim.use_tweak_mode = True
+    try:
+        arm6.kinema_ik_enabled = move == "JOINT"
+        assert arm6.keyframe_insert("kinema_ik_enabled", frame=105)
+        motion = arm6.kinema_motions[0]
+        motion.frame_start, motion.frame_end, motion.move = 111, 171, move
+        assert wp.action_frame(arm6, 105) > wp.action_frame(arm6, 111)
+        for _ in range(2):
+            assert api.generate(arm6).done
+            switch = next(
+                c for bag in wp.own_fcurve_containers(arm6) for c in bag
+                if c.data_path == "kinema_ik_enabled"
+            )
+            for frame in (105, 110, 111, 130, 171, 172):
+                expected = (111 <= frame <= 171) == (move == "LINEAR")
+                assert bool(switch.evaluate(wp.action_frame(arm6, frame))) == expected
+    finally:
+        anim.use_tweak_mode = False
+
+
+def test_locked_target_does_not_block_joint_motion(arm6, wp, api):
+    import bpy
+
+    assert "FINISHED" in bpy.ops.kinema.add_ik()
+    goal = arm6.pose.bones[wp.ik_bone_name(arm6)]
+    assert goal.keyframe_insert("location", index=0, frame=31)
+    path = goal.path_from_id("location")
+
+    def target():
+        return next(c for bag in wp.own_fcurve_containers(arm6) for c in bag if c.data_path == path)
+
+    target().lock = True
+    assert wp.replacement_range(arm6) is None
+    assert api.generate(arm6).done
+    assert target().lock and target().keyframe_points[0].co.x == 31
+    arm6.kinema_motions[0].move = "LINEAR"
+    assert wp.replacement_range(arm6) == (1, 61)
+    assert not api.generate(arm6).done
+    target().lock = False
+    assert api.generate(arm6).done
+    arm6.kinema_motions[0].move = "JOINT"
+    arm6.kinema_motions[0].frame_start, arm6.kinema_motions[0].frame_end = 81, 141
+    assert goal.keyframe_insert("location", index=0, frame=100)
+    assert wp.replacement_range(arm6) is None
+    assert api.generate(arm6).done
+    assert [p.co.x for p in target().keyframe_points] == [100]
