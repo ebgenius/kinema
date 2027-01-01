@@ -18,6 +18,15 @@ pose bone. You can hand-edit its F-Curves throughout the shot.
 
 ![Selected cyan IK control at the UR5e tool](../assets/images/kinema_ik_target.png){ .screenshot }
 
+### Targeting a leg or finger
+
+Each rig has one active IK target. Check **Target Bone** to see which part
+it controls. Both the position and the rotation matter. A three-joint leg
+may need to turn its foot to reach a point. If dragging the box alone leaves
+a gap, pause **Live IK**, pose the limb with the joint sliders, then click
+**Snap to Tool**. Key the target's location and rotation together before
+resuming **Live IK**.
+
 ## Key a reach and return
 
 Use an unanimated rig and set Blender’s transform orientation to **Global**.
