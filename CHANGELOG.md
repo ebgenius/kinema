@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- PyRoki Live IK and Find Solutions can follow reachable poses on short
+  chains such as the Unitree Go2 leg and Dex5 finger. The arm singularity
+  penalty could leave the leg stationary or pull the finger away (#268).
+
 ## [0.7.0] - 2026-12-29
 
 ### Added

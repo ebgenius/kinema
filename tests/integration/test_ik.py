@@ -115,6 +115,68 @@ class TestLiveSolving:
         reached = _tcp(rig, builder)[:3, 3]
         assert np.linalg.norm(goal - reached) < 5e-3
 
+    @pytest.mark.parametrize("tip", ["Tool", "bend3"])
+    def test_a_short_chain_follows_a_reachable_pose(
+        self, addon, builder, fixture_dir, clean_scene, manager, handlers, tip
+    ):
+        """A three-joint leg and a four-joint finger on the same rig (#268)."""
+        import bpy
+
+        assert "FINISHED" in bpy.ops.kinema.build_robot(filepath=str(fixture_dir / "limbs.urdf"))
+        arm = bpy.context.view_layer.objects.active
+        bones = arm.pose.bones
+        start = {
+            "hip_roll": 0.47, "hip_pitch": 0.19, "knee": -1.29,
+            "spread": 0.05, "bend1": 0.4, "bend2": 0.35, "bend3": 0.2,
+        }
+        for name, value in start.items():
+            bones[name].rotation_euler.y = value
+        # Get the entire target pose from FK. Translating a foot with its
+        # orientation fixed can ask for a pose its three joints cannot reach.
+        joint = "hip_roll" if tip == "Tool" else "spread"
+        bones[joint].rotation_euler.y += np.deg2rad(1.0)
+        bpy.context.view_layer.update()
+        goal = bones[tip].matrix.copy()
+        bones[joint].rotation_euler.y = start[joint]
+        bpy.context.view_layer.update()
+        assert (goal.translation - bones[tip].matrix.translation).length > 0.0008
+
+        arm.kinema_solver_mode = "PYROKI"
+        assert "FINISHED" in bpy.ops.kinema.add_ik()
+        if tip != "Tool":
+            names = [b.name for b in builder.joint_bones(arm)]
+            assert "FINISHED" in bpy.ops.kinema.set_ik_tip(index=names.index(tip))
+        target = bones[arm[builder.PROP_IK_BONE]]
+        target.matrix = goal
+        bpy.context.view_layer.update()
+        handlers.solve_rig(arm, force=True, live=True)
+        bpy.context.view_layer.update()
+        solver = manager.get_solver(arm)
+        assert solver.last_result.backend == "PyRoki", solver.pyroki_error
+        assert solver.last_result.converged, solver.last_result
+        np.testing.assert_allclose(_np4(bones[tip].matrix), _np4(goal), atol=1e-4)
+        for name in start.keys() - set(solver.chain.bone_names):
+            assert bones[name].rotation_euler.y == pytest.approx(start[name], abs=1e-6)
+
+        quick_bar = importlib.import_module(f"{addon.__name__}.ui.quick_bar")
+        assert quick_bar.status(bpy.context, arm)[1] == "CHECKMARK"
+        # Find Solutions must use the same kernel that Live IK warmed up.
+        backend = solver.pyroki(arm)
+        assert manager.find_solutions(arm, solver, seeds=3)
+        assert solver.pyroki_error is None
+        assert set(backend._compiled) == {(False, False)}
+
+        if tip == "Tool":
+            # A pure sideways shift would also require the hip to turn.
+            moved = goal.copy()
+            moved.translation.y += 0.04
+            target.matrix = moved
+            bpy.context.view_layer.update()
+            handlers.solve_rig(arm, force=True, live=True)
+            bpy.context.view_layer.update()
+            assert not solver.last_result.converged
+            assert quick_bar.status(bpy.context, arm)[1] == "ERROR"
+
     def test_idle_updates_do_not_drift_or_loop(self, rig, builder, handlers):
         """The re-entrancy guard plus the cached target must make this a no-op."""
         import bpy
@@ -171,6 +233,7 @@ class TestLiveSolving:
         ik_name = rig.get(builder.PROP_IK_BONE)
         solver = manager.get_solver(rig, ik_name)
 
+        assert solver.avoid_singularities
         handlers.solve_rig(rig, force=True)
         assert solver.pyroki_error is None, (
             f"PyRoki unavailable for a local URDF rig: {solver.pyroki_error}"

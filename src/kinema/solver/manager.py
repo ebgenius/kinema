@@ -317,6 +317,19 @@ class RigSolver:
         point = (np.linalg.inv(root_pose(rig)) @ np.append(point, 1.0))[:3]
         return (index, point, weight)
 
+    @property
+    def avoid_singularities(self) -> bool:
+        """Use the arm's manipulability cost only on chains with six or more axes.
+
+        A shorter chain already has fewer variables than the six pose residuals.
+        On a leg the calf origin can only move in two independent directions,
+        even with a mobile foot beyond it. Its 3D manipulability is then zero.
+        On a finger it can be so small that the penalty overwhelms the pose (#268).
+        Count the chain, excluding unrelated branches. Keep the kernel choice
+        stable when the animator pins a joint.
+        """
+        return self.chain.dof >= 6
+
     def _solve_pyroki(
         self, solver, seed: np.ndarray, goal: np.ndarray, elbow=None, held=None
     ) -> SolveResult | None:
@@ -330,7 +343,7 @@ class RigSolver:
             full_seed[self._chain_to_full] = seed
             full_held = _full_mask(held, self._chain_to_full, solver.dof)
             full, iterations = solver.solve(
-                full_seed, link_goal, elbow=elbow,
+                full_seed, link_goal, avoid_singularities=self.avoid_singularities, elbow=elbow,
                 held=(full_held, full_seed) if full_held is not None else None,
             )
             if full_held is not None:
@@ -832,7 +845,7 @@ def find_solutions(rig, solver: RigSolver, seeds: int = 0, seed_value: int = 0):
             mask = _full_mask(held, solver._chain_to_full, pyroki.dof)
             try:
                 solved, _ = pyroki.solve(
-                    full, link_goal, elbow=elbow,
+                    full, link_goal, avoid_singularities=solver.avoid_singularities, elbow=elbow,
                     held=(mask, full) if mask is not None else None,
                 )
             except Exception as exc:  # noqa: BLE001 - retry this seed on NumPy
