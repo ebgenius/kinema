@@ -1,0 +1,245 @@
+"""Generate must not take ownership of animation between jobs or at IK guards (#228)."""
+
+import pytest
+
+from ..conftest import requires_bpy
+from . import test_generate_guard
+from .test_joint_keys import _curve
+
+api, arm6, prefs, wp = (
+    test_generate_guard.api, test_generate_guard.arm6,
+    test_generate_guard.prefs, test_generate_guard.wp,
+)
+
+pytestmark = requires_bpy
+
+
+def _switches(wp, rig):
+    return {
+        p.co.x: bool(p.co.y)
+        for bag in wp.own_fcurve_containers(rig) for c in bag
+        if c.data_path == "kinema_ik_enabled" for p in c.keyframe_points
+    }
+
+
+def _hand_key(wp, rig, frame, value):
+    bone = wp.builder.joint_bones(rig)[0]
+    bone.rotation_euler.y = value
+    assert bone.keyframe_insert("rotation_euler", index=1, frame=frame)
+
+
+@pytest.mark.parametrize("nla", [False, True])
+@pytest.mark.parametrize("earlier", [False, True])
+def test_disjoint_jobs(addon, arm6, api, wp, prefs, nla, earlier):
+    import bpy
+
+    prefs.job_as_strips = nla
+    motion = arm6.kinema_motions[0]
+    old, new = (21, 141), (201, 321)
+    if earlier:
+        old, new = new, old
+    motion.frame_start, motion.frame_end = old
+    assert api.generate(arm6).done
+    _hand_key(wp, arm6, 178, 0.3)
+    motion.frame_start, motion.frame_end = new
+    assert wp.replacement_range(arm6) is None
+    for _ in range(2):
+        assert api.generate(arm6).done
+        assert wp.replacement_range(arm6) is None
+        assert {p.co.x for p in _curve(addon, arm6).keyframe_points} == {178, *new}
+        bpy.context.scene.frame_set(178)
+        assert wp.builder.joint_bones(arm6)[0].rotation_euler.y == pytest.approx(0.3)
+
+
+@pytest.mark.parametrize("nla", [False, True])
+def test_linear_job_is_bounded(addon, arm6, api, wp, prefs, nla):
+    import bpy
+
+    prefs.job_as_strips = nla
+    assert "FINISHED" in bpy.ops.kinema.add_ik()
+    motion = arm6.kinema_motions[0]
+    motion.frame_start, motion.frame_end, motion.move = 21, 121, "LINEAR"
+    _hand_key(wp, arm6, 10, -0.17)
+    _hand_key(wp, arm6, 122, 0.9)
+    goal = arm6.pose.bones[wp.ik_bone_name(arm6)]
+    assert goal.keyframe_insert("location", index=0, frame=122)
+    for _ in range(2):
+        assert wp.replacement_range(arm6) is None
+        assert api.generate(arm6).done
+        assert _switches(wp, arm6) == {20: False, 21: True, 122: False}
+        keys = {p.co.x for p in _curve(addon, arm6).keyframe_points}
+        assert keys == {10, 21, 121, 122}
+        for frame, angle in ((10, -0.17), (122, 0.9)):
+            bpy.context.scene.frame_set(frame)
+            assert not arm6.kinema_ik_enabled
+            assert wp.builder.joint_bones(arm6)[0].rotation_euler.y == pytest.approx(angle)
+        bpy.context.scene.frame_set(21)
+        assert arm6.kinema_ik_enabled
+        target = next(
+            c for bag in wp.own_fcurve_containers(arm6) for c in bag
+            if c.data_path == goal.path_from_id("location") and c.array_index == 0
+        )
+        assert target.keyframe_points[-1].interpolation == "BEZIER"
+    motion.frame_start, motion.frame_end = -81, -21
+    assert api.generate(arm6).done
+    assert _switches(wp, arm6) == {-82: False, -81: True, -20: False}
+    motion.move = "JOINT"
+    assert api.generate(arm6).done
+    assert _switches(wp, arm6) == {-81: False}
+
+
+@pytest.mark.parametrize("new", [(-59, 1), (62, 122), (20, 40), (31, 91)])
+def test_retime_joint_job(addon, arm6, wp, api, new):
+    if new[0] == 62:
+        # Teach the subframe first. Inserting it later also edits the
+        # outgoing handle at 61, which would warrant a replacement warning.
+        _hand_key(wp, arm6, 61.5, 0.4)
+    assert api.generate(arm6).done
+    _hand_key(wp, arm6, 150, 0.2)
+    motion = arm6.kinema_motions[0]
+    motion.frame_start, motion.frame_end = new
+    assert wp.replacement_range(arm6) is None
+    assert api.generate(arm6).done
+    expected = {150, *new}
+    if new[0] == 62:
+        expected.add(61.5)
+    assert {p.co.x for p in _curve(addon, arm6).keyframe_points} == expected
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_explicit_switches_survive(arm6, wp, api, edited):
+    import bpy
+
+    assert "FINISHED" in bpy.ops.kinema.add_ik()
+    motion = arm6.kinema_motions[0]
+    motion.move = "LINEAR"
+    if edited:
+        assert api.generate(arm6).done
+    for frame in (0, 62):
+        arm6.kinema_ik_enabled = True
+        assert arm6.keyframe_insert("kinema_ik_enabled", frame=frame)
+    assert api.generate(arm6).done
+    assert _switches(wp, arm6) == {0: True, 1: True, 62: True}
+    motion.frame_start, motion.frame_end = 81, 141
+    assert api.generate(arm6).done
+    assert _switches(wp, arm6) == {0: True, 62: True, 81: True}
+
+
+@pytest.mark.parametrize("reason", ["lock", "group", "mute", "modifier"])
+def test_blocked_curves_refuse_before_clear(addon, arm6, wp, api, reason):
+    assert api.generate(arm6).done
+    _hand_key(wp, arm6, 200, 1.2)
+    curve = _curve(addon, arm6)
+    if reason == "group":
+        curve.group.lock = True
+    elif reason == "modifier":
+        curve.modifiers.new("NOISE")
+    else:
+        setattr(curve, reason, True)
+    before = wp.written_keys(arm6, 1, 200)
+    arm6.kinema_motions[0].frame_start = 21
+    result = api.generate(arm6)
+    assert not result.done and "joint1" in result.message
+    assert wp.written_keys(arm6, 1, 200) == before
+    assert tuple(arm6.kinema_generated_range) == (1, 61)
+
+
+@pytest.mark.parametrize("robot", ["rail6", "gripper_mimic"])
+@pytest.mark.parametrize("manual", [False, True])
+def test_auxiliary_joints(addon, api, fixture_dir, clean_scene, robot, manual):
+    import bpy
+
+    assert "FINISHED" in bpy.ops.kinema.build_robot(filepath=str(fixture_dir / f"{robot}.urdf"))
+    rig = bpy.context.view_layer.objects.active
+    rig.kinema_solver_mode = "NUMPY"
+    if robot == "rail6":
+        assert "FINISHED" in bpy.ops.kinema.add_ik()
+        bone = rig.pose.bones["rail"]
+        bone.kinema_ik_hold = True
+        start = [0, *test_generate_guard.A]
+        end = [0, *test_generate_guard.B]
+        column = 0
+    else:
+        bone = rig.pose.bones["grip"]
+        start, end = [0, 0], [0.2, 0.02]
+        column = 1
+    api.add_waypoint(rig, "a", start)
+    api.add_waypoint(rig, "b", end)
+    api.add_motion(rig, "a", "b", 1, 61, move="LINEAR" if robot == "rail6" else "JOINT")
+    if manual:
+        for frame, value in ((1, 0), (30, 0.03), (61, 0)):
+            bone.location.y = value
+            assert bone.keyframe_insert("location", index=1, frame=frame)
+    for end_frame in (61, 81):
+        rig.kinema_motions[0].frame_end = end_frame
+        result = api.generate(rig)
+        assert result.done, result.message
+        curve = _curve(addon, rig, column)
+        if manual:
+            assert [p.co.x for p in curve.keyframe_points] == [1, 30, 61]
+            bpy.context.scene.frame_set(30)
+            assert bone.location.y == pytest.approx(0.03)
+        else:
+            assert [p.co.x for p in curve.keyframe_points] == [1, end_frame]
+            assert curve.evaluate(end_frame) == pytest.approx(end[column])
+
+
+@pytest.mark.parametrize("intact", [False, True])
+def test_legacy_linear_range(arm6, wp, api, addon, intact):
+    import bpy
+
+    assert "FINISHED" in bpy.ops.kinema.add_ik()
+    motion = arm6.kinema_motions[0]
+    motion.move = "LINEAR"
+    assert api.generate(arm6).done
+    # Reconstruct the 0.7.0 layout. It had a trailing switch only,
+    # included that switch in the whole-job hash and stored no guard map.
+    switch = next(
+        c for bag in wp.own_fcurve_containers(arm6) for c in bag
+        if c.data_path == "kinema_ik_enabled"
+    )
+    switch.keyframe_points.remove(switch.keyframe_points[0])
+    del arm6[wp.PROP_ACTION_RANGE], arm6[wp.PROP_SWITCHES], arm6[wp.PROP_JOINT_KEYS]
+    arm6.kinema_generated_range = 1, 62
+    arm6.kinema_generated_keys = wp.written_keys(arm6, 1, 62)
+    if not intact:
+        arm6.kinema_motion_check.clear()
+        _hand_key(wp, arm6, 62, 0.9)
+    motion.frame_start, motion.frame_end = 81, 141
+    assert api.generate(arm6).done
+    if intact:
+        assert 62 not in _switches(wp, arm6)
+    else:
+        assert _curve(addon, arm6).evaluate(62) == pytest.approx(0.9)
+
+
+def test_user_switch_resumes_after_joint_job(arm6, wp, api):
+    import bpy
+
+    assert "FINISHED" in bpy.ops.kinema.add_ik()
+    arm6.kinema_ik_enabled = True
+    arm6.keyframe_insert("kinema_ik_enabled", frame=-10)
+    for _ in range(2):
+        assert api.generate(arm6).done
+        assert _switches(wp, arm6) == {-10: True, 1: False, 62: True}
+
+
+def test_disjoint_warning(arm6, wp, api, monkeypatch):
+    from types import SimpleNamespace
+
+    import bpy
+
+    assert api.generate(arm6).done
+    _hand_key(wp, arm6, 130, 0.3)
+    motion = arm6.kinema_motions[0]
+    motion.frame_start, motion.frame_end = 101, 161
+
+    def cancel(operator, event, **options):
+        assert "1–61 and 101–161" in options["message"]
+        return {"CANCELLED"}
+
+    monkeypatch.setattr(wp, "active_rig", lambda context: arm6)
+    context = SimpleNamespace(
+        scene=bpy.context.scene, window_manager=SimpleNamespace(invoke_confirm=cancel)
+    )
+    assert wp.KINEMA_OT_generate_motion.invoke(None, context, None) == {"CANCELLED"}

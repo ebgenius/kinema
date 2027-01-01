@@ -90,7 +90,7 @@ def test_retime_and_switch_frame(arm6, api, wp):
     assert wp.replacement_range(arm6) is None
     assert "FINISHED" in bpy.ops.kinema.add_ik()
     motion.move = "LINEAR"
-    assert wp.replacement_range(arm6) == (1, 82)
+    assert wp.replacement_range(arm6) is None  # Only the switch can be keyed on 82.
     motion.move = "JOINT"
     bone.keyframe_insert("rotation_euler", index=1, frame=51)
     motion.frame_end = 41
@@ -281,14 +281,10 @@ def test_other_slot_of_the_same_action(arm6, api, wp):
 
 
 @pytest.mark.parametrize(
-    "repeat, animated, end",
-    [
-        (0, False, 129), (1, False, 150), (2, False, 299),
-        (2.25, False, 299), (2.5, False, 448),
-        (1, True, 250), (2, True, 399),
-    ],
+    "repeat, animated",
+    [(0, False), (1, False), (2, False), (2.25, False), (2.5, False), (1, True), (2, True)],
 )
-def test_key_in_offset_strip(arm6, wp, api, repeat, animated, end):
+def test_key_in_offset_strip(arm6, wp, api, repeat, animated):
     import bpy
 
     if repeat:
@@ -316,7 +312,9 @@ def test_key_in_offset_strip(arm6, wp, api, repeat, animated, end):
     try:
         motion = arm6.kinema_motions[0]
         motion.frame_end, motion.frame_start = 129, 101
-        assert wp.replacement_range(arm6) == (101, end)
+        # Animated time maps away from the hand-keyed joint. No strip
+        # ever needs a warning for the untouched scale keys.
+        assert wp.replacement_range(arm6) == (None if animated else (101, 129))
         assert anim.use_tweak_mode
         assert api.generate(arm6).done
         assert tuple(arm6.kinema_generated_range) == (101, 129)
@@ -390,9 +388,11 @@ def test_optimize_switches_when_extending_job(arm6, wp, api, side, regenerate):
         c for bag in wp.own_fcurve_containers(arm6) for c in bag
         if c.data_path == "kinema_ik_enabled"
     )
-    point = next(p for p in switch.keyframe_points if p.co.x == edge)
     if regenerate:
-        point.co.y = 1 - point.co.y
+        # Regenerating a Joint job retired the Optimize guards. A new
+        # hand switch there still needs confirmation when the job grows.
+        assert all(p.co.x != edge for p in switch.keyframe_points)
+        switch.keyframe_points.insert(edge, 1.0)
     else:
         wp.builder.joint_bones(arm6)[0].keyframe_insert("rotation_euler", index=1, frame=edge)
     assert wp.replacement_range(arm6) == expected
@@ -438,7 +438,7 @@ def test_edited_ik_target(arm6, wp, api):
     bpy.context.scene.frame_set(31)
     goal.location.x += 0.1
     assert goal.keyframe_insert("location", index=0, frame=31)
-    assert wp.replacement_range(arm6) == (1, 62)
+    assert wp.replacement_range(arm6) == (1, 61)
 
 
 @pytest.mark.parametrize("retained", [False, True])
@@ -485,12 +485,12 @@ def test_switch_after_final_hold(arm6, wp, api, moving):
     empty.keyframe_insert("location", frame=61)
     bone = wp.builder.joint_bones(arm6)[0]
     bone.keyframe_insert("rotation_euler", index=1, frame=62)
-    assert wp.replacement_range(arm6) == ((1, 62) if moving else None)
-    assert api.generate(arm6).done
-    assert tuple(arm6.kinema_generated_range) == (1, 62 if moving else 61)
     assert wp.replacement_range(arm6) is None
-    if not moving:
-        assert wp.written_keys(arm6, 62, 62)
+    assert api.generate(arm6).done
+    assert tuple(arm6.kinema_generated_range) == (1, 61)
+    assert bool(arm6.get(wp.PROP_SWITCHES)) == moving
+    assert wp.replacement_range(arm6) is None
+    assert wp.written_keys(arm6, 62, 62)
 
 
 @pytest.mark.parametrize("edit", ["marker", "ancestor"])
@@ -619,10 +619,10 @@ def test_final_hold_while_copy_moves_with_reference(arm6, wp, api):
         for obj in (arm6, empty):
             obj.location.x = 0.01
             obj.keyframe_insert("location", frame=61)
-        assert wp.replacement_range(arm6) == (1, 62)
+        assert wp.replacement_range(arm6) == (1, 61)
         assert before.playing_before(arm6)
         assert api.generate(arm6).done
-        assert tuple(arm6.kinema_generated_range) == (1, 62)
+        assert tuple(arm6.kinema_generated_range) == (1, 61)
     finally:
         before.drop(arm6)
 
@@ -641,24 +641,24 @@ def test_ik_interpolation_outside_job(arm6, wp, api, channel, monkeypatch):
     )
     for point in curve.keyframe_points:
         point.interpolation = "BEZIER"
-    assert wp.replacement_range(arm6) == (1, 120)
+    assert wp.replacement_range(arm6) is None
     assert api.generate(arm6).done
     assert tuple(arm6.kinema_generated_range) == (1, 61)
-    # The original stays authored. Only its working copy becomes linear.
+    # Both the original and the working copy retain the authored interpolation.
     assert all(p.interpolation == "BEZIER" for p in curve.keyframe_points)
     curve = next(
         c for bag in wp.own_fcurve_containers(arm6) for c in bag
         if c.data_path == goal.path_from_id(channel)
     )
-    assert all(p.interpolation == "LINEAR" for p in curve.keyframe_points)
+    assert all(p.interpolation == "BEZIER" for p in curve.keyframe_points)
     assert wp.replacement_range(arm6) is None
     curve.keyframe_points[0].interpolation = "CONSTANT"
     wp.builder.joint_bones(arm6)[0].keyframe_insert("rotation_euler", index=1, frame=31)
-    assert wp.replacement_range(arm6) == (1, 100)
+    assert wp.replacement_range(arm6) == (1, 61)
     joint_edit = wp.written_keys(arm6, 1, 61)
 
     def cancel(operator, event, **options):
-        assert "1–100" in options["message"]
+        assert "1–61" in options["message"]
         return {"CANCELLED"}
 
     monkeypatch.setattr(wp, "active_rig", lambda context: arm6)

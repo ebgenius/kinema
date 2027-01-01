@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Generate Motion preserves animation between disjoint jobs and on neighbouring
+  IK switch frames. A first Linear move no longer overrides earlier FK poses.
+  Hand-keyed held and off-chain joints retain their curves, and Generate refuses
+  blocked channels before removing keys (#228).
+
 ## [0.7.0] - 2026-12-29
 
 ### Added
