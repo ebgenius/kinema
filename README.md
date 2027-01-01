@@ -141,6 +141,13 @@ joints* below), but the arm is still solving to a finger rather than to its hand
 flange instead and the chain is the seven arm joints it should be. Switching snaps the IK
 control onto the new target, so the arm does not jump.
 
+On a leg or finger, the target requests both position and rotation. A
+three-joint leg can often place the foot at a point only if the foot turns
+as well. For a known reachable pose, pause Live IK, pose the joints and
+use **Snap to Tool** before resuming Live IK. PyRoki applies its extra
+singularity penalty only when the selected chain has at least six axes,
+even if other branches give the robot many more joints.
+
 The choice is keyframable, so a shot can hand the goal from the wrist to the elbow part-way
 through. **Key Target Bone**, beside the field in the Target (IK) panel, is the way to key it: the
 target is an index rather than a quantity, and those keys have to *step* between values.
