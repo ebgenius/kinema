@@ -19,7 +19,7 @@ import numpy as np
 from bpy.props import BoolProperty, IntProperty, StringProperty
 from bpy.types import Operator
 
-from .. import handlers
+from .. import following, handlers
 from ..rig import builder, widgets
 from ..solver import branches, chain, manager
 from ..ui.panel import active_rig
@@ -982,6 +982,32 @@ def _remove_keys(points, first, last):
             points.remove(point, fast=True)
 
 
+def _bake_leaders(rig, scene, frames, ik_name):
+    """Check all dependencies before clearing keys. A cycle can start mid-bake."""
+    target = rig.pose.bones[ik_name]
+    if not (rig.parent or rig.constraints) and not any(
+        bone.constraints for bone in (target, *target.parent_recursive)
+    ):
+        return {}, None
+
+    plans = {}
+    original = scene.frame_current
+    switched = ik_switch_is_animated(rig)
+    try:
+        for frame in frames:
+            scene.frame_set(frame)
+            if switched and not rig.kinema_ik_enabled:
+                continue
+            batches, blocked = following.plan(handlers.live_rigs(scene), bake=rig)
+            if rig in blocked:
+                return {}, f"{blocked[rig]} at frame {frame}"
+            if len(batches) > 1:
+                plans[frame] = batches
+    finally:
+        scene.frame_set(original)
+    return plans, None
+
+
 class KINEMA_OT_bake_ik(KinemaRigOperator):
     bl_idname = "kinema.bake_ik"
     bl_label = "Bake IK to Keyframes"
@@ -1063,6 +1089,15 @@ class KINEMA_OT_bake_ik(KinemaRigOperator):
         # nothing.
         with _bake_destination(rig, self.frame_start, self.frame_end, context) as bake:
             with handlers.suspended():
+                leaders, refused = _bake_leaders(rig, scene, frames, ik_name)
+                if refused:
+                    self.report({"ERROR"}, refused)
+                    return {"CANCELLED"}
+                upstream = {obj for plan in leaders.values() for batch in plan for obj in batch}
+                previous = [
+                    (bone, read_joint_value(bone))
+                    for obj in upstream for bone in builder.joint_bones(obj)
+                ]
                 bones = self._bones_over_range(rig, scene, frames, ik_name)
                 if not bones:
                     self.report({"ERROR"}, "No joints to bake on this rig")
@@ -1101,6 +1136,8 @@ class KINEMA_OT_bake_ik(KinemaRigOperator):
                         # A frame with live IK keyed off plays its curves, and
                         # those have just been put back. Anything else solves.
                         if played is None or rig.kinema_ik_enabled:
+                            if frame in leaders:
+                                handlers.solve_batches(leaders[frame], None)
                             # Per frame, not once: the tip is keyframable, so the
                             # chain can change mid-bake and a solver captured up
                             # front would go on driving the joints of a chain that
@@ -1119,6 +1156,11 @@ class KINEMA_OT_bake_ik(KinemaRigOperator):
                         window.progress_update(index)
                 finally:
                     window.progress_end()
+                    # frame_set alone cannot restore unkeyed joints.
+                    for bone, value in previous:
+                        set_joint_value(bone, value)
+                    for obj in upstream:
+                        handlers.reset(obj)
                     scene.frame_set(original_frame)
 
             if self.disable_live_ik:

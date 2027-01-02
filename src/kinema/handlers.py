@@ -37,6 +37,7 @@ import bpy
 import numpy as np
 from bpy.app.handlers import persistent
 
+from . import following
 from .rig import builder
 from .solver import manager
 
@@ -77,9 +78,9 @@ def _live(rig) -> bool:
     )
 
 
-def _live_rigs(scene: bpy.types.Scene) -> list[bpy.types.Object]:
-    """Rigs in this scene with live IK switched on."""
-    return [obj for obj in scene.objects if _live(obj)]
+def live_rigs(source: bpy.types.Scene | bpy.types.Depsgraph) -> list[bpy.types.Object]:
+    """Rigs with live IK switched on in the scene or evaluated render graph."""
+    return [obj for obj in source.objects if _live(obj)]
 
 
 def _budget_seconds() -> float:
@@ -273,44 +274,77 @@ def solve_rig(
     return True
 
 
-@persistent
-def on_depsgraph_update(scene: bpy.types.Scene, depsgraph=None) -> None:
+# Store only stable identities across Blender updates and undo.
+_cycles: dict[int | str, str] = {}
+
+
+def cycle_message(rig):
+    return _cycles.get(manager.rig_identity(rig))
+
+
+def solve_batches(batches, depsgraph, *, budget=None):
+    """Refresh after a layer writes, before any follower reads its goal.
+
+    Blender finishes the last layer itself when the callback returns. During
+    Bake the last layer is empty: the operator solves the chosen rig itself.
+    Call only under the handler guard, since update can run callbacks again.
+    """
+    render = depsgraph is not None and depsgraph.mode == "RENDER"
+    for index, batch in enumerate(batches):
+        changed = False
+        for rig in batch:
+            # Render animation lives on the evaluated copy, not the viewport
+            # object. Look it up afresh after every update.
+            source = rig.evaluated_get(depsgraph) if render else rig
+            live = budget is not None
+            if solve_rig(source, force=not live, live=live, budget=budget):
+                changed = True
+        if changed and index + 1 < len(batches):
+            if depsgraph is None:
+                bpy.context.view_layer.update()
+            else:
+                depsgraph.update()
+
+
+def _solve_scene(scene, depsgraph, *, live=False):
     global _solving
     if _solving:
         return
-
-    rigs = _live_rigs(scene)
+    render = depsgraph is not None and depsgraph.mode == "RENDER"
+    rigs = live_rigs(depsgraph if render else scene)
     if not rigs:
         return
-
-    budget = _budget_seconds()
     _solving = True
     try:
+        batches, blocked = following.plan(rigs)
         for rig in rigs:
-            solve_rig(rig, live=True, budget=budget)
+            identity = manager.rig_identity(rig)
+            reason = blocked.get(rig.original)
+            if reason:
+                if _cycles.get(identity) != reason:
+                    logging.getLogger(__name__).warning(reason)
+                _cycles[identity] = reason
+                _pending.pop(identity, None)
+                _last_target.pop(identity, None)
+            else:
+                _cycles.pop(identity, None)
+        solve_batches(batches, depsgraph, budget=_budget_seconds() if live else None)
     finally:
         _solving = False
+
+
+@persistent
+def on_depsgraph_update(scene: bpy.types.Scene, depsgraph=None) -> None:
+    # A render's frame handler already solved this pose. A second viewport
+    # pass would read the unanimated original channels copied back on refresh.
+    if depsgraph is None or depsgraph.mode != "RENDER":
+        _solve_scene(scene, depsgraph, live=True)
 
 
 @persistent
 def on_frame_change(scene: bpy.types.Scene, depsgraph=None) -> None:
-    """Re-solve during playback and rendering.
-
-    Frame changes are not skipped on the time budget: a slow render frame is
-    far better than a wrong one.
-    """
-    global _solving
-    if _solving:
-        return
-    rigs = _live_rigs(scene)
-    if not rigs:
-        return
-    _solving = True
-    try:
-        for rig in rigs:
-            solve_rig(rig, force=True)
-    finally:
-        _solving = False
+    """Frame changes, including renders, never skip solves on the time budget."""
+    _solve_scene(scene, depsgraph)
 
 
 @persistent
@@ -450,6 +484,7 @@ def last_solve_ms(rig: bpy.types.Object) -> float | None:
 def reset(rig: bpy.types.Object | None = None) -> None:
     """Forget cached targets, ``rig``'s or all, so the next update re-solves."""
     if rig is None:
+        _cycles.clear()
         _last_target.clear()
         _last_duration.clear()
         _skipped.clear()
@@ -459,6 +494,7 @@ def reset(rig: bpy.types.Object | None = None) -> None:
     else:
         identity = manager.rig_identity(rig)
         _pending.pop(identity, None)
+        _cycles.pop(identity, None)
         _last_target.pop(identity, None)
         _last_duration.pop(identity, None)
         _skipped.pop(identity, None)

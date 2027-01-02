@@ -197,6 +197,7 @@ def status(context, rig) -> tuple[str, str, str]:
     worth knowing about the robot shown, and what to do about it, and the operator
     that dismisses it, where it can be. Always one line, so the panels under the
     bar don't move as it changes."""
+    from .. import handlers
     from ..ops import ik as ik_ops
     from ..ops.waypoints import ik_bone_name
     from .panel import is_selected
@@ -209,6 +210,8 @@ def status(context, rig) -> tuple[str, str, str]:
         return ("Add an IK target to pose the tool by it", "INFO", "")
     if not rig.kinema_ik_enabled:
         return ("Live IK paused: pose the joints, or turn it on", "INFO", "")
+    if reason := handlers.cycle_message(rig):
+        return (reason, "ERROR", "")
     if ik_ops.goal_off_tool(rig):
         if rig.kinema_auto_configuration and ik_ops.auto_found_nothing(rig):
             # Searched, and no configuration reaches it: out of the robot's reach.
