@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When one robot follows a workpiece carried by another, Live IK and Bake IK
+  now solve the carrying robot first. The follower sees the current grip
+  pose even on frame jumps and renders. Cycles name the robots involved (#109).
 - PyRoki Live IK and Find Solutions can follow reachable poses on short
   chains such as the Unitree Go2 leg and Dex5 finger. The arm singularity
   penalty could leave the leg stationary or pull the finger away (#268).

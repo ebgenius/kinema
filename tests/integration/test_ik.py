@@ -1634,3 +1634,174 @@ def test_clear_dense_bake_keys(addon, rig):
     ik._remove_keys(points, 1, 2)
     curve.update()
     assert [point.co.x for point in points] == [0.5, 2.5]
+
+
+def _following_pair(rig, builder):
+    """Put the follower first in scene order. A workpiece rides the other tool."""
+    import bpy
+    from mathutils import Matrix, Vector
+
+    assert bpy.ops.kinema.add_ik() == {"FINISHED"}
+    leader = rig.copy()
+    leader.data = rig.data.copy()
+    bpy.context.scene.collection.objects.link(leader)
+    leader.name = "Leader"
+    rig.name = "Follower"
+    target = leader.pose.bones[leader[builder.PROP_IK_BONE]]
+    target.keyframe_insert("location", frame=1)
+    matrix = target.matrix.copy()
+    matrix.translation += Vector((0, 0, -0.08))
+    target.matrix = matrix
+    target.keyframe_insert("location", frame=21)
+
+    def empty(name):
+        obj = bpy.data.objects.new(name, None)
+        bpy.context.scene.collection.objects.link(obj)
+        return obj
+
+    part = empty("Workpiece")
+    mount = part.constraints.new("CHILD_OF")
+    mount.target = leader
+    mount.subtarget = builder.TCP_BONE
+    mount.inverse_matrix = Matrix.Identity(4)
+    grip = empty("Grip")
+    grip.parent = part
+    follow = rig.pose.bones[rig[builder.PROP_IK_BONE]].constraints.new("COPY_TRANSFORMS")
+    follow.target = grip
+    bpy.context.scene.frame_set(1)
+    return leader, grip
+
+
+class TestFollowing:
+    def test_one_evaluation_per_frame(self, rig, builder):
+        import bpy
+
+        leader, grip = _following_pair(rig, builder)
+        scene = bpy.context.scene
+        for frames in (range(1, 22), (2, 20, 4, 17), (3, 3, 19, 19)):
+            errors = []
+            for frame in frames:
+                scene.frame_set(frame)
+                tool = rig.pose.bones[builder.TCP_BONE].matrix.translation
+                errors.append((tool - grip.matrix_world.translation).length * 1000)
+            print(f"Worst following error: {max(errors):.5f} mm")
+            assert max(errors) < 0.005
+        assert _tcp(leader, builder)[2, 3] < 0.19
+
+    def test_independent_rigs_need_no_graph_refresh(self, rig, builder, handlers):
+        from types import SimpleNamespace
+
+        import bpy
+
+        leader, grip = _following_pair(rig, builder)
+        mount = grip.parent.constraints[0]
+        mount.mute = True
+        graph = SimpleNamespace(mode="VIEWPORT", update=pytest.fail)
+        handlers.on_frame_change(bpy.context.scene, graph)
+        # Reparent to a bone instead of constraining the workpiece.
+        grip.parent.parent = leader
+        grip.parent.parent_type = "BONE"
+        grip.parent.parent_bone = builder.TCP_BONE
+        batches, blocked = handlers.following.plan([rig, leader])
+        assert not blocked and batches == [[leader], [rig]]
+
+    def test_drag_through_a_second_follower(self, rig, builder, handlers, monkeypatch):
+        import bpy
+
+        leader, _ = _following_pair(rig, builder)
+        last = rig.copy()
+        bpy.context.scene.collection.objects.link(last)
+        follow = last.pose.bones[last[builder.PROP_IK_BONE]].constraints[-1]
+        follow.target = rig
+        follow.subtarget = builder.TCP_BONE
+        monkeypatch.setattr(handlers, "_budget_seconds", lambda: 10.0)
+        bpy.context.view_layer.update()
+        before = _tcp(last, builder)
+        goal = leader.pose.bones[leader[builder.PROP_IK_BONE]]
+        moved = goal.matrix.copy()
+        moved.translation.z -= 0.06
+        goal.matrix = moved
+        bpy.context.view_layer.update()
+        assert abs(before[2, 3] - _tcp(last, builder)[2, 3]) > 0.05
+        np.testing.assert_allclose(_tcp(last, builder), _tcp(leader, builder), atol=1e-5)
+
+    def test_bake_restores_the_leaders_pose(self, rig, builder):
+        import bpy
+
+        leader, grip = _following_pair(rig, builder)
+        scene = bpy.context.scene
+        scene.frame_set(9)
+        before = _tcp(leader, builder)
+        assert "FINISHED" in bpy.ops.kinema.bake_ik(frame_start=1, frame_end=21, step=1)
+        assert scene.frame_current == 9
+        np.testing.assert_allclose(_tcp(leader, builder), before, atol=1e-5)
+        for frame in (2, 20, 4, 17):
+            scene.frame_set(frame)
+            assert not rig.kinema_ik_enabled
+            np.testing.assert_allclose(_tcp(rig, builder), _np4(grip.matrix_world), atol=1e-5)
+
+    def test_cycle_names_both_robots_before_baking(self, rig, builder, handlers):
+        import bpy
+
+        leader, _ = _following_pair(rig, builder)
+        target = leader.pose.bones[leader[builder.PROP_IK_BONE]]
+        back = target.constraints.new("COPY_TRANSFORMS")
+        back.target = rig
+        back.subtarget = builder.TCP_BONE
+        back.influence = 0.0
+        back.keyframe_insert("influence", frame=3)
+        back.influence = 1.0
+        back.keyframe_insert("influence", frame=4)
+        scene = bpy.context.scene
+        scene.frame_set(4)
+        for obj in (rig, leader):
+            reason = handlers.cycle_message(obj)
+            assert rig.name in reason and leader.name in reason
+        scene.frame_set(2)
+        with pytest.raises(RuntimeError, match="IK cycle.*frame 4"):
+            bpy.ops.kinema.bake_ik(frame_start=1, frame_end=10)
+        assert scene.frame_current == 2
+        assert not rig.animation_data or not rig.animation_data.action
+        back.mute = True
+        scene.frame_set(20)
+        assert not handlers.cycle_message(rig)
+        np.testing.assert_allclose(_tcp(rig, builder), _tcp(leader, builder), atol=1e-5)
+
+    def test_render_uses_the_render_frame(self, rig, builder, tmp_path, monkeypatch):
+        """Read the exact graph Blender hands a render engine, before viewport restore."""
+        import bpy
+
+        leader, _ = _following_pair(rig, builder)
+        scene = bpy.context.scene
+        scene.frame_set(21)
+        expected = _tcp(leader, builder)
+        scene.frame_set(1)
+        scene.frame_set(1)  # Start the render with both tools at the opposite end.
+        assert abs(_tcp(rig, builder)[2, 3] - expected[2, 3]) > 0.07
+        rendered = []
+
+        class InspectPose(bpy.types.RenderEngine):
+            bl_idname = "KINEMA_TEST_POSE"
+            bl_label = "Inspect pose"
+
+            def render(self, depsgraph):
+                rendered.append(_tcp(rig.evaluated_get(depsgraph), builder))
+                self.end_result(self.begin_result(0, 0, 16, 16))
+
+        bpy.ops.object.camera_add()
+        monkeypatch.setattr(scene, "camera", bpy.context.object)
+        old = scene.render.engine
+        bpy.utils.register_class(InspectPose)
+        try:
+            scene.render.engine = InspectPose.bl_idname
+            monkeypatch.setattr(scene.render, "filepath", str(tmp_path / "frame"))
+            monkeypatch.setattr(scene.render, "resolution_x", 16)
+            monkeypatch.setattr(scene.render, "resolution_y", 16)
+            monkeypatch.setattr(scene, "frame_start", 21)
+            monkeypatch.setattr(scene, "frame_end", 21)
+            bpy.ops.render.render(animation=True)
+        finally:
+            scene.render.engine = old
+            bpy.utils.unregister_class(InspectPose)
+        assert rendered
+        np.testing.assert_allclose(rendered[0], expected, atol=1e-5)

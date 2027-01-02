@@ -172,7 +172,9 @@ class RigSolver:
         # Held joints are not written back. They are the animator's input, and
         # writing the displayed value over a channel dragged past its limit would
         # quietly move it.
-        chain_mod.write_configuration(rig, self.chain, result.q, skip=held)
+        # A render reads animated inputs from the evaluated pose. Only writes
+        # on the original object tag the graph to evaluate the solved joints.
+        chain_mod.write_configuration(rig.original, self.chain, result.q, skip=held)
         self.last_result = result
         self.solve_count += 1
         return result
