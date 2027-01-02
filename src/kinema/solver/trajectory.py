@@ -85,6 +85,12 @@ KEEP_WEIGHT = 1.0
 #: Lines shorter than this, metres, keep Generate Motion's pace: a turn in place
 #: has no line to read the tool's place along it off.
 SHORTEST_LINE = 1e-3
+#: On free lines, a lightly damped first step can change the pace so much
+#: that jaxls rejects it repeatedly. Start with a smaller step, then let
+#: damping adapt normally. Stop at a relative gain below 0.2% on an accepted
+#: step. The inner linear solve still needs its full precision (#207).
+LINE_DAMPING = 20.0
+LINE_COST_TOLERANCE = 0.002
 #: Iterations at most. A job that has not settled by then is returned as it is.
 MAX_ITERATIONS = 100
 #: How far conjugate gradient cuts its residual for each step, at most, against
@@ -694,6 +700,20 @@ def _needs_eased_start(lines: Lines | None) -> bool:
     )
 
 
+def _use_line_settings(lines: Lines) -> bool:
+    """For obstacle-free jobs, tune only a line whose pace the solver can choose.
+
+    Keep the usual settings for blends, TCP speed limits and the extra
+    start on an enlarged robot. Obstacle jobs use a separate kernel.
+    """
+    return (
+        bool(np.any(lines.weight))
+        and lines.speed_limit >= UNLIMITED
+        and (lines.zone_radius is None or not np.any(lines.zone_radius))
+        and not _needs_eased_start(lines)
+    )
+
+
 def _eased_start(problem: Problem) -> np.ndarray:
     """Try a quintic time curve with zero slope and curvature at both ends.
 
@@ -871,13 +891,31 @@ class Optimizer:
                 )
                 return q, cost, (begun, solves, *why)
 
+            # Dynamic values keep the same compiled solve when a move changes
+            # from Joint to Linear. Detours and constrained lines retain the
+            # original settings and restart schedule.
+            trust = jaxls.TrustRegionConfig()
+            termination = jaxls.TerminationConfig(max_iterations=MAX_ITERATIONS)
+            if collision is None:
+                paced = lines["free_pace"]
+                trust = replace(
+                    trust, lambda_initial=jnp.where(paced, LINE_DAMPING, trust.lambda_initial)
+                )
+                termination = replace(
+                    termination,
+                    cost_tolerance=jnp.where(
+                        paced, LINE_COST_TOLERANCE, termination.cost_tolerance
+                    ),
+                )
+
             def one_pass(state, row):
                 q, cost, solves, _, _, why = state
                 problem = problem_at(row[solves])
                 solution, summary = problem.solve(
                     initial_vals=values_at(q),
                     linear_solver=jaxls.ConjugateGradientConfig(tolerance_max=STEP_TOLERANCE),
-                    termination=jaxls.TerminationConfig(max_iterations=MAX_ITERATIONS),
+                    trust_region=trust,
+                    termination=termination,
                     verbose=verbose,
                     return_summary=True,
                 )
@@ -976,6 +1014,7 @@ class Optimizer:
         }
         line_arrays = {
             **{key: jnp.asarray(value, dtype=jnp.float32) for key, value in line_poses.items()},
+            "free_pace": jnp.asarray(_use_line_settings(lines)),
             "weight": jnp.asarray(lines.weight, dtype=jnp.float32),
             "step": jnp.asarray(lines.step, dtype=jnp.float32),
             "from_start": jnp.asarray(lines.from_start, dtype=jnp.float32),
@@ -1295,8 +1334,8 @@ def _line_costs(jaxls, jaxlie):
     A variable of its own for the place, aimed at with the joints, moved the
     tool along the line two ways, each held at the pose weight, and only the
     smoothing told them apart: on arm6 each iteration took three times as long,
-    and a solve 9 times as many. Read off the projection, a solve still takes
-    34 to 59 iterations on arm6 where a fixed pace took 12 to 19 (#207).
+    and a solve 9 times as many. Reading off the projection avoids that extra
+    variable. The damping for free lines is set in Optimizer._kernel (#207).
     """
     _limit_costs(jaxls)
     if "aim" not in _costs:

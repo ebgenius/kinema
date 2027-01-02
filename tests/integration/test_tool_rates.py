@@ -31,7 +31,7 @@ pytestmark = requires_bpy
 #: acceleration entering the line and leaving it. Optimize Motion paces the line
 #: itself (#170), easing in and out of it, so it runs faster in the middle.
 BEFORE = (0.132, 1.37, 3.91)
-AFTER = (0.198, 0.0121, 0.154)
+AFTER = (0.198, 0.0128, 0.154)
 #: A TCP Speed Limit a line on a moving workpiece can keep to, m/s.
 LIMIT_ON_THE_MOVE = 0.15
 
@@ -90,12 +90,12 @@ class TestTheTightJob:
         assert "FINISHED" in bpy.ops.kinema.optimize_motion()
         rows = _rows(arm6)
         assert lines(rows["C"], degrees=True)[0] == (
-            "Tool 0.198 m/s, 0.0121 → 0.154 m/s², most 0.616 m/s² at 114"
+            "Tool 0.198 m/s, 0.0128 → 0.154 m/s², most 0.619 m/s² at 114"
         )
         # B's hardest is inside it, at 54, harder than at either end: said so.
         tool = lines(rows["B"], degrees=True)[0]
         assert rows["B"].tool_accel > max(rows["B"].tool_accel_start, rows["B"].tool_accel_end)
-        assert tool == "Tool 0.594 m/s, 0.873 → 0.0121 m/s², most 1.01 m/s² at 54"
+        assert tool == "Tool 0.594 m/s, 0.873 → 0.0128 m/s², most 1.01 m/s² at 54"
 
     def test_a_check_from_before_shows_none(self, addon):
         assert _panel(addon).tool_lines(SimpleNamespace(tool_speed=-1.0), degrees=True) == []

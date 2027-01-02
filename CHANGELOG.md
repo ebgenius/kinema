@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Optimize Motion takes fewer iterations on the arm6 reference jobs with
+  free pacing along a line. The existing solver settings still apply to
+  blends, obstacle avoidance, jobs with a TCP speed limit and lines that
+  need an eased start because the Root is enlarged (#207).
+
 ### Fixed
 
 - PyRoki Live IK and Find Solutions can follow reachable poses on short
