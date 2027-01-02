@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import importlib
 import itertools
+import time
 
 import numpy as np
 import pytest
@@ -604,6 +605,38 @@ class TestOptimizing:
             bpy.context.scene.frame_set(frame)
             tool = np.array(arm6.pose.bones[wp._tool_bone(arm6)].matrix)[:3, 3]
             assert 1000.0 * np.linalg.norm(tool - on_empty(name)) < 0.01, name
+
+    @pytest.mark.parametrize("frames", [TIGHT, ROOMY], ids=["tight", "roomy"])
+    def test_warm_free_pace(self, arm6, builder, modules, frames):
+        """Measure #207 without compilation or Blender key insertion.
+
+        The elapsed time depends on the machine. Guard the iteration budget
+        and check the actual playback on both sides of the line.
+        """
+        import bpy
+
+        optimize = modules("ops.optimize")
+        _job(builder, arm6, frames)
+        job = optimize.prepare(bpy.context, arm6)
+        job.optimizer.dispatch(job.robot, job.problem).result()
+        assert job.optimizer.ready(job.robot, job.problem)
+        start = time.perf_counter()
+        optimize.dispatch(job)
+        _, iterations = job.pending.result()
+        seconds = time.perf_counter() - start
+        written, _, message = optimize.finish(bpy.context, job)
+        assert written, message
+        line = next(row for row in arm6.kinema_motion_check if row.name == "C")
+        print(
+            f"arm6 {frames}: {iterations} iterations in {seconds:.3f} s warm, "
+            f"line exit {line.tool_accel_end:.4f} m/s²"
+        )
+        assert iterations < 40, job.pending.passes()
+        assert _problems(modules, arm6) == {"B": [], "C": [], "D": []}
+        assert 0.0 <= line.tool_accel_start < 0.2
+        assert 0.0 <= line.tool_accel_end < 0.2
+        assert 0.0 <= line.line_error < 1e-5
+        assert _waypoint_error_mm(modules, arm6) < 0.01
 
     def test_a_job_over_its_limits_comes_back_within_them(self, arm6, builder, modules):
         """Both joins are within limits. The last move still asks too much speed."""

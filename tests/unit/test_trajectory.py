@@ -115,6 +115,18 @@ class TestTheHinge:
         np.testing.assert_allclose(slopes[over >= band + 1e-6], 1.0, rtol=1e-6)
 
 
+def test_line_settings_require_a_free_pace():
+    lines = trajectory.Lines.none(10)
+    assert not trajectory._use_line_settings(lines)
+    lines.weight[2:5] = 1.0
+    assert trajectory._use_line_settings(lines)
+    assert not trajectory._use_line_settings(replace(lines, speed_limit=0.15))
+    assert not trajectory._use_line_settings(replace(lines, measure=np.eye(3) * 2))
+    radii = np.zeros(10)
+    radii[5] = 0.02
+    assert not trajectory._use_line_settings(replace(lines, zone_radius=radii))
+
+
 class TestEasedStart:
     def test_only_a_line_on_an_enlarged_robot_gets_an_extra_start(self):
         lines = trajectory.Lines.none(10)
