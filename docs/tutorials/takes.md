@@ -90,10 +90,20 @@ corner. Inspect the arc after each edit.
 
 On first generation Kinema keeps the active Action as **Authored**. Later
 generations may offer **Replace Keys** if the working curves changed. **Cancel**
-lets you review the take first. Replacement can clear joint and IK keys across
-the previous and new job ranges, including an extra switch frame. Edited job
-curves can appear as **Before Generate**. Keep an explicit copy of any version
-you intend to deliver.
+lets you review the take first. Edited job curves can appear as **Before
+Generate**. Keep an explicit copy of any version you intend to deliver.
+
+If you move a job from frames 21–141 to 201–321, Generate replaces motion
+keys in those two intervals. A pose keyed at 178 stays in place. A Linear
+move may need to switch Live IK off one frame before or after the job.
+You can still key a joint or the target there. Kinema respects existing
+switch keys and retires its own unedited switches when the job moves.
+
+To animate a gripper independently, check the selected tool chain first.
+You can key joints outside that chain by hand. For a finger or rail on
+the chain, pin the joint with **Hold** before keying it. Generate replaces
+keys on unpinned chain joints. Without hand keys, the pinned and off-chain
+joints follow their taught waypoints.
 
 Back on the job, **×** unlinks a take. An unused Action can disappear on reload.
 Before opening the file with an older Kinema that lacks takes, return to the job

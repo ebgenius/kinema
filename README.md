@@ -328,18 +328,24 @@ While tweaking your own NLA strip, Blender keeps that strip as the edit destinat
 deleted keys, samples and curve modifiers. It also checks the entire copy from before
 Optimize, even edits to other channels or outside the job. **Cancel** keeps your edits
 and that copy. **Replace Keys** rebuilds the working job from the motion plan.
-Generate clears joint and IK motion keys across the combined range of the
-previous and current jobs, including the switch-off frame after a final linear
-move or a hold on a moving reference. IK target keys outside that combined range
-stay in place, but the warning includes them if their interpolation will change
-to Linear. If you're editing an NLA strip with Animated Strip Time, the same
-IK key can play at several frames, so the warning covers the whole strip
-when its interpolation changes.
+
+Generate replaces motion keys in the previous and current job intervals. Move
+a job from frames 21–141 to 201–321 and a hand-keyed pose at 178 stays in place.
+Only Linear moves and holds that use IK replace target transforms. Outside
+those spans, target keys keep their interpolation. On repeated NLA strips,
+the warning includes later playback of the same Action keys. A Linear move
+can need a Live IK switch just before or after the job. At those frames
+Kinema leaves joint and target keys alone and respects existing switches.
+Retiming removes obsolete switches that Kinema added and you left unchanged.
+
+A hand-keyed joint outside the tool chain, such as a gripper, or one pinned
+with **Hold**, keeps its curve. Without hand keys it follows taught waypoints.
+If a required channel is locked, muted, sampled or altered by a modifier,
+Generate stops before clearing keys and identifies the affected channels.
+
 With **Play Before Optimize** on, Generate checks Root scale and solves the poses
 on the optimized job after confirmation. For waypoints on a reference object,
 Generate also waits until confirmation to sample the scene and solve their poses.
-The warning includes a possible extra switch frame when a final hold depends
-on the earlier take or on motion that requires evaluating the scene.
 Files saved without a record of the last write can prompt on the first regeneration.
 Scripts using `kinema.api.generate` or calling the operator
 directly with `EXEC_DEFAULT` still replace keys without a dialog.
